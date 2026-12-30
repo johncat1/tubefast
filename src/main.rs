@@ -26,6 +26,7 @@ mod remote;
 mod requests;
 mod romanize;
 mod scale;
+mod scene;
 mod sight;
 mod translate;
 mod tray;

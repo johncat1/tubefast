@@ -15,6 +15,7 @@ use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
 use crate::plugins::{self, CROSSFADE_LONGEST, Plugins};
 use crate::scale;
+use crate::scene::{self, Scene};
 use crate::translate;
 use crate::ytm::{Item, Layout, Section};
 use crate::{APP_NAME, VERSION};
@@ -58,9 +59,6 @@ const RAIL_GROUP_GAP: f32 = 18.0;
 const BAR_HEIGHT: f32 = 92.0;
 const INSET: i8 = 8;
 const DISPLAY_SCALE: f32 = 0.8;
-const BLUR_POINTS: f32 = 4.0;
-const GLASS_COVER: f32 = 0.34;
-const CAPTION_LUMINANCE: f32 = 0.07;
 const CAPTION_MELT: f32 = 120.0;
 const STYLE_TILE: f32 = 116.0;
 const SCRUB_INSET: Vec2 = vec2(22.0, 14.0);
@@ -85,8 +83,8 @@ const SHELF_SLOT: f32 = 60.0;
 const SHELF_SLEEVE: f32 = 40.0;
 const ROW_HEIGHT: f32 = 56.0;
 const ROWS_BEYOND_VIEW: usize = 4;
-const ROW_RADIUS: f32 = 12.0;
-const ART_RADIUS: f32 = 10.0;
+const ROW_RADIUS: f32 = 9.0;
+const ART_RADIUS: f32 = 6.0;
 const HEADLINE_MIN: f32 = 30.0;
 const HEADLINE_STEP: f32 = 6.0;
 const HEADLINE_KERNING_SLACK: f32 = 0.95;
@@ -111,6 +109,10 @@ const QUEUE_ROW: f32 = 52.0;
 const QUEUE_ART: f32 = 96.0;
 const STICKY_HEIGHT: f32 = 60.0;
 const STAGE_ART: f32 = 512.0;
+const PRINT_ART: f32 = 340.0;
+const PRINT_BESIDE_FROM: f32 = 700.0;
+const PRINT_GAP: f32 = 44.0;
+const PRINT_LEAN: f32 = -0.024;
 const STAGE_LUMINANCE: f32 = 0.045;
 const WASH_LUMINANCE: f32 = 0.055;
 const AMBIENT_LUMINANCE: f32 = 0.05;
@@ -152,13 +154,14 @@ const RIBBON_POINTS: usize = 40;
 const RIBBON_GLOW: f32 = 0.2;
 const SPECKS: usize = 40;
 const CARD_PAD: f32 = 6.0;
+const PAINTED_CARD: f32 = 0.9;
+const HOME_SHEET: f32 = 0.3;
 const CARD_RADIUS: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Finish {
     Solid,
-    Glass,
-    Neon,
+    Painted(Scene),
 }
 
 struct Theme {
@@ -180,28 +183,34 @@ struct Theme {
     radius: f32,
     calm: f32,
     own_mood: f32,
+    scrim: [f32; 2],
+    side: f32,
+    sheet: f32,
 }
 
 const THEMES: [Theme; 4] = [
     Theme {
-        name: "Glass",
-        finish: Finish::Glass,
-        base: rgb(0x100D22),
-        panel: rgb(0x1A1635),
-        raised: rgb(0x2B254C),
-        text: rgb(0xF5F3FD),
-        accent: rgb(0xB8A9FF),
-        tide: rgb(0x86DCF5),
-        haze: rgb(0x6A4DFF),
-        on_accent: rgb(0x15102E),
-        floating: rgb(0x272147),
-        bar: rgb(0x231D42),
-        track: rgb(0x453D70),
-        track_buffered: rgb(0x6A609C),
-        corners: [rgb(0x3A2A78), rgb(0x1D3A6B), rgb(0x1A1238), rgb(0x3B1F5C)],
-        radius: 24.0,
-        calm: 0.45,
-        own_mood: 0.0,
+        name: "Rain room",
+        finish: Finish::Painted(Scene::Rain),
+        base: rgb(0x14151B),
+        panel: rgb(0x1B1A1E),
+        raised: rgb(0x2C2826),
+        text: rgb(0xF3E9DB),
+        accent: rgb(0xEDCB96),
+        tide: rgb(0xE6BE86),
+        haze: rgb(0xC98A4A),
+        on_accent: rgb(0x2A2018),
+        floating: rgb(0x26221F),
+        bar: rgb(0x1C1B1F),
+        track: rgb(0x4A4238),
+        track_buffered: rgb(0x6E6252),
+        corners: [rgb(0x10131B), rgb(0x14151C), rgb(0x16151B), rgb(0x2A1D1A)],
+        radius: 12.0,
+        calm: 0.8,
+        own_mood: 0.75,
+        scrim: [0.78, 0.3],
+        side: 0.0,
+        sheet: 0.62,
     },
     Theme {
         name: "Midnight",
@@ -222,48 +231,59 @@ const THEMES: [Theme; 4] = [
         radius: 20.0,
         calm: 0.45,
         own_mood: 0.0,
+        scrim: [0.0, 0.0],
+        side: 1.0,
+        sheet: 0.0,
     },
     Theme {
-        name: "Cozy",
-        finish: Finish::Solid,
-        base: rgb(0x1A120E),
-        panel: rgb(0x261B15),
-        raised: rgb(0x3A2A20),
-        text: rgb(0xFBF1E4),
-        accent: rgb(0xF5B878),
-        tide: rgb(0xEE9A86),
-        haze: rgb(0xE07A2E),
-        on_accent: rgb(0x2A1508),
-        floating: rgb(0x33251C),
-        bar: rgb(0x30221A),
-        track: rgb(0x4B382B),
-        track_buffered: rgb(0x735843),
-        corners: [rgb(0x2B1B12), rgb(0x20150F), rgb(0x1A120E), rgb(0x2A1912)],
-        radius: 28.0,
-        calm: 0.7,
-        own_mood: 0.7,
-    },
-    Theme {
-        name: "Neon",
-        finish: Finish::Neon,
-        base: rgb(0x07060F),
-        panel: rgb(0x0D0B1A),
-        raised: rgb(0x1C1833),
-        text: rgb(0xF2F4FF),
-        accent: rgb(0xFF6BD6),
-        tide: rgb(0x3DF2FF),
-        haze: rgb(0xC026FF),
-        on_accent: rgb(0x14061A),
-        floating: rgb(0x15112A),
-        bar: rgb(0x110E22),
-        track: rgb(0x2A2547),
-        track_buffered: rgb(0x4A4278),
-        corners: [rgb(0x1A0822), rgb(0x06141F), rgb(0x07060F), rgb(0x150A2A)],
+        name: "Night harbour",
+        finish: Finish::Painted(Scene::Harbour),
+        base: rgb(0x0B151D),
+        panel: rgb(0x101D27),
+        raised: rgb(0x1D2D38),
+        text: rgb(0xEFEBE1),
+        accent: rgb(0xF1DDB4),
+        tide: rgb(0xEBD09E),
+        haze: rgb(0x5A7F92),
+        on_accent: rgb(0x1D232A),
+        floating: rgb(0x1A2833),
+        bar: rgb(0x0C161E),
+        track: rgb(0x33434E),
+        track_buffered: rgb(0x566975),
+        corners: [rgb(0x16181F), rgb(0x1E1B1E), rgb(0x07131E), rgb(0x0A141F)],
         radius: 12.0,
         calm: 0.8,
-        own_mood: 0.8,
+        own_mood: 0.75,
+        scrim: [0.6, 0.14],
+        side: 0.0,
+        sheet: 0.62,
+    },
+    Theme {
+        name: "Afterglow",
+        finish: Finish::Painted(Scene::Afterglow),
+        base: rgb(0x1E1416),
+        panel: rgb(0x241819),
+        raised: rgb(0x382726),
+        text: rgb(0xFFF3E2),
+        accent: rgb(0xFFD9A8),
+        tide: rgb(0xF7C48C),
+        haze: rgb(0xC9704A),
+        on_accent: rgb(0x40241E),
+        floating: rgb(0x2E2021),
+        bar: rgb(0x221617),
+        track: rgb(0x523C38),
+        track_buffered: rgb(0x7C5D54),
+        corners: [rgb(0x2A1C1D), rgb(0x241819), rgb(0x1E1C28), rgb(0x23202B)],
+        radius: 12.0,
+        calm: 0.8,
+        own_mood: 0.75,
+        scrim: [0.42, 0.42],
+        side: 0.84,
+        sheet: 0.6,
     },
 ];
+
+const STYLE_ORDER: [usize; THEMES.len()] = [0, 2, 3, 1];
 
 static STILL: AtomicBool = AtomicBool::new(false);
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
@@ -438,12 +458,12 @@ pub fn install(ctx: &egui::Context) {
     ctx.add_plugin(SameFontAtlasInEveryWindow);
     let mut fonts = FontDefinitions::default();
     let embedded: [(&str, &'static [u8]); 6] = [
-        ("onest-400", include_bytes!("../assets/fonts/onest-latin-400.ttf")),
-        ("onest-400-ext", include_bytes!("../assets/fonts/onest-latin-ext-400.ttf")),
-        ("onest-500", include_bytes!("../assets/fonts/onest-latin-500.ttf")),
-        ("onest-500-ext", include_bytes!("../assets/fonts/onest-latin-ext-500.ttf")),
-        ("onest-600", include_bytes!("../assets/fonts/onest-latin-600.ttf")),
-        ("onest-600-ext", include_bytes!("../assets/fonts/onest-latin-ext-600.ttf")),
+        ("gabarito-400", include_bytes!("../assets/fonts/gabarito-latin-400.ttf")),
+        ("gabarito-400-ext", include_bytes!("../assets/fonts/gabarito-latin-ext-400.ttf")),
+        ("gabarito-500", include_bytes!("../assets/fonts/gabarito-latin-500.ttf")),
+        ("gabarito-500-ext", include_bytes!("../assets/fonts/gabarito-latin-ext-500.ttf")),
+        ("gabarito-600", include_bytes!("../assets/fonts/gabarito-latin-600.ttf")),
+        ("gabarito-600-ext", include_bytes!("../assets/fonts/gabarito-latin-ext-600.ttf")),
     ];
     for (name, bytes) in embedded {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
@@ -508,16 +528,16 @@ pub fn install(ctx: &egui::Context) {
     };
     fonts
         .families
-        .insert(FontFamily::Proportional, stack(["onest-400", "onest-400-ext"], "segoe"));
+        .insert(FontFamily::Proportional, stack(["gabarito-400", "gabarito-400-ext"], "segoe"));
     fonts
         .families
-        .insert(FAMILIES[0].clone(), stack(["onest-500", "onest-500-ext"], "segoe"));
+        .insert(FAMILIES[0].clone(), stack(["gabarito-500", "gabarito-500-ext"], "segoe"));
     fonts
         .families
-        .insert(FAMILIES[1].clone(), stack(["onest-600", "onest-600-ext"], "segoe-bold"));
+        .insert(FAMILIES[1].clone(), stack(["gabarito-600", "gabarito-600-ext"], "segoe-bold"));
     fonts
         .families
-        .insert(FAMILIES[2].clone(), stack(["onest-600", "onest-600-ext"], "segoe-bold"));
+        .insert(FAMILIES[2].clone(), stack(["gabarito-600", "gabarito-600-ext"], "segoe-bold"));
     fonts.families.insert(FAMILIES[3].clone(), vec!["phosphor".to_owned()]);
     fonts.families.insert(FAMILIES[4].clone(), vec!["phosphor-fill".to_owned()]);
     ctx.set_fonts(fonts);
@@ -587,46 +607,29 @@ fn dress(ctx: &egui::Context) {
     });
 }
 
-const WAVES: [f32; 2] = [0.12, 0.5];
-const WAVE_WIDTH: f32 = 0.16;
-
-fn wave(x: f32, depth: f32) -> f32 {
-    depth + 0.11 * (x * 4.2 + depth * 5.0).sin()
-}
-
-fn in_wave(at: Vec2) -> bool {
-    WAVES.iter().any(|depth| (at.y - wave(at.x, *depth)).abs() < WAVE_WIDTH / 2.0)
-}
-
 fn tide(along: f32) -> Color32 {
     theme().accent.lerp_to_gamma(theme().tide, along.clamp(0.0, 1.0))
 }
 
 pub fn app_icon() -> egui::IconData {
-    const SIZE: usize = 128;
-    const SAMPLES: usize = 3;
-    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
-    for pixel in 0..SIZE * SIZE {
-        let (mut covered, mut sum) = (0.0, [0.0; 3]);
-        for sample in 0..SAMPLES * SAMPLES {
-            let x = (pixel % SIZE) as f32 + ((sample % SAMPLES) as f32 + 0.5) / SAMPLES as f32;
-            let y = (pixel / SIZE) as f32 + ((sample / SAMPLES) as f32 + 0.5) / SAMPLES as f32;
-            let at = vec2(x, y) / SIZE as f32 * 2.0 - Vec2::splat(1.0);
-            if at.length() < 0.96 && !in_wave(at) {
-                let color = THEMES[0].accent.lerp_to_gamma(THEMES[0].tide, (at.x + at.y + 2.0) / 4.0);
-                covered += 1.0;
-                sum = [sum[0] + color.r() as f32, sum[1] + color.g() as f32, sum[2] + color.b() as f32];
-            }
-        }
-        let alpha = covered / (SAMPLES * SAMPLES) as f32 * 255.0;
-        rgba.extend(sum.map(|channel| (channel / f32::max(covered, 1.0)) as u8));
-        rgba.push(alpha as u8);
-    }
+    let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the bundled icon should open");
+    let icon = icon.to_rgba8();
+    let (width, height) = icon.dimensions();
     egui::IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
+        rgba: icon.into_raw(),
+        width,
+        height,
     }
+}
+
+fn bundled(ctx: &egui::Context, name: &'static str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let key = Id::new(("bundled", name));
+    if let Some(known) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        return Some(known);
+    }
+    let texture = ctx.load_texture(name, scene::decoded(bytes)?, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+    Some(texture)
 }
 
 struct Cx<'a> {
@@ -793,7 +796,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
                 ..Margin::ZERO
             }))
             .show(ctx, |ui| {
-                pane(ui.painter(), ui.max_rect(), |_| theme().panel);
+                pane(ui.painter(), ui.max_rect(), |_| theme().panel.gamma_multiply(theme().side));
                 sidebar(app, ui, &mut out);
             });
         let queue_wanted = app.queue_shown();
@@ -2659,43 +2662,27 @@ fn rim(painter: &egui::Painter, rect: Rect, radius: f32, width: f32, blur: f32, 
 
 fn finish_edge(painter: &egui::Painter, rect: Rect, look: &Theme, radius: f32) {
     let hair = 0.5 / painter.ctx().pixels_per_point();
-    match look.finish {
-        Finish::Solid => rim(painter, rect, radius, 1.0 - hair, hair, |_| veil(0.07)),
-        Finish::Glass => rim(painter, rect, radius, 1.0 - hair, hair, |at| {
-            veil(0.09 + 0.3 * (1.0 - at.y).powi(3) * (0.45 + 0.55 * (1.0 - at.x)))
-        }),
-        Finish::Neon => {
-            let glow = |at: Vec2| look.accent.lerp_to_gamma(look.tide, (at.x + at.y) / 2.0);
-            let around = painter.with_clip_rect(rect.expand(INSET as f32).intersect(painter.ctx().content_rect()));
-            rim(&around, rect, radius, 0.5, 7.0_f32.min(radius * 0.6), |at| {
-                glow(at).gamma_multiply(0.24)
-            });
-            rim(&around, rect, radius, 1.2, hair, |at| glow(at).gamma_multiply(0.8));
-        }
+    if look.finish == Finish::Solid {
+        rim(painter, rect, radius, 1.0 - hair, hair, |_| veil(0.07));
     }
-}
-
-fn layered(under: Color32, over: Color32) -> Color32 {
-    let share = 1.0 - over.a() as f32 / 255.0;
-    let mix = |over: u8, under: u8| (over as f32 + under as f32 * share).round().min(255.0) as u8;
-    Color32::from_rgba_premultiplied(
-        mix(over.r(), under.r()),
-        mix(over.g(), under.g()),
-        mix(over.b(), under.b()),
-        mix(over.a(), under.a()),
-    )
 }
 
 fn pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
     let look = theme();
-    if look.finish == Finish::Glass {
-        rounded(painter, rect, [look.radius; 4], |at| {
-            layered(look.base.gamma_multiply(0.42), veil(0.03 + 0.08 * (1.0 - at.y).powi(2)))
-        });
-    } else {
-        rounded(painter, rect, [look.radius; 4], fill);
-    }
+    rounded(painter, rect, [look.radius; 4], fill);
     finish_edge(painter, rect, look, look.radius);
+}
+
+fn card_pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
+    if painted() {
+        pane(painter, rect, |_| theme().panel.gamma_multiply(PAINTED_CARD));
+    } else {
+        pane(painter, rect, fill);
+    }
+}
+
+fn painted() -> bool {
+    matches!(theme().finish, Finish::Painted(_))
 }
 
 fn canopy(painter: &egui::Painter, rect: Rect, top: Color32) {
@@ -2705,50 +2692,29 @@ fn canopy(painter: &egui::Painter, rect: Rect, top: Color32) {
     });
 }
 
-fn caption(look: &Theme, tint: Option<Color32>) -> Color32 {
-    let top = look.corners[0].lerp_to_gamma(look.corners[1], 0.5);
-    match tint {
-        Some(tint) if look.finish == Finish::Glass => dimmed(top.lerp_to_gamma(tint, GLASS_COVER), CAPTION_LUMINANCE),
-        _ => top,
-    }
+fn caption(look: &Theme) -> Color32 {
+    look.corners[0].lerp_to_gamma(look.corners[1], 0.5)
 }
 
 fn backdrop(app: &App, ctx: &egui::Context, staged: bool, flow: Option<Flow>) -> Color32 {
-    let moving = flow.is_some();
-    let flow = flow.unwrap_or_default();
     let look = theme();
     let painter = ctx.layer_painter(egui::LayerId::background());
     let window = ctx.content_rect();
-    if look.finish != Finish::Glass {
-        let corners = if staged { [look.panel; 4] } else { look.corners };
-        gradient(&painter, window, corners);
-        if !staged {
-            currents(&painter, window, moving.then_some(flow));
-        }
-        let bar = caption(look, None);
-        if !staged {
-            melt(&painter, window, bar);
-        }
+    let bar = caption(look);
+    if let Finish::Painted(scene) = look.finish {
+        gradient(&painter, window, look.corners);
+        app.scenery.paint(&painter, scene, window, flow.unwrap_or_default().time);
+        let [left, right] = look.scrim.map(|depth| look.base.gamma_multiply(depth));
+        gradient(&painter, window, [left, right, left, right]);
+        melt(&painter, window, bar);
         return bar;
     }
-    gradient(&painter, window, look.corners);
-    let sway = |speed: f32, turn: f32| (flow.time * speed + turn).sin();
-    let cover = app.now_playing().map(|item| app.saved.covers.of(item));
-    let blurred = cover.and_then(|cover| app.art.get(ctx, cover, BLUR_POINTS));
-    let shown = ctx.animate_bool_with_time(Id::new("glass-cover"), blurred.is_some(), 0.5);
-    if let Some(picture) = blurred {
-        let shape = window.size() / window.width().max(window.height());
-        let place = if moving {
-            pos2(0.5 + 0.1 * sway(0.11, 0.0), 0.5 + 0.1 * sway(0.083, 1.7))
-        } else {
-            pos2(0.5, 0.5)
-        };
-        let inside = Rect::from_center_size(place, shape * if moving { 0.78 + 0.04 * sway(0.07, 0.6) } else { 0.86 });
-        painter.image(picture.id, window, inside, Color32::WHITE.gamma_multiply(GLASS_COVER * shown));
+    let corners = if staged { [look.panel; 4] } else { look.corners };
+    gradient(&painter, window, corners);
+    if !staged {
+        currents(&painter, window, flow);
+        melt(&painter, window, bar);
     }
-    currents(&painter, window, moving.then_some(flow));
-    let bar = caption(look, blurred.map(|picture| picture.tint));
-    melt(&painter, window, bar);
     bar
 }
 
@@ -2780,12 +2746,7 @@ fn flow(app: &App, ctx: &egui::Context) -> Option<Flow> {
 
 fn currents(painter: &egui::Painter, area: Rect, flow: Option<Flow>) {
     let Some(flow) = flow else { return };
-    let look = theme();
-    let strength = match look.finish {
-        Finish::Glass => 0.85,
-        Finish::Neon => 0.95,
-        Finish::Solid => 0.5,
-    };
+    let strength = 0.5;
     ribbon(painter, area, flow, (0.36, 1.0), strength);
     ribbon(painter, area, flow, (0.7, -1.0), strength * 0.8);
     for index in 0..SPECKS {
@@ -3041,9 +3002,11 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         .map_or(theme().haze, |picture| picture.tint.lerp_to_gamma(theme().haze, theme().own_mood));
     let glow = mood(ui, "ambient", Some(tint), theme().base, AMBIENT_LUMINANCE);
     let haze = Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height())));
-    let glass = theme().finish == Finish::Glass;
-    if glass {
-        pane(ui.painter(), area, |_| glow);
+    let over_scene = painted();
+    if over_scene {
+        let wanted = if route == Route::Home { HOME_SHEET } else { theme().sheet };
+        let depth = ui.ctx().animate_value_with_time(Id::new("sheet"), wanted, 0.2);
+        pane(ui.painter(), area, |_| theme().base.gamma_multiply(depth));
     } else {
         canopy(ui.painter(), haze, glow);
     }
@@ -3152,7 +3115,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         pos2(area.left(), edge),
         vec2(area.width(), TOPBAR_FADE + ui.visuals().clip_rect_margin),
     );
-    if !glass {
+    if !over_scene {
         wash(ui.painter(), fade, backdrop, Color32::TRANSPARENT);
     }
 
@@ -3172,7 +3135,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     pane.set_clip_rect(strip);
     pane.set_opacity(stuck);
     pane.painter().rect_filled(strip, 0.0, theme().base);
-    if !glass {
+    if !over_scene {
         wash(pane.painter(), haze, glow, theme().base);
     }
     if sticky(&pane, strip, &title, playable) {
@@ -3469,8 +3432,9 @@ fn style_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STYLE_TILE), Sense::hover());
         let gap = 6.0;
         let width = (row.width() - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
-        for (index, look) in THEMES.iter().enumerate() {
-            let tile = Rect::from_min_size(row.min + vec2(index as f32 * (width + gap), 0.0), vec2(width, STYLE_TILE));
+        for (spot, index) in STYLE_ORDER.into_iter().enumerate() {
+            let look = &THEMES[index];
+            let tile = Rect::from_min_size(row.min + vec2(spot as f32 * (width + gap), 0.0), vec2(width, STYLE_TILE));
             let response = ui.interact(tile, Id::new(("style", index)), Sense::click());
             let hover = hover_of(ui, &response);
             let chosen = app.saved.style as usize == index;
@@ -3499,6 +3463,16 @@ fn style_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 }
 
 fn style_preview(ui: &Ui, rect: Rect, look: &Theme) {
+    if let Finish::Painted(scene) = look.finish
+        && let Some(picture) = bundled(ui.ctx(), look.name, scene.thumbnail())
+    {
+        let trim = ((1.0 - rect.width() / rect.height() / 1.6) / 2.0).clamp(0.0, 0.45);
+        egui::Image::from_texture((picture.id(), rect.size()))
+            .uv(Rect::from_min_max(pos2(trim, 0.0), pos2(1.0 - trim, 1.0)))
+            .corner_radius(ROW_RADIUS - 2.0)
+            .paint_at(ui, rect);
+        return;
+    }
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let mix = |at: Vec2| {
         let top = look.corners[0].lerp_to_gamma(look.corners[1], at.x);
@@ -3509,8 +3483,7 @@ fn style_preview(ui: &Ui, rect: Rect, look: &Theme) {
     let main = Rect::from_min_max(pos2(side.right() + 6.0, side.top()), rect.max - vec2(7.0, 7.0));
     let radius = (look.radius * 0.35).max(3.0);
     for card in [side, main] {
-        let fill = if look.finish == Finish::Glass { veil(0.14) } else { look.panel };
-        rounded(&painter, card, [radius; 4], |_| fill);
+        rounded(&painter, card, [radius; 4], |_| look.panel);
         finish_edge(&painter, card, look, radius);
     }
     let button = Rect::from_min_size(main.left_bottom() + vec2(7.0, -17.0), vec2((main.width() - 14.0).min(34.0), 10.0));
@@ -5038,7 +5011,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let motion = Plug {
         title: "Moving background",
         symbol: icon::WIND,
-        text: "Flows while music plays, and rests when you can't see it",
+        text: "The scene moves while music plays, and rests when you can't see it",
         rows: 0,
     };
     motion.show(ui, &mut next.motion, |_, _| {});
@@ -5187,17 +5160,10 @@ fn nav_plate(slot: Rect) -> Rect {
 }
 
 fn mark(ui: &Ui, center: Pos2, radius: f32, shown: f32) {
-    let painter = ui.painter();
-    disc(painter, center, radius, shown);
-    for depth in WAVES {
-        let reach = (1.0 - depth * depth).sqrt() + 0.08;
-        let points = (0..=16)
-            .map(|step| {
-                let x = (step as f32 / 8.0 - 1.0) * reach;
-                center + vec2(x, wave(x, depth)) * radius
-            })
-            .collect();
-        painter.add(Shape::line(points, Stroke::new(radius * WAVE_WIDTH, theme().panel)));
+    if let Some(texture) = bundled(ui.ctx(), "mark", include_bytes!("../assets/mark.png")) {
+        let place = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        ui.painter().image(texture.id(), place, whole, Color32::WHITE.gamma_multiply(shown));
     }
 }
 
@@ -5609,7 +5575,7 @@ fn paint_sidebar_folder(ui: &Ui, rect: Rect, folder: &Folder, hover: f32, drop_h
 
 fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out: &mut Vec<Action>) {
     let (brand, _) = ui.allocate_exact_size(vec2(area.width(), RAIL_BRAND_HEIGHT), Sense::hover());
-    mark(ui, pos2(brand.center().x, brand.top() + PANEL_TOGGLE_TOP), 13.0, 1.0);
+    mark(ui, pos2(brand.center().x, brand.top() + PANEL_TOGGLE_TOP), 15.0, 1.0);
     if nav_rail_item(ui, icon::SIDEBAR_SIMPLE, &format!("Expand sidebar ({})", shortcut_text("B")), false).clicked() {
         out.push(Action::SidebarCollapsed(false));
     }
@@ -5821,9 +5787,9 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
 
     let (brand, _) = ui.allocate_exact_size(vec2(area.width(), 78.0), Sense::hover());
     let center = pos2(brand.left() + 36.0, brand.top() + PANEL_TOGGLE_TOP);
-    mark(ui, center, 14.0, 1.0);
+    mark(ui, center, 16.0, 1.0);
     ui.painter().text(
-        pos2(center.x + 24.0, center.y),
+        pos2(center.x + 27.0, center.y),
         Align2::LEFT_CENTER,
         APP_NAME,
         display(29.0),
@@ -6822,9 +6788,9 @@ fn queue_contents(app: &App, ui: &mut Ui, floor: Color32, out: &mut Vec<Action>)
         if floor == theme().base { AMBIENT_LUMINANCE } else { SIDE_LUMINANCE },
     );
     let haze = Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height())));
-    if floor != theme().base || theme().finish == Finish::Glass {
+    if floor != theme().base || painted() {
         let top = glow.lerp_to_gamma(floor, theme().calm);
-        pane(ui.painter(), area, |at| top.lerp_to_gamma(floor, at.y));
+        card_pane(ui.painter(), area, |at| top.lerp_to_gamma(floor, at.y));
     } else {
         canopy(ui.painter(), haze, glow);
     }
@@ -7312,13 +7278,15 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
     let cover = app.saved.covers.of(item);
     let column = (area.width() * 0.32).clamp(320.0, 420.0);
     let stage = Rect::from_min_max(area.min, pos2(area.right() - column - 24.0, area.bottom()));
-    let side = (stage.width() - 96.0).min(stage.height() - 230.0).clamp(120.0, STAGE_ART);
+    let printed = theme().finish == Finish::Painted(Scene::Rain);
+    let beside = printed && stage.width() >= PRINT_BESIDE_FROM;
+    let largest = if beside { (stage.width() * 0.42).min(PRINT_ART) } else { STAGE_ART };
+    let side = (stage.width() - 96.0).min(stage.height() - 230.0).clamp(120.0, largest);
     let tint = |size: f32| app.art.get(ui.ctx(), cover, size).map(|picture| picture.tint);
     let stage_tint = tint(side).or_else(|| tint(BAR_ART));
-    let bar = caption(theme(), tint(BLUR_POINTS));
     let glow = mood(ui, "stage", stage_tint, theme().panel, STAGE_LUMINANCE);
     let halo = mood(ui, "stage-halo", stage_tint, theme().panel, WASH_LUMINANCE);
-    if theme().finish != Finish::Glass {
+    if !painted() {
         wash(ui.painter(), area, glow, theme().panel);
         currents(ui.painter(), area, flow);
     }
@@ -7334,10 +7302,14 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
         out.push(Action::Expand(false));
     }
 
-    let text_width = (stage.width() - 64.0).min(side.max(440.0));
+    let text_width = if beside {
+        stage.width() - side - 48.0 - PRINT_GAP - 24.0
+    } else {
+        (stage.width() - 64.0).min(side.max(440.0))
+    };
     let centered = |text: &str, font: FontId, color: Color32, rows: usize| {
         let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-        job.halign = Align::Center;
+        job.halign = if beside { Align::Min } else { Align::Center };
         job.wrap = TextWrapping {
             max_width: text_width,
             max_rows: rows,
@@ -7353,7 +7325,11 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
     });
     let block = side + 30.0 + title.size().y + 8.0 + artist.size().y;
     let top = (stage.center().y - block / 2.0).max(stage.top() + 56.0);
-    let art = Rect::from_min_size(pos2(stage.center().x - side / 2.0, top), Vec2::splat(side));
+    let art = if beside {
+        Rect::from_min_size(pos2(stage.left() + 48.0, stage.center().y - side / 2.0 - 12.0), Vec2::splat(side))
+    } else {
+        Rect::from_min_size(pos2(stage.center().x - side / 2.0, top), Vec2::splat(side))
+    };
     let shadow = Shadow {
         offset: [0, 22],
         blur: 56,
@@ -7366,13 +7342,24 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
         spread: 60,
         color: halo,
     };
-    ui.painter().add(aura.as_shape(art, 24.0));
-    ui.painter().add(shadow.as_shape(art, 24.0));
-    artwork(ui, &app.art, cover, art, 24.0);
-    let below = art.bottom() + 30.0;
+    if !painted() {
+        ui.painter().add(aura.as_shape(art, theme().radius));
+    }
+    ui.painter().add(shadow.as_shape(art, theme().radius));
+    if printed {
+        print(ui, app.art.get(ui.ctx(), cover, side).map(|picture| picture.id), art);
+    } else {
+        artwork(ui, &app.art, cover, art, theme().radius);
+    }
+    let below = if beside {
+        art.bottom() - artist.size().y - 8.0 - title.size().y
+    } else {
+        art.bottom() + if printed { 58.0 } else { 30.0 }
+    };
     let lower = below + title.size().y + 8.0;
-    ui.painter().galley(pos2(stage.center().x, below), title, theme().text);
-    let origin = pos2(stage.center().x, lower);
+    let across = if beside { art.right() + PRINT_GAP } else { stage.center().x };
+    ui.painter().galley(pos2(across, below), title, theme().text);
+    let origin = pos2(across, lower);
     ui.painter().galley(origin, artist.clone(), MUTED);
     artist_links(ui, out, item, Id::new("stage-artist"), origin, &artist, &item.subtitle);
 
@@ -7380,7 +7367,7 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
         pos2(stage.right(), area.top() + 24.0),
         pos2(area.right() - 24.0, area.bottom() - 12.0),
     );
-    pane(ui.painter(), card, |_| shade(0.28));
+    card_pane(ui.painter(), card, |_| shade(0.28));
     let lyrics = app.saved.lyrics_open;
     let mut at = card.min + vec2(14.0, 14.0);
     for (text, shows_lyrics) in [("Queue", false), ("Lyrics", true)] {
@@ -7413,10 +7400,30 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
                 }
             });
         });
-    if theme().finish == Finish::Glass {
-        return bar;
+    if painted() {
+        return caption(theme());
     }
     theme().panel.lerp_to_gamma(glow, shown)
+}
+
+fn print(ui: &Ui, picture: Option<egui::TextureId>, art: Rect) {
+    let paper = Rect::from_min_max(art.min - Vec2::splat(12.0), art.max + vec2(12.0, 42.0));
+    let turn = egui::emath::Rot2::from_angle(PRINT_LEAN);
+    let turned = |at: Pos2| art.center() + turn * (at - art.center());
+    let sheet = rgb(0xE9DFCF);
+    let corners = [paper.left_top(), paper.right_top(), paper.right_bottom(), paper.left_bottom()].map(turned);
+    ui.painter().add(Shape::convex_polygon(corners.to_vec(), sheet, Stroke::NONE));
+    match picture {
+        Some(picture) => scene::turned(ui.painter(), picture, art, Vec2::splat(0.5), PRINT_LEAN, Color32::WHITE),
+        None => {
+            let corners = [art.left_top(), art.right_top(), art.right_bottom(), art.left_bottom()].map(turned);
+            ui.painter()
+                .add(Shape::convex_polygon(corners.to_vec(), theme().raised, Stroke::NONE));
+        }
+    }
+    let window = art.expand(0.6);
+    let edge = [window.left_top(), window.right_top(), window.right_bottom(), window.left_bottom()].map(turned);
+    ui.painter().add(Shape::closed_line(edge.to_vec(), Stroke::new(1.6, sheet)));
 }
 
 fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
@@ -7429,7 +7436,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
         .and_then(|cover| app.art.get(ui.ctx(), cover, BAR_ART))
         .map(|picture| picture.tint);
     let near = mood(ui, "bar-cover", tint, theme().bar, WASH_LUMINANCE).lerp_to_gamma(theme().bar, theme().calm);
-    pane(ui.painter(), bar, |at| near.lerp_to_gamma(theme().bar, (at.x * 1.8).min(1.0)));
+    card_pane(ui.painter(), bar, |at| near.lerp_to_gamma(theme().bar, (at.x * 1.8).min(1.0)));
     if !app.expanded {
         let strip = Rect::from_min_max(
             pos2(bar.left() + 24.0, bar.top() + 26.0),
@@ -8168,32 +8175,44 @@ mod tests {
     }
 
     #[test]
-    fn one_layer_of_glass_looks_like_the_two_it_replaces() {
-        let glass = layered(Color32::from_rgba_premultiplied(0, 0, 0, 128), Color32::from_white_alpha(51));
-        assert_eq!(glass, Color32::from_rgba_premultiplied(51, 51, 51, 153));
-        assert_eq!(layered(theme().base, Color32::TRANSPARENT), theme().base);
+    fn the_title_bar_stays_dark_enough_for_its_text() {
+        for look in &THEMES {
+            let contrast = (luminance(look.text) + 0.05) / (luminance(caption(look)) + 0.05);
+            assert!(contrast >= 7.0, "{} {contrast}", look.name);
+        }
     }
 
     #[test]
-    fn the_title_bar_stays_dark_enough_for_its_text() {
+    fn text_stays_readable_over_the_brightest_part_of_every_scene() {
+        let over = |back: Color32, front: Color32, share: f32| back.lerp_to_gamma(front, share);
         for look in &THEMES {
-            for tint in [None, Some(Color32::WHITE), Some(rgb(0xFFF200)), Some(rgb(0x00FFFF))] {
-                let contrast = (luminance(look.text) + 0.05) / (luminance(caption(look, tint)) + 0.05);
-                assert!(contrast >= 4.5, "{} {contrast}", look.name);
+            let Finish::Painted(scene) = look.finish else { continue };
+            let small = image::load_from_memory(scene.thumbnail())
+                .unwrap()
+                .thumbnail_exact(24, 15)
+                .to_rgb8();
+            for (x, _, pixel) in small.enumerate_pixels() {
+                let across = x as f32 / 23.0;
+                let paper = over(
+                    Color32::from_rgb(pixel[0], pixel[1], pixel[2]),
+                    look.base,
+                    egui::lerp(look.scrim[0]..=look.scrim[1], across),
+                );
+                let contrast = |paper: Color32| (luminance(look.text) + 0.05) / (luminance(paper) + 0.05);
+                let sheet = contrast(over(paper, look.base, look.sheet));
+                assert!(sheet >= 7.0, "{} {sheet} on a sheet", look.name);
+                let home = contrast(over(paper, look.base, HOME_SHEET));
+                assert!(home >= 3.0, "{} {home} at home", look.name);
             }
         }
     }
 
     #[test]
-    fn glass_keeps_text_readable_over_a_white_cover() {
-        let look = &THEMES[0];
-        let over = |back: Color32, front: Color32, share: f32| back.lerp_to_gamma(front, share);
-        for corner in look.corners {
-            let cover = over(corner, Color32::WHITE, GLASS_COVER);
-            let paper = over(over(cover, look.base, 0.42), Color32::WHITE, 0.11);
-            let contrast = (luminance(look.text) + 0.05) / (luminance(paper) + 0.05);
-            assert!(contrast >= 4.5, "{contrast}");
-        }
+    fn every_style_can_be_chosen_once() {
+        let mut order = STYLE_ORDER;
+        order.sort_unstable();
+        assert_eq!(order, [0, 1, 2, 3]);
+        assert_eq!(THEMES.iter().filter(|look| look.finish != Finish::Solid).count(), scene::COUNT);
     }
 
     #[test]
@@ -8262,13 +8281,6 @@ mod tests {
         let muted = line.lerp_to_gamma(Color32::WHITE, MUTED.a() as f32 / 255.0);
         assert!(contrast(theme().text, behind(SPREAD_TITLE_OVERLAP)) >= 3.0);
         assert!(contrast(muted, line) >= 4.5);
-    }
-
-    #[test]
-    fn the_logo_has_two_waves_cut_through_it() {
-        let column: Vec<bool> = (-90..90).map(|y| in_wave(vec2(0.0, y as f32 / 100.0))).collect();
-        assert_eq!(column.windows(2).filter(|pair| !pair[0] && pair[1]).count(), 2);
-        assert!(!in_wave(vec2(0.0, -0.5)));
     }
 
     #[test]

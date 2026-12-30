@@ -17,6 +17,7 @@ use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
 use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
+use crate::scene::Scenery;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
 use crate::ui;
@@ -504,6 +505,7 @@ pub struct App {
     pub accounts: Vec<Account>,
     pub player: Status,
     pub art: Art,
+    pub scenery: Scenery,
     pub history: Vec<Route>,
     pub at: usize,
     pub pages: HashMap<Route, Load>,
@@ -617,6 +619,7 @@ impl App {
             #[cfg(feature = "capture")]
             home_phase_seen: false,
             art: Art::new(wake::wake, yt.agent.clone(), disk.clone()),
+            scenery: Scenery::default(),
             ctx,
             yt,
             events,
@@ -1235,6 +1238,7 @@ impl App {
             ctx.request_repaint_after(left);
         } else if !self.resting {
             self.resting = true;
+            self.scenery.rest();
             ctx.request_repaint();
         } else if !std::mem::replace(&mut self.trimmed, true) {
             tray::give_back_memory();
@@ -2702,6 +2706,7 @@ impl App {
             accounts: Vec::new(),
             player: status,
             art: Art::idle(),
+            scenery: Scenery::default(),
             history: vec![Route::Home],
             at: 0,
             pages: HashMap::new(),
@@ -3221,6 +3226,7 @@ mod tests {
             };
             let saved = Saved {
                 liked: (0..300).map(song).collect(),
+                style: 1,
                 plugins: Plugins {
                     motion: false,
                     ..Plugins::default()

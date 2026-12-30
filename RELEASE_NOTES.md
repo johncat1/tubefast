@@ -1,2 +1,4 @@
-- New plugin, Smart volume: your music gets quieter while a video, game or call has sound, then comes back
-- Quick notification sounds and muted apps leave your music alone
+- A whole new look: Rain room, Night harbour and Afterglow are painted scenes with gentle movement
+- New moon logo and a friendlier font
+- In Rain room, the song you are playing looks like a printed photo
+- Midnight is still here as the plain style. Change styles in Settings

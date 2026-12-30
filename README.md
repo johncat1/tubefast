@@ -5,7 +5,7 @@ A restyled build of [Tubefast](https://github.com/yigitbozyaka/tubefast) by yigi
 ---
 
 <p align="center">
-  <img src="assets/logo.svg" alt="Tubefast logo" width="88" height="88">
+  <img src="assets/icon.png" alt="Tubefast logo" width="88" height="88">
 </p>
 
 <h1 align="center">Tubefast</h1>
@@ -205,7 +205,7 @@ Syncing likes back to your account, a light theme, an installer, a notarized mac
 
 Tubefast exists because of **[Spotifast](https://github.com/crmne/spotifast)** by [@crmne](https://github.com/crmne). Spotifast showed that a streaming client can be a small native app instead of a browser in disguise. Tubefast takes the same idea and the same choices (Rust, egui, no browser engine) and applies them to YouTube Music. If you use Spotify, go and star it.
 
-Built on [egui](https://github.com/emilk/egui), [Symphonia](https://github.com/pdeljanov/Symphonia), [rodio](https://github.com/RustAudio/rodio) and [ureq](https://github.com/algesten/ureq). Icons are [Phosphor](https://phosphoricons.com) (MIT). The typeface is [Onest](https://fonts.google.com/specimen/Onest) (SIL Open Font License, texts in `assets/fonts`). Client parameters are kept in step with the research done by the [yt-dlp](https://github.com/yt-dlp/yt-dlp) project.
+Built on [egui](https://github.com/emilk/egui), [Symphonia](https://github.com/pdeljanov/Symphonia), [rodio](https://github.com/RustAudio/rodio) and [ureq](https://github.com/algesten/ureq). Icons are [Phosphor](https://phosphoricons.com) (MIT). The typeface is [Gabarito](https://fonts.google.com/specimen/Gabarito) (SIL Open Font License, texts in `assets/fonts`). Client parameters are kept in step with the research done by the [yt-dlp](https://github.com/yt-dlp/yt-dlp) project.
 
 ## License
 
