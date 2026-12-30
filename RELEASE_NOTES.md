@@ -1,1 +1,2 @@
-- Runs natively on Windows laptops with ARM processors
+- Tubefast is now Drift, with a new name, logo and look
+- Your library, settings and sign-in carry over

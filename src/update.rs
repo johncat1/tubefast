@@ -16,7 +16,7 @@ const UNREADABLE_STATE_PREFIX: &str = "unreadable-state-";
 const FILES_NOT_BACKED_UP: [&str; 2] = ["crash.log", "session.lock"];
 const FOLDERS_NOT_BACKED_UP: [&str; 1] = ["signin-profile"];
 const PROGRAM: &str = if cfg!(target_arch = "aarch64") {
-    "tubefast-arm64.exe"
+    "drift-arm64.exe"
 } else {
     "tubefast.exe"
 };

@@ -1,4 +1,6 @@
-# Tubefast
+# Drift
+
+A fork of Tubefast, shown to users as Drift. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `drift-arm64.exe` is the main program; the same file is also published as `tubefast-arm64.exe`, which older installs look for.
 
 YouTube Music desktop client in Rust + egui (eframe 0.33, glow). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.90, edition 2024.
 
