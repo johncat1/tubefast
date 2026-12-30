@@ -261,7 +261,6 @@ fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         .take(MAX_DOWNLOAD_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    crate::plugins::spend(bytes.len());
     Some(bytes)
 }
 

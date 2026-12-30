@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CROSSFADE_LONGEST: f32 = 10.0;
@@ -8,20 +8,7 @@ const NIGHTCORE_SLOWEST: f32 = 1.1;
 const NIGHTCORE_FASTEST: f32 = 1.4;
 pub const DISLIKES_KEPT: usize = 5000;
 
-static SPENT: AtomicU64 = AtomicU64::new(0);
 static FRUGAL: AtomicBool = AtomicBool::new(false);
-
-pub fn spend(bytes: usize) {
-    SPENT.fetch_add(bytes as u64, Relaxed);
-}
-
-pub fn spent() -> u64 {
-    SPENT.load(Relaxed)
-}
-
-pub fn collect_spent() -> u64 {
-    SPENT.swap(0, Relaxed)
-}
 
 pub fn frugal() -> bool {
     FRUGAL.load(Relaxed)

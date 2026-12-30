@@ -284,7 +284,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(visitor: String) -> Self {
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::meter::agent()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30))
             .user_agent(WEB_UA)
@@ -922,18 +922,8 @@ fn send(request: ureq::Request, body: Value) -> Result<Value, String> {
     read(request.send_json(body).map_err(describe)?)
 }
 
-struct Counted<R>(R);
-
-impl<R: Read> Read for Counted<R> {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.0.read(out)?;
-        crate::plugins::spend(read);
-        Ok(read)
-    }
-}
-
 fn read(response: ureq::Response) -> Result<Value, String> {
-    let reader = BufReader::new(Counted(response.into_reader()));
+    let reader = BufReader::new(response.into_reader());
     Lean.deserialize(&mut serde_json::Deserializer::from_reader(reader))
         .map_err(|e| e.to_string())
 }

@@ -183,16 +183,6 @@ fn listed_checksum<'a>(checksums: &'a str, file: &str) -> Option<&'a str> {
     })
 }
 
-struct Counted<R>(R);
-
-impl<R: Read> Read for Counted<R> {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.0.read(into)?;
-        crate::plugins::spend(read);
-        Ok(read)
-    }
-}
-
 fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Result<(), String> {
     let failed = |error: ureq::Error| format!("the download failed ({error})");
     let checksums = agent.get(&format!("{release}/{CHECKSUMS}")).call().map_err(failed)?;
@@ -200,10 +190,10 @@ fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Res
     let expected = listed_checksum(&checksums, asset).ok_or("the release lists no checksum for the program")?;
     let squeezed = agent.get(&format!("{release}/{asset}{SQUEEZED}")).call();
     let mut body: Box<dyn Read> = match squeezed {
-        Ok(response) => Box::new(GzDecoder::new(Counted(response.into_reader())).take(PROGRAM_BYTES)),
+        Ok(response) => Box::new(GzDecoder::new(response.into_reader()).take(PROGRAM_BYTES)),
         Err(ureq::Error::Status(404, _)) => {
             let response = agent.get(&format!("{release}/{asset}")).call().map_err(failed)?;
-            Box::new(Counted(response.into_reader()).take(PROGRAM_BYTES))
+            Box::new(response.into_reader().take(PROGRAM_BYTES))
         }
         Err(error) => return Err(failed(error)),
     };

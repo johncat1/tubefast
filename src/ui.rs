@@ -13,7 +13,7 @@ use crate::library::{
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
-use crate::plugins::{self, CROSSFADE_LONGEST};
+use crate::plugins::CROSSFADE_LONGEST;
 use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
@@ -5173,7 +5173,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let mid = row.center().y;
         ui.painter()
             .text(pos2(row.left() + 22.0, mid), Align2::CENTER_CENTER, icon::GAUGE, glyph(17.0), MUTED);
-        let used = app.saved.data_used.describe(plugins::spent());
+        let used = app.saved.data_used.describe(crate::meter::used());
         let at = pos2(row.left() + 46.0, mid);
         label(ui, at, Align2::LEFT_CENTER, &used, medium(13.5), theme().text, row.width() - 140.0);
         if text_button(ui, pos2(row.right() - 10.0, mid), Id::new("data-reset"), "Reset").clicked() {

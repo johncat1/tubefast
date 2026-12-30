@@ -157,7 +157,9 @@ impl Media {
         let (cover, ctx) = (self.cover.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let Ok(response) = ureq::get(&url).call() else { return };
+            let Ok(response) = crate::meter::agent().build().get(&url).call() else {
+                return;
+            };
             if std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes).is_err() {
                 return;
             }

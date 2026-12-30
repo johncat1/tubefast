@@ -1,6 +1,6 @@
 use crate::effects::{Controls, Effects, blend_levels};
+use crate::meter;
 use crate::opus::OpusStream;
-use crate::plugins;
 use crate::ytm;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -620,11 +620,7 @@ struct Fetch {
 
 impl Fetch {
     fn audio_agent(idle: Duration) -> ureq::Agent {
-        ureq::AgentBuilder::new()
-            .timeout_connect(idle)
-            .timeout_read(idle)
-            .timeout_write(idle)
-            .build()
+        meter::agent().timeout_connect(idle).timeout_read(idle).timeout_write(idle).build()
     }
 
     fn start(
@@ -734,7 +730,6 @@ impl Fetch {
                         return true;
                     }
                     at += read as u64;
-                    plugins::spend(read);
                     self.state.buffered.store((at * 1000 / self.len) as u32, Relaxed);
                     self.window.lock().unwrap().bytes.extend(&block[..read]);
                     self.changed.notify_all();

@@ -822,7 +822,7 @@ impl App {
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
         self.saved.position_ms = playback.position_ms();
-        self.saved.data_used.bytes += crate::plugins::collect_spent();
+        self.saved.data_used.bytes += crate::meter::collect();
     }
 
     fn save_library(&mut self, storage: &mut dyn eframe::Storage, closing: bool) {
@@ -1984,7 +1984,7 @@ impl App {
                 self.pop_up(self.now_playing().unwrap_or(&sample), self.window);
             }
             Action::ResetData => {
-                crate::plugins::collect_spent();
+                crate::meter::collect();
                 self.saved.data_used = DataUsed::fresh();
             }
             Action::Dislike(item) => {
