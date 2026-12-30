@@ -2709,6 +2709,7 @@ fn backdrop(app: &App, ctx: &egui::Context, staged: bool, flow: Option<Flow>) ->
         melt(&painter, window, bar);
         return bar;
     }
+    app.scenery.rest();
     let corners = if staged { [look.panel; 4] } else { look.corners };
     gradient(&painter, window, corners);
     if !staged {

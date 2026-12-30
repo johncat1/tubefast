@@ -48,9 +48,12 @@ impl Scene {
 }
 
 pub fn decoded(bytes: &[u8]) -> Option<ColorImage> {
-    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let picture = image::load_from_memory(bytes).ok()?;
     let size = [picture.width() as usize, picture.height() as usize];
-    Some(ColorImage::from_rgba_unmultiplied(size, picture.as_raw()))
+    Some(match picture {
+        image::DynamicImage::ImageRgb8(solid) => ColorImage::from_rgb(size, solid.as_raw()),
+        other => ColorImage::from_rgba_unmultiplied(size, other.to_rgba8().as_raw()),
+    })
 }
 
 type Pictures = (ColorImage, Option<ColorImage>);
