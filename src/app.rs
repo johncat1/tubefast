@@ -45,6 +45,8 @@ const NOTICE_TIME: Duration = Duration::from_secs(6);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
+const UNSEEN_TICK: Duration = Duration::from_secs(1);
+const REST_AFTER: Duration = Duration::from_secs(5);
 const GAMING_TICK: Duration = Duration::from_secs(1);
 const HOME_SEEDS: usize = 5;
 const FRUGAL_HOME_SEEDS: usize = 2;
@@ -445,6 +447,9 @@ pub struct App {
     home_parts: Vec<(usize, Vec<Section>)>,
     home_cached: Option<Vec<Section>>,
     home_is_own: bool,
+    unseen_since: Option<Instant>,
+    resting: bool,
+    trimmed: bool,
     public_home_epoch: Option<u64>,
     disk: Option<Arc<Store>>,
     ledger: Ledger<Route>,
@@ -612,6 +617,9 @@ impl App {
             home_parts: Vec::new(),
             home_cached: None,
             home_is_own: false,
+            unseen_since: None,
+            resting: false,
+            trimmed: false,
             public_home_epoch: None,
             disk,
             ledger: Ledger::new(),
@@ -1183,6 +1191,41 @@ impl App {
         });
     }
 
+    fn note_unseen(&mut self, ctx: &egui::Context, unseen: bool) {
+        let watched =
+            !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion) && ctx.input(|input| input.focused);
+        self.effects.watch(watched);
+        if !unseen {
+            self.unseen_since = None;
+            self.resting = false;
+            self.trimmed = false;
+            return;
+        }
+        let since = *self.unseen_since.get_or_insert_with(Instant::now);
+        let left = REST_AFTER.saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+        } else if !self.resting {
+            self.resting = true;
+            ctx.request_repaint();
+        } else if !std::mem::replace(&mut self.trimmed, true) {
+            tray::give_back_memory();
+        }
+    }
+
+    fn progress_tick(&self, unseen: bool, focused: bool) -> Duration {
+        let overlay = self.saved.overlay && self.overlay_open;
+        if self.gaming() {
+            GAMING_TICK
+        } else if unseen && !overlay {
+            UNSEEN_TICK
+        } else if focused || overlay {
+            PROGRESS_TICK
+        } else {
+            until_next_second(self.player.position_ms())
+        }
+    }
+
     fn home_seeds(&self) -> Vec<Item> {
         let wanted = if crate::plugins::frugal() { FRUGAL_HOME_SEEDS } else { HOME_SEEDS };
         own_taste(&self.saved.recent, &self.saved.liked, &self.saved.disliked, wanted)
@@ -1550,7 +1593,6 @@ impl App {
             (0.0, 0.0)
         };
         self.effects.set_weather(rain, waves);
-        self.effects.watch(plugins.visualizer || plugins.motion);
         playback.player.set_crossfade(plugins.crossfade_length());
         if crate::plugins::be_frugal(plugins.hotspot_saver) {
             playback.player.forget_streams();
@@ -2319,15 +2361,24 @@ impl eframe::App for App {
         if zoom_settled {
             self.keep_window_on_screen(ctx, size, monitor, minimized, resizable);
         }
-        self.art.begin_frame(ctx);
+        let unseen = minimized || tray::hidden();
+        self.note_unseen(ctx, unseen);
+        self.art.begin_frame(ctx, self.resting);
         let playback = self.playback.clone();
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
-        let mut actions = if self.record(ctx) { Vec::new() } else { self.shortcuts(ctx) };
-        actions.extend(ui::draw(self, ctx));
+        let mut actions = Vec::new();
+        if unseen {
+            ui::blank(self, ctx);
+        } else {
+            if !self.record(ctx) {
+                actions = self.shortcuts(ctx);
+            }
+            actions.extend(ui::draw(self, ctx));
+        }
         actions.extend(ui::overlay(self, ctx));
         for action in actions {
             self.apply(action, &mut playback);
@@ -2351,9 +2402,12 @@ impl eframe::App for App {
         self.look_up_lyrics();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
-            ctx.request_repaint_after(if self.gaming() { GAMING_TICK } else { PROGRESS_TICK });
+            ctx.request_repaint_after(self.progress_tick(unseen, ctx.input(|input| input.focused)));
         }
-        if !minimized && let Some(after) = self.sleep.next_label_change(Instant::now()) {
+        if !unseen {
+            tray::picture_drawn();
+        }
+        if !unseen && let Some(after) = self.sleep.next_label_change(Instant::now()) {
             ctx.request_repaint_after(after);
         }
         self.publish_presence();
@@ -2466,6 +2520,10 @@ fn release_notes(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn until_next_second(position_ms: u64) -> Duration {
+    Duration::from_millis(1010 - position_ms % 1000)
+}
+
 fn own_taste(recent: &[Item], liked: &[Item], disliked: &[String], wanted: usize) -> Vec<Item> {
     let longest = recent.len().max(liked.len());
     let taken_in_turn = (0..longest).flat_map(|at| recent.get(at).into_iter().chain(liked.get(at)));
@@ -2552,6 +2610,9 @@ impl App {
             home_parts: Vec::new(),
             home_cached: None,
             home_is_own: false,
+            unseen_since: None,
+            resting: false,
+            trimmed: false,
             public_home_epoch: None,
             disk,
             ledger: Ledger::new(),
@@ -2891,6 +2952,15 @@ mod tests {
         app.ensure(&Route::Home);
         finish_home(&mut app, "Quick picks");
         assert_eq!(home_titles(&app), ["Listen again", "Quick picks"]);
+    }
+
+    #[test]
+    fn a_window_nobody_sees_ticks_slowly_and_the_clock_never_lags_a_second() {
+        let app = App::offline(Saved::default(), None);
+        assert_eq!(app.progress_tick(true, false), UNSEEN_TICK);
+        assert_eq!(app.progress_tick(false, true), PROGRESS_TICK);
+        assert_eq!(until_next_second(61_250), Duration::from_millis(760));
+        assert_eq!(until_next_second(2_000), Duration::from_millis(1010));
     }
 
     #[test]

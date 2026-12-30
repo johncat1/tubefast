@@ -1,1 +1,3 @@
-- Home now starts with what you play and like, not whatever is popular on YouTube
+- Drift goes to sleep when minimized or in the tray: it stops drawing and lets go of covers while your music keeps playing
+- Far less work while another window is in front
+- Playing music wakes your processor less often, with exactly the same sound

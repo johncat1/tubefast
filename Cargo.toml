@@ -1,6 +1,6 @@
 [package]
 name = "tubefast"
-version = "0.18.1"
+version = "0.18.2"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -69,6 +69,15 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.opus-decoder]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2

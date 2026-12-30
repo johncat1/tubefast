@@ -737,6 +737,11 @@ fn toggle_queue(ctx: &egui::Context, out: &mut Vec<Action>) {
     }
 }
 
+pub fn blank(app: &App, ctx: &egui::Context) {
+    wear(ctx, app.saved.style);
+    gradient(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), theme().corners);
+}
+
 pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     wear(ctx, app.saved.style);
     STILL.store(app.gaming(), Ordering::Relaxed);

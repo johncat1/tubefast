@@ -98,7 +98,8 @@ impl Art {
         self.cache.borrow().slots.values().any(|slot| matches!(slot, Slot::Loading))
     }
 
-    pub fn begin_frame(&self, ctx: &egui::Context) {
+    pub fn begin_frame(&self, ctx: &egui::Context, resting: bool) {
+        let budget = if resting { 0 } else { BUDGET_BYTES };
         let mut cache = self.cache.borrow_mut();
         cache.frame += 1;
         let frame = cache.frame;
@@ -131,7 +132,7 @@ impl Art {
         if failed_loaded {
             prune_failed(&mut cache);
         }
-        if cache.bytes > BUDGET_BYTES {
+        if cache.bytes > budget {
             let mut idle: Vec<(u64, usize, Sized)> = cache
                 .slots
                 .iter()
@@ -142,7 +143,7 @@ impl Art {
                 .collect();
             idle.sort_unstable();
             for (_, bytes, key) in idle {
-                if cache.bytes <= BUDGET_BYTES * 3 / 4 {
+                if cache.bytes <= budget * 3 / 4 {
                     break;
                 }
                 cache.slots.remove(&key);

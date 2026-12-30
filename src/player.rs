@@ -24,7 +24,8 @@ const RANGE_BYTES: u64 = 1024 * 1024;
 const WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 const KEPT_BEHIND: u64 = 1024 * 1024;
 const BUFFERED_AHEAD: u64 = WINDOW_BYTES - KEPT_BEHIND - RANGE_BYTES;
-const FULL_POLL: Duration = Duration::from_millis(10);
+const FULL_POLL: Duration = Duration::from_millis(80);
+const HANDOFF_POLL: Duration = Duration::from_millis(10);
 const PAUSED_POLL: Duration = Duration::from_millis(250);
 const WINDOW_POLL: Duration = Duration::from_millis(200);
 const MAX_STALLS: u32 = 5;
@@ -1554,7 +1555,13 @@ fn decode_loop(
                 message: "Loading this song timed out".to_owned().into(),
             })
         } else if pending.is_some() || may_be_promoted {
-            let wait = if shared.paused.load(Relaxed) { PAUSED_POLL } else { FULL_POLL };
+            let wait = if shared.paused.load(Relaxed) {
+                PAUSED_POLL
+            } else if may_be_promoted {
+                HANDOFF_POLL
+            } else {
+                FULL_POLL
+            };
             match commands.recv_timeout(wait) {
                 Ok(command) => Some(command),
                 Err(RecvTimeoutError::Timeout) => None,

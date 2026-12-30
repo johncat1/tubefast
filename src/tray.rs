@@ -1,6 +1,42 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+pub fn hidden() -> bool {
+    HIDDEN.load(Ordering::SeqCst)
+}
+
+pub fn picture_drawn() {
+    DRAWN.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+fn wait_for_a_picture(drawn: u64) {
+    use std::time::{Duration, Instant};
+    const LONGEST: Duration = Duration::from_millis(200);
+    const ONTO_THE_SCREEN: Duration = Duration::from_millis(25);
+    let started = Instant::now();
+    while DRAWN.load(Ordering::SeqCst) == drawn && started.elapsed() < LONGEST {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(ONTO_THE_SCREEN);
+}
+
+#[cfg(windows)]
+pub fn give_back_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn give_back_memory() {
+    unsafe { libc::malloc_trim(0) };
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
+pub fn give_back_memory() {}
 
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
@@ -361,6 +397,7 @@ mod native {
     use super::begin_quit;
     use std::cell::{Cell, RefCell};
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -414,6 +451,7 @@ mod native {
     }
 
     pub fn hide(window: HWND) {
+        super::HIDDEN.store(true, Ordering::SeqCst);
         set_cloak(window, true);
         set_taskbar_button(window, false);
         unsafe {
@@ -433,6 +471,11 @@ mod native {
         unsafe {
             match choice {
                 Choice::Show => {
+                    let drawn = super::DRAWN.load(Ordering::SeqCst);
+                    if super::HIDDEN.swap(false, Ordering::SeqCst) {
+                        (handler.wake)();
+                        super::wait_for_a_picture(drawn);
+                    }
                     reveal(window);
                     if IsIconic(window) != 0 {
                         ShowWindow(window, SW_RESTORE);

@@ -328,7 +328,7 @@ impl Overlay {
             ..RawInput::default()
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
-        self.art.begin_frame(&self.egui);
+        self.art.begin_frame(&self.egui, false);
         let mut actions = Vec::new();
         let output = self.egui.run(input, |ctx| {
             actions = ui::draw_overlay_card(ctx, &frame.view, &self.art, frame.opacity);
