@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORKERS: usize = 4;
@@ -15,6 +15,7 @@ const MAX_FAILED: usize = 128;
 const BUDGET_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
+const LARGER_WAIT: Duration = Duration::from_secs(3);
 // ponytail: the 8 px size is the blur, stretched with linear filtering
 const FRUGAL_SIZE: u32 = 256;
 const SIZES: [u32; 5] = [8, 64, 128, 256, 512];
@@ -47,6 +48,22 @@ struct Cache {
     slots: HashMap<Sized, Slot>,
     frame: u64,
     bytes: usize,
+    frugal: bool,
+}
+
+impl Cache {
+    fn follow_saver(&mut self, frugal: bool) {
+        if std::mem::replace(&mut self.frugal, frugal) && !frugal {
+            let bytes = &mut self.bytes;
+            self.slots.retain(|(_, px), slot| match slot {
+                Slot::Ready { bytes: held, .. } if *px > FRUGAL_SIZE => {
+                    *bytes -= *held;
+                    false
+                }
+                _ => true,
+            });
+        }
+    }
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -101,6 +118,7 @@ impl Art {
     pub fn begin_frame(&self, ctx: &egui::Context, resting: bool) {
         let budget = if resting { 0 } else { BUDGET_BYTES };
         let mut cache = self.cache.borrow_mut();
+        cache.follow_saver(crate::plugins::frugal());
         cache.frame += 1;
         let frame = cache.frame;
         let mut failed_loaded = false;
@@ -158,7 +176,6 @@ impl Art {
         }
         let wanted = (points * ctx.pixels_per_point()).ceil() as u32;
         let px = SIZES.into_iter().find(|size| *size >= wanted).unwrap_or(SIZES[SIZES.len() - 1]);
-        let px = if crate::plugins::frugal() { px.min(FRUGAL_SIZE) } else { px };
         let key = (ytm::sized(url, px), px);
         let mut cache = self.cache.borrow_mut();
         let frame = cache.frame;
@@ -291,17 +308,65 @@ fn serve(disk: Option<&Arc<Store>>, download: &dyn Fn(&str) -> Option<Vec<u8>>, 
     if disk.is_some_and(|disk| disk.epoch() != epoch) {
         return None;
     }
-    Some(load(disk, epoch, download, &key.0, key.1))
+    Some(load(disk, epoch, download, &key.0, key.1, crate::plugins::frugal()))
 }
 
-fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option<Vec<u8>>, url: &str, px: u32) -> Decoded {
-    let sharp = ytm::sharper(url, px);
-    let candidates: Vec<&str> = sharp.as_deref().into_iter().chain([url]).collect();
-    let stored = disk.and_then(|disk| candidates.iter().find_map(|candidate| from_disk(disk, candidate)));
+static DOWNLOADING: LazyLock<(Mutex<Vec<Sized>>, Condvar)> = LazyLock::new(Default::default);
+
+struct Turn(Sized);
+
+impl Turn {
+    fn take(cover: String, px: u32) -> (Self, bool) {
+        let (busy, changed) = &*DOWNLOADING;
+        let covered = |busy: &mut Vec<Sized>| busy.iter().any(|(other, size)| *other == cover && *size >= px);
+        let mut busy = busy.lock().unwrap();
+        let waited = covered(&mut busy);
+        if waited {
+            busy = changed.wait_timeout_while(busy, LARGER_WAIT, covered).unwrap().0;
+        }
+        busy.push((cover.clone(), px));
+        (Self((cover, px)), waited)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (busy, changed) = &*DOWNLOADING;
+        let mut busy = busy.lock().unwrap();
+        if let Some(at) = busy.iter().position(|taken| *taken == self.0) {
+            busy.swap_remove(at);
+        }
+        changed.notify_all();
+    }
+}
+
+fn versions(url: &str, px: u32) -> Vec<String> {
+    ytm::sharper(url, px).into_iter().chain([ytm::sized(url, px)]).collect()
+}
+
+fn saved(disk: &Store, url: &str, px: u32) -> Option<image::DynamicImage> {
+    let mut tried = Vec::new();
+    let larger = SIZES.into_iter().filter(|size| *size >= px);
+    larger.flat_map(|size| versions(url, size)).find_map(|version| {
+        if tried.contains(&version) {
+            return None;
+        }
+        let found = from_disk(disk, &version);
+        tried.push(version);
+        found
+    })
+}
+
+fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option<Vec<u8>>, url: &str, px: u32, frugal: bool) -> Decoded {
+    let stored = disk.and_then(|disk| saved(disk, url, px));
     let decoded = stored.or_else(|| {
-        candidates
-            .iter()
-            .find_map(|candidate| from_network(disk, epoch, download, candidate))
+        let asked = if frugal { px.min(FRUGAL_SIZE) } else { px };
+        let (_turn, waited) = Turn::take(ytm::sized(url, 0), asked);
+        let arrived = disk.filter(|_| waited || asked < px).and_then(|disk| saved(disk, url, asked));
+        arrived.or_else(|| {
+            let versions = versions(url, asked);
+            versions.iter().find_map(|version| from_network(disk, epoch, download, version))
+        })
     })?;
     let side = decoded.width().min(decoded.height());
     let square = decoded.crop_imm((decoded.width() - side) / 2, (decoded.height() - side) / 2, side, side);
@@ -315,7 +380,8 @@ fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option
 pub fn fetch(agent: &ureq::Agent, disk: Option<&Arc<Store>>, url: &str, px: u32) -> Option<ColorImage> {
     let epoch = disk.map_or(0, |disk| disk.epoch());
     let url = Some(url).filter(|url| !url.is_empty())?;
-    load(disk, epoch, &|url| download(agent, url), &ytm::sized(url, px), px).map(|(image, _)| image)
+    let frugal = crate::plugins::frugal();
+    load(disk, epoch, &|url| download(agent, url), &ytm::sized(url, px), px, frugal).map(|(image, _)| image)
 }
 
 const HUE_BINS: usize = 24;
@@ -398,6 +464,27 @@ mod tests {
         assert!(!cache.slots.contains_key(&("expired".to_owned(), 64)));
     }
 
+    #[test]
+    fn turning_the_saver_off_loads_the_large_covers_again() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        for px in [64, 256, 512] {
+            let slot = Slot::Ready {
+                texture: ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR),
+                tint: NEUTRAL_TINT,
+                used: 0,
+                bytes: 100,
+            };
+            cache.slots.insert(("cover".to_owned(), px), slot);
+            cache.bytes += 100;
+        }
+        for (frugal, left) in [(false, 3), (true, 3), (true, 3), (false, 2)] {
+            cache.follow_saver(frugal);
+            assert_eq!((cache.slots.len(), cache.bytes), (left, left * 100));
+        }
+        assert!(!cache.slots.contains_key(&("cover".to_owned(), 512)));
+    }
+
     fn image_of(pixels: &[([u8; 3], usize)]) -> image::RgbaImage {
         let all: Vec<[u8; 3]> = pixels
             .iter()
@@ -453,9 +540,9 @@ mod tests {
             Some(png())
         };
 
-        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/a.png", 64).is_some());
+        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/a.png", 64, false).is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/a.png", 64).is_some());
+        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/a.png", 64, false).is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -469,7 +556,7 @@ mod tests {
             Some(png())
         };
 
-        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/b.png", 64).is_some());
+        assert!(load(Some(&disk), disk.epoch(), &download, "https://example.com/b.png", 64, false).is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let healed = disk.read_art("https://example.com/b.png").unwrap();
         assert!(image::load_from_memory(&healed).is_ok());
@@ -500,10 +587,113 @@ mod tests {
                 disk.epoch(),
                 &|_| Some(b"junk".to_vec()),
                 "https://example.com/c.png",
-                64
+                64,
+                false
             )
             .is_none()
         );
         assert!(disk.read_art("https://example.com/c.png").is_none());
+    }
+
+    const SONG: &str = "https://lh3.googleusercontent.com/cover=w64-h64-l90-rj";
+
+    fn picture(side: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_fn(side, side, |x, _| image::Rgba([if x < side / 2 { 220 } else { 20 }, 60, 40, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    fn cover_from(disk: &Arc<Store>, url: &str, px: u32, frugal: bool, asked: &Mutex<Vec<String>>) -> usize {
+        let download = |url: &str| {
+            asked.lock().unwrap().push(url.to_owned());
+            let size = url.split("=w").nth(1).and_then(|rest| rest.split('-').next()?.parse().ok());
+            Some(picture(size.unwrap_or(480)))
+        };
+        let (image, _) = load(Some(disk), disk.epoch(), &download, &ytm::sized(url, px), px, frugal).unwrap();
+        assert_eq!(image.width(), image.height());
+        assert!(image[(0, 0)].r() > 200 && image[(image.width() - 1, 0)].r() < 40);
+        image.width()
+    }
+
+    #[test]
+    fn a_saved_large_cover_gives_every_smaller_size_and_a_small_one_never_stands_in_for_a_large_one() {
+        let disk = disk("larger");
+        let asked = Mutex::default();
+        assert_eq!(cover_from(&disk, SONG, 128, false, &asked), 128);
+        assert_eq!(cover_from(&disk, SONG, 512, false, &asked), 512);
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        for px in [8, 64, 128, 256, 512] {
+            assert_eq!(cover_from(&disk, SONG, px, false, &asked), px as usize);
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(
+            cover_from(&disk, "https://lh3.googleusercontent.com/other=w64-h64-l90-rj", 64, false, &asked),
+            64
+        );
+        assert_eq!(asked.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_saved_sharp_video_frame_is_used_for_small_sizes() {
+        let disk = disk("frame");
+        let asked = Mutex::default();
+        let frame = "https://i.ytimg.com/vi/abc/hqdefault.jpg";
+        assert_eq!(cover_from(&disk, frame, 512, false, &asked), 480);
+        assert!(asked.lock().unwrap()[0].ends_with("maxresdefault.jpg"));
+        assert_eq!(cover_from(&disk, frame, 64, false, &asked), 64);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_saver_downloads_at_most_the_middle_size_but_shows_a_large_cover_it_already_has() {
+        let disk = disk("saver");
+        let asked = Mutex::default();
+        assert_eq!(cover_from(&disk, SONG, 512, true, &asked), 256);
+        assert_eq!(cover_from(&disk, SONG, 512, true, &asked), 256);
+        assert_eq!(*asked.lock().unwrap(), [ytm::sized(SONG, 256)]);
+        assert_eq!(cover_from(&disk, SONG, 512, false, &asked), 512);
+        assert_eq!(cover_from(&disk, SONG, 512, true, &asked), 512);
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_small_cover_waits_for_the_large_one_already_on_its_way() {
+        let disk = disk("together");
+        let asked = Mutex::new(Vec::new());
+        let url = "https://lh3.googleusercontent.com/together=w64-h64-l90-rj";
+        std::thread::scope(|scope| {
+            let (disk, asked) = (&disk, &asked);
+            let large = scope.spawn(move || {
+                let slow = |url: &str| {
+                    asked.lock().unwrap().push(url.to_owned());
+                    std::thread::sleep(Duration::from_millis(150));
+                    Some(picture(512))
+                };
+                load(Some(disk), disk.epoch(), &slow, &ytm::sized(url, 512), 512, false).is_some()
+            });
+            while asked.lock().unwrap().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let small: Vec<_> = [64, 128, 512]
+                .map(|px| scope.spawn(move || cover_from(disk, url, px, false, asked)))
+                .into_iter()
+                .collect();
+            let sizes: Vec<usize> = small.into_iter().map(|task| task.join().unwrap()).collect();
+            assert_eq!(sizes, [64, 128, 512]);
+            assert!(large.join().unwrap());
+        });
+        assert_eq!(*asked.lock().unwrap(), [ytm::sized(url, 512)]);
+    }
+
+    #[test]
+    fn a_damaged_large_cover_is_dropped_and_the_small_one_downloaded() {
+        let disk = disk("damaged");
+        let asked = Mutex::default();
+        disk.write_art(disk.epoch(), &ytm::sized(SONG, 512), b"broken");
+        assert_eq!(cover_from(&disk, SONG, 64, false, &asked), 64);
+        assert_eq!(*asked.lock().unwrap(), [SONG]);
+        assert!(disk.read_art(&ytm::sized(SONG, 512)).is_none());
     }
 }
