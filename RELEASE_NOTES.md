@@ -1,1 +1,1 @@
-- Songs no longer get stuck when one YouTube server stops responding
+- Runs natively on Windows laptops with ARM processors

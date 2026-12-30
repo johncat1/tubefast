@@ -15,7 +15,11 @@ const LIVE_STATE_FILE: &str = "live-state.json";
 const UNREADABLE_STATE_PREFIX: &str = "unreadable-state-";
 const FILES_NOT_BACKED_UP: [&str; 2] = ["crash.log", "session.lock"];
 const FOLDERS_NOT_BACKED_UP: [&str; 1] = ["signin-profile"];
-const PROGRAM: &str = "tubefast.exe";
+const PROGRAM: &str = if cfg!(target_arch = "aarch64") {
+    "tubefast-arm64.exe"
+} else {
+    "tubefast.exe"
+};
 const LINUX_PROGRAM: &str = "tubefast-linux-x64";
 const LINUX_APPIMAGE: &str = "Tubefast-x86_64.AppImage";
 const MACOS_ARCHIVE: &str = "tubefast-macos-universal.zip";

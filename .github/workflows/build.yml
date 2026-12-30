@@ -65,6 +65,27 @@ jobs:
             tubefast.exe
             tubefast.json
 
+  windows-arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.90 --profile minimal --target aarch64-pc-windows-msvc
+          rustup default 1.90
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target aarch64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: Copy-Item target/aarch64-pc-windows-msvc/release/tubefast.exe tubefast-arm64.exe
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: tubefast-arm64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: tubefast-arm64.exe
+
   macos:
     runs-on: macos-latest
     env:
