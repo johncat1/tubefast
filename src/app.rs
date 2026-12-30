@@ -22,7 +22,8 @@ use crate::ui;
 use crate::update::{self, LATEST_RELEASE, Plan};
 use crate::wake;
 use crate::ytm::{
-    Account, Client, FIRST_PUBLIC_ORDER, Item, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST,
+    Account, Client, FIRST_PUBLIC_ORDER, Item, Layout, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target,
+    VIDEO_FRAME_HOST,
 };
 use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
@@ -45,7 +46,10 @@ const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
 const GAMING_TICK: Duration = Duration::from_secs(1);
-const HOME_SEEDS: usize = 3;
+const HOME_SEEDS: usize = 5;
+const FRUGAL_HOME_SEEDS: usize = 2;
+const LISTEN_AGAIN: usize = 13;
+const LISTEN_AGAIN_FEWEST: usize = 3;
 const COVER_LOOKUPS: usize = 2;
 const QUEUED_COVERS: usize = 30;
 const REMEMBERED_COVERS: usize = 1500;
@@ -440,6 +444,7 @@ pub struct App {
     autoplay: Option<String>,
     home_parts: Vec<(usize, Vec<Section>)>,
     home_cached: Option<Vec<Section>>,
+    home_is_own: bool,
     public_home_epoch: Option<u64>,
     disk: Option<Arc<Store>>,
     ledger: Ledger<Route>,
@@ -606,6 +611,7 @@ impl App {
             autoplay: query.clone().filter(|_| autoplay),
             home_parts: Vec::new(),
             home_cached: None,
+            home_is_own: false,
             public_home_epoch: None,
             disk,
             ledger: Ledger::new(),
@@ -952,6 +958,13 @@ impl App {
 
     fn home_page(&self, partial: bool) -> Page {
         let sections = self.home_parts.iter().flat_map(|(_, sections)| sections.iter().cloned()).collect();
+        if self.home_is_own {
+            return Page {
+                header: None,
+                sections,
+                partial,
+            };
+        }
         Self::home_page_of(sections, partial)
     }
 
@@ -1115,7 +1128,7 @@ impl App {
         let (Some(disk), Some(ticket)) = (self.disk.clone(), self.ledger.current(&Route::Home)) else {
             return;
         };
-        if self.yt.signed_in() {
+        if self.yt.signed_in() || !self.home_seeds().is_empty() {
             return;
         }
         let sender = self.sender.clone();
@@ -1140,14 +1153,13 @@ impl App {
 
     fn start_load(&mut self, route: &Route) {
         let Some(ticket) = self.ledger.current(route) else { return };
+        let seeds = if *route == Route::Home { self.home_seeds() } else { Vec::new() };
         if *route == Route::Home {
-            self.public_home_epoch = self.disk.as_ref().filter(|_| !self.yt.signed_in()).map(|disk| disk.epoch());
-        }
-        let mut seeds: Vec<Item> = Vec::new();
-        let wanted = if self.yt.signed_in() { 0 } else { HOME_SEEDS };
-        for item in self.saved.recent.iter().chain(&self.saved.liked) {
-            if seeds.len() < wanted && !seeds.iter().any(|seed| seed.subtitle == item.subtitle) {
-                seeds.push(item.clone());
+            self.home_is_own = !seeds.is_empty();
+            let popular = !self.yt.signed_in() && seeds.is_empty();
+            self.public_home_epoch = self.disk.as_ref().filter(|_| popular).map(|disk| disk.epoch());
+            if let Some(again) = listen_again(&self.saved.recent, &self.saved.disliked) {
+                let _ = self.sender.send(Event::Part(ticket, 0, vec![again]));
             }
         }
         let (yt, sender, route) = (self.yt.clone(), self.sender.clone(), route.clone());
@@ -1171,9 +1183,18 @@ impl App {
         });
     }
 
+    fn home_seeds(&self) -> Vec<Item> {
+        let wanted = if crate::plugins::frugal() { FRUGAL_HOME_SEEDS } else { HOME_SEEDS };
+        own_taste(&self.saved.recent, &self.saved.liked, &self.saved.disliked, wanted)
+    }
+
     fn go(&mut self, route: Route) {
         if *self.route() == route {
             return;
+        }
+        if route == Route::Home && !self.home_is_own && !self.home_seeds().is_empty() {
+            self.pages.remove(&Route::Home);
+            self.ledger.forget(&Route::Home);
         }
         if matches!((self.route(), &route), (Route::Search(_), Route::Search(_))) {
             let leaving = self.route().clone();
@@ -1257,7 +1278,10 @@ impl App {
     fn drain(&mut self, playback: &mut Playback) -> Option<Duration> {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Part(ticket, order, sections) if self.ledger.is_current(&Route::Home, ticket) => {
+                Event::Part(ticket, order, mut sections) if self.ledger.is_current(&Route::Home, ticket) => {
+                    for section in &mut sections {
+                        section.items.retain(|item| !self.saved.disliked.contains(&item.video_id));
+                    }
                     self.home_parts.push((order, sections));
                     self.home_parts.sort_by_key(|(order, _)| *order);
                     if self.home_cached.is_none() {
@@ -2442,6 +2466,37 @@ fn release_notes(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn own_taste(recent: &[Item], liked: &[Item], disliked: &[String], wanted: usize) -> Vec<Item> {
+    let longest = recent.len().max(liked.len());
+    let taken_in_turn = (0..longest).flat_map(|at| recent.get(at).into_iter().chain(liked.get(at)));
+    let mut seeds: Vec<Item> = Vec::new();
+    for item in taken_in_turn.filter(|item| item.is_song() && !disliked.contains(&item.video_id)) {
+        if seeds.len() == wanted {
+            break;
+        }
+        if !seeds.iter().any(|seed| seed.credit() == item.credit()) {
+            seeds.push(item.clone());
+        }
+    }
+    seeds
+}
+
+fn listen_again(recent: &[Item], disliked: &[String]) -> Option<Section> {
+    let items: Vec<Item> = recent
+        .iter()
+        .filter(|item| !disliked.contains(&item.video_id))
+        .take(LISTEN_AGAIN)
+        .cloned()
+        .collect();
+    (items.len() >= LISTEN_AGAIN_FEWEST).then(|| Section {
+        title: "Listen again".to_owned(),
+        layout: Layout::Compact,
+        items,
+        all: None,
+        brief: None,
+    })
+}
+
 fn public_sections(parts: &[(usize, Vec<Section>)]) -> Vec<Section> {
     parts
         .iter()
@@ -2496,6 +2551,7 @@ impl App {
             autoplay: None,
             home_parts: Vec::new(),
             home_cached: None,
+            home_is_own: false,
             public_home_epoch: None,
             disk,
             ledger: Ledger::new(),
@@ -2807,6 +2863,45 @@ mod tests {
         let current = app.ledger.session();
         app.deliver(Event::LikeRejected(current, named("song"), "Like not saved.".into()));
         assert_eq!(app.saved.liked.len(), 1);
+    }
+
+    #[test]
+    fn home_starts_from_what_was_played_and_liked_and_never_from_a_dislike() {
+        let by = |title: &str, artist: &str| Item {
+            subtitle: artist.into(),
+            ..named(title)
+        };
+        let recent = [by("a", "One"), by("b", "One"), by("c", "Two"), by("d", "Three")];
+        let liked = [by("e", "Four"), by("f", "One")];
+        let seeds = own_taste(&recent, &liked, &["c".to_owned()], 3);
+        let titles: Vec<&str> = seeds.iter().map(|seed| seed.title.as_str()).collect();
+        assert_eq!(titles, ["a", "e", "d"]);
+        assert!(own_taste(&[], &[], &[], 3).is_empty());
+        assert_eq!(listen_again(&recent, &["c".to_owned()]).unwrap().items.len(), 3);
+        assert!(listen_again(&recent[..2], &[]).is_none());
+    }
+
+    #[test]
+    fn a_home_with_history_shows_own_music_first_and_leaves_quick_picks_where_they_are() {
+        let saved = Saved {
+            recent: vec![named("a"), named("b"), named("c")],
+            ..Saved::default()
+        };
+        let mut app = App::offline(saved, None);
+        app.ensure(&Route::Home);
+        finish_home(&mut app, "Quick picks");
+        assert_eq!(home_titles(&app), ["Listen again", "Quick picks"]);
+    }
+
+    #[test]
+    fn a_popular_home_is_replaced_once_something_was_played() {
+        let mut app = App::offline(Saved::default(), None);
+        app.ensure(&Route::Home);
+        finish_home(&mut app, "Quick picks");
+        app.go(Route::Library);
+        app.saved.recent = vec![named("a"), named("b"), named("c")];
+        app.go(Route::Home);
+        assert!(app.home_is_own && home_titles(&app).is_empty());
     }
 
     #[test]

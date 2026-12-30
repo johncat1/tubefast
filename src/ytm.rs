@@ -548,7 +548,9 @@ impl Client {
     }
 
     pub fn home(&self, seeds: &[Item], emit: &(dyn Fn(usize, Vec<Section>) + Sync)) -> Result<(), String> {
-        let (explore_order, home_order, pages) = if self.signed_in() {
+        let popular = seeds.is_empty();
+        let personal = self.signed_in();
+        let (explore_order, home_order, pages) = if personal {
             (HOME_ORDER, EXPLORE_ORDER, PERSONAL_PAGES)
         } else {
             (EXPLORE_ORDER, HOME_ORDER, 1)
@@ -567,7 +569,7 @@ impl Client {
                             .collect();
                         if !items.is_empty() {
                             emit(
-                                order,
+                                order + 1,
                                 vec![Section {
                                     title: format!("More like {}", seed.title),
                                     layout: Layout::Compact,
@@ -581,12 +583,14 @@ impl Client {
                     })
                 })
                 .collect();
-            let explore = scope.spawn(move || {
-                self.browse("FEmusic_explore", &|_| {})
-                    .map(|page| emit(explore_order, page.sections))
+            let explore = popular.then(|| {
+                scope.spawn(move || {
+                    self.browse("FEmusic_explore", &|_| {})
+                        .map(|page| emit(explore_order, page.sections))
+                })
             });
-            let home = self.feed(home_order, pages, emit);
-            let finished = related.into_iter().chain([explore]).map(|task| task.join().unwrap()).chain([home]);
+            let home = (popular || personal).then(|| self.feed(home_order, pages, emit));
+            let finished = related.into_iter().chain(explore).map(|task| task.join().unwrap()).chain(home);
             let mut outcome = Err(String::new());
             for result in finished {
                 if outcome.is_err() {

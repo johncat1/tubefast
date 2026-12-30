@@ -1,4 +1,1 @@
-- Moving background: glowing waves that flow with the music, in every style
-- Auto sound tunes bass, vocals and treble to suit each song
-- Reverb, with a room size slider
-- Glass is lighter to draw, and animations rest when you switch to another window
+- Home now starts with what you play and like, not whatever is popular on YouTube
