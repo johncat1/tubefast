@@ -11,6 +11,7 @@ use crate::library::{
 };
 use crate::links::{self, Link};
 use crate::media::Media;
+use crate::moment::{self, Moment};
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
@@ -447,6 +448,9 @@ pub struct App {
     home_parts: Vec<(usize, Vec<Section>)>,
     home_cached: Option<Vec<Section>>,
     home_is_own: bool,
+    library_mark: Option<u64>,
+    saved_position_ms: u64,
+    moment: Moment,
     unseen_since: Option<Instant>,
     resting: bool,
     trimmed: bool,
@@ -546,6 +550,9 @@ impl App {
         cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
         wake::point_at_window(cc.egui_ctx.clone());
         let mut saved = starting_state(cc);
+        if let Some(moment) = moment::file().and_then(|file| Moment::read(&file)) {
+            moment.restore(&mut saved);
+        }
         #[cfg(feature = "capture")]
         crate::phase("starting_state done");
         let translation_key = auth::load_translation_key().unwrap_or_default();
@@ -617,6 +624,9 @@ impl App {
             home_parts: Vec::new(),
             home_cached: None,
             home_is_own: false,
+            library_mark: None,
+            saved_position_ms: 0,
+            moment: Moment::default(),
             unseen_since: None,
             resting: false,
             trimmed: false,
@@ -749,6 +759,24 @@ impl App {
         self.sync(&mut playback);
         self.saved.position_ms = playback.position_ms();
         self.saved.data_used.bytes += crate::plugins::collect_spent();
+    }
+
+    fn save_library(&mut self, storage: &mut dyn eframe::Storage, closing: bool) {
+        let mark = moment::library_mark(&mut self.saved);
+        if closing || mark.is_none() || mark != self.library_mark {
+            eframe::set_value(storage, eframe::APP_KEY, &self.saved);
+            (self.library_mark, self.saved_position_ms) = (mark, self.saved.position_ms);
+        }
+    }
+
+    fn save_moment(&mut self) {
+        let moment = Moment::of(&self.saved, self.saved_position_ms);
+        if moment != self.moment
+            && let Some(file) = moment::file().filter(|_| !cfg!(test))
+        {
+            self.moment = moment.clone();
+            self.saver.submit(move || moment.write(&file));
+        }
     }
 
     fn publish_presence(&mut self) {
@@ -2444,7 +2472,9 @@ impl eframe::App for App {
             (_, false) => self.geometry = storage.get_string(WINDOW_KEY),
         }
         self.collect_saved();
-        eframe::set_value(storage, eframe::APP_KEY, &self.saved);
+        let closing = self.restart.is_some() || self.ctx.input(|input| input.viewport().close_requested());
+        self.save_library(storage, closing);
+        self.save_moment();
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::parked::forget_superseded();
     }
@@ -2610,6 +2640,9 @@ impl App {
             home_parts: Vec::new(),
             home_cached: None,
             home_is_own: false,
+            library_mark: None,
+            saved_position_ms: 0,
+            moment: Moment::default(),
             unseen_since: None,
             resting: false,
             trimmed: false,
@@ -3149,6 +3182,24 @@ mod tests {
         let storage = stored("(volume: 0.25)");
         let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         assert!(!saved.beta_updates);
+    }
+
+    #[test]
+    fn the_library_is_written_again_only_after_it_changed_or_on_the_way_out() {
+        let mut app = App::offline(Saved::default(), None);
+        let mut storage = MemoryStorage(HashMap::new());
+        let mut writes = |app: &mut App, closing: bool| {
+            storage.0.clear();
+            app.save_library(&mut storage, closing);
+            !storage.0.is_empty()
+        };
+        assert!(writes(&mut app, false));
+        app.saved.position_ms = 30_000;
+        assert!(!writes(&mut app, false));
+        app.saved.liked.push(named("new"));
+        assert!(writes(&mut app, false));
+        assert!(!writes(&mut app, false));
+        assert!(writes(&mut app, true));
     }
 
     #[test]

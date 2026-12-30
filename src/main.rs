@@ -13,6 +13,7 @@ mod links;
 mod media;
 #[cfg(target_os = "macos")]
 mod memory;
+mod moment;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;
