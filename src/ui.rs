@@ -7695,7 +7695,7 @@ mod tests {
     fn keeps_the_now_playing_tint_dark_enough_for_white_text() {
         let contrast = |ink: Color32, paper: Color32| (luminance(ink) + 0.05) / (luminance(paper) + 0.05);
         let pale = rgb(0x86917F);
-        assert!(contrast(theme().text, pale) < 3.0);
+        assert!(contrast(THEMES[1].text, pale) < 3.0);
         let tint = dimmed(pale, STAGE_LUMINANCE);
         assert!(contrast(theme().text, tint) > 4.5);
         assert!(tint.g() > tint.r() && tint.r() > tint.b());
