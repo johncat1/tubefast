@@ -1,0 +1,495 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const FOLDER: &str = "songs";
+const MAGIC: &[u8; 8] = b"DRIFTS01";
+const LABEL_BYTES: u32 = 4096;
+const TEMP_MARK: &str = ".part-";
+const STRAY_AGE: Duration = Duration::from_secs(3600);
+const MEGABYTE: u64 = 1_000_000;
+const LARGEST_SHARE: u64 = 4;
+pub const USUAL_LIMIT: u32 = 500;
+pub const LIMITS: [(u32, &str); 5] = [(0, "Off"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB")];
+
+pub fn sanitized(limit: u32) -> u32 {
+    let offered = LIMITS.iter().any(|(megabytes, _)| *megabytes == limit);
+    if offered { limit } else { USUAL_LIMIT }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub video_id: String,
+    pub quality: u8,
+    pub opus: bool,
+    pub len: u64,
+    pub duration_ms: u64,
+    pub gain: f32,
+}
+
+pub struct Songs {
+    folder: PathBuf,
+    limit: AtomicU64,
+    held: AtomicU64,
+    count: AtomicU64,
+    serial: AtomicU64,
+    changing: Mutex<()>,
+}
+
+impl Songs {
+    pub fn open(limit: u32) -> Option<Arc<Self>> {
+        let folder = eframe::storage_dir(crate::app_id())?.join(crate::cache::FOLDER).join(FOLDER);
+        let songs = Arc::new(Self::in_folder(folder, u64::from(limit) * MEGABYTE));
+        songs.tidy_later();
+        Some(songs)
+    }
+
+    pub fn in_folder(folder: PathBuf, limit: u64) -> Self {
+        Self {
+            folder,
+            limit: AtomicU64::new(limit),
+            held: AtomicU64::new(0),
+            count: AtomicU64::new(0),
+            serial: AtomicU64::new(0),
+            changing: Mutex::new(()),
+        }
+    }
+
+    pub fn set_limit(self: &Arc<Self>, limit: u32) {
+        let limit = u64::from(limit) * MEGABYTE;
+        if self.limit.swap(limit, SeqCst) != limit {
+            self.tidy_later();
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let megabytes = self.held.load(SeqCst).div_ceil(MEGABYTE);
+        match self.count.load(SeqCst) {
+            0 => "Nothing saved yet".to_owned(),
+            1 => format!("1 song, {megabytes} MB"),
+            count => format!("{count} songs, {megabytes} MB"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count.load(SeqCst) == 0
+    }
+
+    fn path(&self, video_id: &str) -> PathBuf {
+        self.folder.join(crate::cache::file_name(video_id))
+    }
+
+    pub fn has(&self, video_id: &str, quality: u8) -> bool {
+        self.label(video_id).is_some_and(|label| label.quality >= quality)
+    }
+
+    fn label(&self, video_id: &str) -> Option<Label> {
+        read_label(&mut File::open(self.path(video_id)).ok()?, video_id).map(|(label, _)| label)
+    }
+
+    pub fn find(&self, video_id: &str, quality: u8) -> Option<(Label, Recording)> {
+        if self.limit.load(SeqCst) == 0 {
+            return None;
+        }
+        let path = self.path(video_id);
+        let mut file = File::open(&path).ok()?;
+        let Some((label, start)) = read_label(&mut file, video_id) else {
+            drop(file);
+            self.remove(video_id);
+            return None;
+        };
+        if label.quality < quality {
+            return None;
+        }
+        file.seek(SeekFrom::Start(start)).ok()?;
+        if let Ok(touched) = fs::OpenOptions::new().write(true).open(&path) {
+            let _ = touched.set_modified(SystemTime::now());
+        }
+        let len = label.len;
+        Some((label, Recording { file, start, len, at: 0 }))
+    }
+
+    pub fn remove(&self, video_id: &str) {
+        let _held = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        if fs::remove_file(self.path(video_id)).is_ok() {
+            self.tidy();
+        }
+    }
+
+    pub fn clear_later(self: &Arc<Self>) {
+        let songs = self.clone();
+        std::thread::spawn(move || {
+            let _held = songs.changing.lock().unwrap_or_else(PoisonError::into_inner);
+            songs.keep_newest(0);
+        });
+    }
+
+    fn tidy_later(self: &Arc<Self>) {
+        let songs = self.clone();
+        std::thread::spawn(move || {
+            let _held = songs.changing.lock().unwrap_or_else(PoisonError::into_inner);
+            songs.tidy();
+        });
+    }
+
+    fn tidy(&self) {
+        self.keep_newest(self.limit.load(SeqCst));
+    }
+
+    fn keep_newest(&self, limit: u64) {
+        let now = SystemTime::now();
+        let mut songs = Vec::new();
+        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let used = meta.modified().unwrap_or(UNIX_EPOCH);
+            if entry.file_name().to_string_lossy().contains(TEMP_MARK) {
+                if now.duration_since(used).is_ok_and(|age| age > STRAY_AGE) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            } else {
+                songs.push((used, meta.len(), entry.path()));
+            }
+        }
+        songs.sort_unstable_by(|one, other| other.cmp(one));
+        let (mut held, mut count, mut full) = (0, 0, false);
+        for (_, size, path) in songs {
+            full |= held + size > limit;
+            if !full || fs::remove_file(path).is_err() {
+                held += size;
+                count += 1;
+            }
+        }
+        self.held.store(held, SeqCst);
+        self.count.store(count, SeqCst);
+    }
+
+    pub fn save(self: &Arc<Self>, label: Label) -> Option<Saving> {
+        let too_big = label.len == 0 || label.len > self.limit.load(SeqCst) / LARGEST_SHARE;
+        if too_big || self.has(&label.video_id, label.quality) {
+            return None;
+        }
+        Some(Saving {
+            songs: self.clone(),
+            label,
+            part: None,
+            covered: Covered::default(),
+        })
+    }
+
+    fn begin(&self, label: &Label) -> io::Result<Part> {
+        fs::create_dir_all(&self.folder)?;
+        let serial = self.serial.fetch_add(1, SeqCst);
+        let name = crate::cache::file_name(&label.video_id);
+        let path = self.folder.join(format!("{name}{TEMP_MARK}{}-{serial}", std::process::id()));
+        let words = serde_json::to_vec(label)?;
+        let file = File::options().read(true).write(true).create_new(true).open(&path)?;
+        let start = (MAGIC.len() + 4 + words.len()) as u64;
+        let mut part = Part {
+            file: Some(file),
+            path,
+            start,
+        };
+        part.write(0, MAGIC)?;
+        part.write(MAGIC.len() as u64, &(words.len() as u32).to_le_bytes())?;
+        part.write(MAGIC.len() as u64 + 4, &words)?;
+        Ok(part)
+    }
+
+    fn accept(&self, mut part: Part, label: &Label) {
+        let whole = part.start + label.len;
+        let Some(file) = part.file.take() else { return };
+        let written = file.metadata().is_ok_and(|meta| meta.len() == whole) && file.sync_all().is_ok();
+        drop(file);
+        let _held = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        if written && !self.has(&label.video_id, label.quality) && fs::rename(&part.path, self.path(&label.video_id)).is_ok() {
+            self.tidy();
+        }
+    }
+}
+
+fn read_label(file: &mut File, video_id: &str) -> Option<(Label, u64)> {
+    let mut head = [0; MAGIC.len() + 4];
+    file.read_exact(&mut head).ok()?;
+    let (magic, size) = head.split_at(MAGIC.len());
+    let size = u32::from_le_bytes(size.try_into().ok()?);
+    if magic != MAGIC || size > LABEL_BYTES {
+        return None;
+    }
+    let mut words = vec![0; size as usize];
+    file.read_exact(&mut words).ok()?;
+    let label: Label = serde_json::from_slice(&words).ok()?;
+    let start = (head.len() + words.len()) as u64;
+    let whole = file.metadata().ok()?.len() == start + label.len;
+    (whole && label.video_id == video_id).then_some((label, start))
+}
+
+struct Part {
+    file: Option<File>,
+    path: PathBuf,
+    start: u64,
+}
+
+impl Part {
+    fn write(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        let file = self.file.as_mut().ok_or(io::ErrorKind::NotFound)?;
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(bytes)
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Default)]
+struct Covered(BTreeMap<u64, u64>);
+
+impl Covered {
+    fn add(&mut self, mut from: u64, mut to: u64) {
+        while let Some((start, end)) = self.0.range(..=to).next_back().map(|(start, end)| (*start, *end)) {
+            if end < from {
+                break;
+            }
+            self.0.remove(&start);
+            (from, to) = (from.min(start), to.max(end));
+        }
+        self.0.insert(from, to);
+    }
+
+    fn all(&self, len: u64) -> bool {
+        self.0.get(&0).is_some_and(|end| *end >= len)
+    }
+}
+
+pub struct Saving {
+    songs: Arc<Songs>,
+    label: Label,
+    part: Option<Part>,
+    covered: Covered,
+}
+
+impl Saving {
+    pub fn write(mut self, at: u64, bytes: &[u8]) -> Option<Self> {
+        let mut part = match self.part.take() {
+            Some(part) => part,
+            None => self.songs.begin(&self.label).ok()?,
+        };
+        let end = at + bytes.len() as u64;
+        if end > self.label.len || part.write(part.start + at, bytes).is_err() {
+            return None;
+        }
+        self.covered.add(at, end);
+        if self.covered.all(self.label.len) {
+            self.songs.accept(part, &self.label);
+            return None;
+        }
+        self.part = Some(part);
+        Some(self)
+    }
+}
+
+pub struct Recording {
+    file: File,
+    start: u64,
+    len: u64,
+    at: u64,
+}
+
+impl Read for Recording {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let left = (self.len - self.at).min(into.len() as u64) as usize;
+        let read = self.file.read(&mut into[..left])?;
+        self.at += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for Recording {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(offset) => offset as i64,
+            SeekFrom::Current(delta) => self.at as i64 + delta,
+            SeekFrom::End(delta) => self.len as i64 + delta,
+        };
+        self.at = target.clamp(0, self.len as i64) as u64;
+        self.file.seek(SeekFrom::Start(self.start + self.at))?;
+        Ok(self.at)
+    }
+}
+
+impl symphonia::core::io::MediaSource for Recording {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+#[cfg(test)]
+pub fn folder_for_tests(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("drift-songs-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    folder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: u8 = 4;
+    const SMALL: u8 = 2;
+
+    fn label(id: &str, quality: u8, len: usize) -> Label {
+        Label {
+            video_id: id.to_owned(),
+            quality,
+            opus: true,
+            len: len as u64,
+            duration_ms: 1000,
+            gain: 0.8,
+        }
+    }
+
+    fn store(name: &str, limit: u64) -> Arc<Songs> {
+        Arc::new(Songs::in_folder(folder_for_tests(name), limit))
+    }
+
+    fn save(songs: &Arc<Songs>, id: &str, quality: u8, bytes: &[u8]) {
+        if let Some(saving) = songs.save(label(id, quality, bytes.len())) {
+            assert!(saving.write(0, bytes).is_none());
+        }
+    }
+
+    fn bytes_of(songs: &Songs, id: &str) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        songs.find(id, 0)?.1.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    fn files(songs: &Songs) -> Vec<String> {
+        let entries = fs::read_dir(&songs.folder).into_iter().flatten().flatten();
+        entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    }
+
+    fn used_at(songs: &Songs, id: &str, seconds: u64) {
+        let file = File::options().write(true).open(songs.path(id)).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+    }
+
+    #[test]
+    fn a_song_appears_only_when_its_last_byte_is_written_in_any_order() {
+        let songs = store("order", 10_000);
+        let bytes: Vec<u8> = (0..900u32).map(|at| at as u8).collect();
+        let mut saving = songs.save(label("a", GOOD, 900));
+        for (from, to) in [(600, 900), (0, 200), (150, 300), (400, 600)] {
+            saving = saving.unwrap().write(from as u64, &bytes[from..to]);
+            assert!(saving.is_some() && songs.find("a", 0).is_none());
+        }
+        assert!(files(&songs).iter().all(|name| name.contains(TEMP_MARK)));
+        assert!(saving.unwrap().write(300, &bytes[300..400]).is_none());
+        assert_eq!(bytes_of(&songs, "a").unwrap(), bytes);
+        assert_eq!(files(&songs).len(), 1);
+        let (found, mut recording) = songs.find("a", GOOD).unwrap();
+        assert_eq!(found, label("a", GOOD, 900));
+        recording.seek(SeekFrom::End(-10)).unwrap();
+        let mut end = Vec::new();
+        recording.read_to_end(&mut end).unwrap();
+        assert_eq!(end, bytes[890..]);
+    }
+
+    #[test]
+    fn a_skipped_song_leaves_nothing_behind() {
+        let songs = store("skipped", 10_000);
+        let saving = songs.save(label("a", GOOD, 900)).unwrap().write(0, &[1; 500]);
+        assert_eq!(files(&songs).len(), 1);
+        drop(saving);
+        assert!(files(&songs).is_empty() && songs.find("a", 0).is_none());
+    }
+
+    #[test]
+    fn a_damaged_file_is_never_played_and_is_removed() {
+        let songs = store("damaged", 10_000);
+        for damage in ["short", "long", "label", "other song"] {
+            save(&songs, "a", GOOD, &[7; 500]);
+            let path = songs.path("a");
+            let whole = fs::read(&path).unwrap();
+            match damage {
+                "short" => fs::write(&path, &whole[..whole.len() - 1]).unwrap(),
+                "long" => fs::write(&path, [&whole[..], &[0]].concat()).unwrap(),
+                "label" => fs::write(&path, [&[0; 20], &whole[20..]].concat()).unwrap(),
+                _ => {
+                    save(&songs, "b", GOOD, &[8; 500]);
+                    fs::copy(songs.path("b"), &path).unwrap();
+                }
+            }
+            assert!(songs.find("a", 0).is_none(), "{damage}");
+            assert!(!path.exists(), "{damage}");
+        }
+    }
+
+    #[test]
+    fn full_quality_replaces_small_but_small_never_replaces_full() {
+        let songs = store("quality", 10_000);
+        save(&songs, "a", SMALL, &[2; 300]);
+        assert!(songs.has("a", SMALL) && !songs.has("a", GOOD));
+        assert!(songs.find("a", GOOD).is_none());
+        let finished_late = songs.save(label("a", SMALL + 1, 300)).unwrap();
+        save(&songs, "a", GOOD, &[4; 600]);
+        assert!(songs.save(label("a", SMALL, 300)).is_none());
+        assert!(finished_late.write(0, &[3; 300]).is_none());
+        assert_eq!(bytes_of(&songs, "a").unwrap(), [4; 600]);
+        assert_eq!((files(&songs).len(), songs.count.load(SeqCst)), (1, 1));
+    }
+
+    #[test]
+    fn the_song_played_longest_ago_makes_room_first() {
+        let songs = store("room", 2_600);
+        for (at, id) in ["a", "b", "c"].into_iter().enumerate() {
+            save(&songs, id, GOOD, &[1; 600]);
+            used_at(&songs, id, 100 + at as u64);
+        }
+        songs.find("a", GOOD).unwrap();
+        save(&songs, "d", GOOD, &[1; 600]);
+        let kept = ["a", "b", "c", "d"].map(|id| songs.has(id, GOOD));
+        assert_eq!(kept, [true, false, true, true]);
+        assert!(songs.held.load(SeqCst) <= 2_600 && songs.count.load(SeqCst) == 3);
+        assert!(songs.save(label("huge", GOOD, 900)).is_none());
+    }
+
+    #[test]
+    fn off_saves_nothing_plays_nothing_saved_and_frees_the_space() {
+        let songs = store("off", 10_000);
+        save(&songs, "a", GOOD, &[1; 600]);
+        songs.set_limit(0);
+        assert!(songs.find("a", 0).is_none() && songs.save(label("b", GOOD, 10)).is_none());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !(files(&songs).is_empty() && songs.is_empty()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(songs.describe(), "Nothing saved yet");
+        assert_eq!((sanitized(0), sanitized(2000), sanitized(37)), (0, 2000, USUAL_LIMIT));
+    }
+
+    #[test]
+    fn only_old_unfinished_files_are_swept_up() {
+        let songs = store("strays", 10_000);
+        fs::create_dir_all(&songs.folder).unwrap();
+        for (name, age) in [("x.part-1-0", 2 * 3600), ("y.part-2-0", 60)] {
+            let file = File::create(songs.folder.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        songs.tidy();
+        assert_eq!(files(&songs), ["y.part-2-0"]);
+    }
+}

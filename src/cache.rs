@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const FOLDER: &str = "cache";
+pub const FOLDER: &str = "cache";
 const ART_FOLDER: &str = "art";
 const HOME_FILE: &str = "home.json";
 const ART_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
@@ -40,7 +40,7 @@ fn now_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn file_name(url: &str) -> String {
+pub fn file_name(url: &str) -> String {
     let hash = digest::digest(&digest::SHA256, url.as_bytes());
     hash.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }

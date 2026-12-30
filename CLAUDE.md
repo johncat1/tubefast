@@ -26,6 +26,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `clients.json` | YouTube client name/version/UA. Installed copies read it live from `master`, so a bad value breaks everyone. Run `--selftest` after changing it |
 | `src/player.rs`, `src/opus.rs` | Download, decode, audio output |
 | `src/meter.rs` | Data counter. Build every `ureq` agent with `meter::agent()` so its traffic is counted |
+| `src/songs.rs` | Played songs kept on disk: one labelled file per song, renamed into place only when whole, best quality wins, least recently played goes first |
 | `src/plugins.rs` | `Plugins` settings, frugal switch. The page is `plugins_page` in `ui.rs`, applied by `App::tune_with` |
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |

@@ -16,7 +16,7 @@ const BACKUPS_KEPT: usize = 3;
 const LIVE_STATE_FILE: &str = "live-state.json";
 const UNREADABLE_STATE_PREFIX: &str = "unreadable-state-";
 const FILES_NOT_BACKED_UP: [&str; 2] = ["crash.log", "session.lock"];
-const FOLDERS_NOT_BACKED_UP: [&str; 1] = ["signin-profile"];
+const FOLDERS_NOT_BACKED_UP: [&str; 2] = ["signin-profile", crate::cache::FOLDER];
 const PROGRAM: &str = if cfg!(target_arch = "aarch64") {
     "drift-arm64.exe"
 } else {

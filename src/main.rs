@@ -31,6 +31,7 @@ mod romanize;
 mod scale;
 mod scene;
 mod sight;
+mod songs;
 mod translate;
 mod tray;
 mod ui;

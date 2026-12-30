@@ -19,6 +19,7 @@ use crate::popup;
 use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
 use crate::scene::Scenery;
+use crate::songs::Songs;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
 use crate::ui;
@@ -139,6 +140,7 @@ pub struct Saved {
     pub beta_stay: bool,
     pub auto_update: bool,
     pub ui_scale: Option<f32>,
+    pub song_cache_mb: u32,
     pub style: u8,
     pub plugins: Plugins,
     pub disliked: Vec<String>,
@@ -253,6 +255,7 @@ impl Default for Saved {
             beta_stay: false,
             auto_update: true,
             ui_scale: None,
+            song_cache_mb: crate::songs::USUAL_LIMIT,
             style: 0,
             plugins: Plugins::default(),
             disliked: Vec::new(),
@@ -401,6 +404,8 @@ pub enum Action {
     GlobalHotkeys(bool),
     HideOnClose(bool),
     UiScale(f32),
+    SongCache(u32),
+    ClearSongs,
     ScaleStep(i8),
     Record(Option<Command>),
     ResetHotkeys,
@@ -467,6 +472,7 @@ pub struct App {
     trimmed: bool,
     public_home_epoch: Option<u64>,
     disk: Option<Arc<Store>>,
+    pub songs: Option<Arc<Songs>>,
     ledger: Ledger<Route>,
     searches: SearchGate<Route>,
     pub stale_results: Option<Route>,
@@ -580,6 +586,7 @@ impl App {
         saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
         saved.queue_width = usable_queue_width(saved.queue_width);
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
+        saved.song_cache_mb = crate::songs::sanitized(saved.song_cache_mb);
         saved.plugins = std::mem::take(&mut saved.plugins).sanitized();
         if saved.data_used.since == 0 {
             saved.data_used = DataUsed::fresh();
@@ -600,7 +607,8 @@ impl App {
         saved.notes_seen = VERSION.to_owned();
         let ctx = cc.egui_ctx.clone();
         let (signals, signaled) = mpsc::channel();
-        let mut player = Player::new(yt.clone(), {
+        let songs = Songs::open(saved.song_cache_mb);
+        let mut player = Player::saving_into(songs.clone(), yt.clone(), {
             let signals = signals.clone();
             move || {
                 let _ = signals.send(Signal::Changed);
@@ -652,6 +660,7 @@ impl App {
             trimmed: false,
             public_home_epoch: None,
             disk,
+            songs,
             ledger: Ledger::new(),
             searches: SearchGate::new(),
             stale_results: None,
@@ -1935,6 +1944,17 @@ impl App {
                 self.saved.hide_on_close = enabled;
                 self.restart_tray();
             }
+            Action::SongCache(megabytes) => {
+                self.saved.song_cache_mb = megabytes;
+                if let Some(songs) = &self.songs {
+                    songs.set_limit(megabytes);
+                }
+            }
+            Action::ClearSongs => {
+                if let Some(songs) = &self.songs {
+                    songs.clear_later();
+                }
+            }
             Action::UiScale(scale) => {
                 self.saved.ui_scale = crate::scale::sanitized(scale);
                 self.zoom_immediate = true;
@@ -2801,6 +2821,7 @@ impl App {
             trimmed: false,
             public_home_epoch: None,
             disk,
+            songs: None,
             ledger: Ledger::new(),
             searches: SearchGate::new(),
             stale_results: None,

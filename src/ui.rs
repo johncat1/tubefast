@@ -17,6 +17,7 @@ use crate::plugins::CROSSFADE_LONGEST;
 use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
+use crate::songs::LIMITS;
 use crate::translate;
 use crate::ytm::{Item, Layout, Section};
 use crate::{APP_NAME, VERSION};
@@ -3520,37 +3521,50 @@ fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 }
 
 fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
+    let labels = scale::RELATIVE.map(scale::label);
+    let options: Vec<Choice> = scale::RELATIVE
+        .iter()
+        .zip(&labels)
+        .map(|(value, text)| Choice {
+            text,
+            allowed: *value <= fit + 0.01,
+            lit: *value <= fit + 0.01 && (chosen - value).abs() < 0.01,
+        })
+        .collect();
+    let refusal = "not enough room on this screen";
+    choice_row(ui, size, icon::TEXT_AA, "Scale", 54.0, &options, refusal).map(|index| scale::RELATIVE[index])
+}
+
+struct Choice<'a> {
+    text: &'a str,
+    allowed: bool,
+    lit: bool,
+}
+
+fn choice_row(ui: &mut Ui, size: Vec2, symbol: &str, name: &str, each: f32, options: &[Choice], refusal: &str) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let middle = rect.center().y;
-    ui.painter().text(
-        pos2(rect.left() + 22.0, middle),
-        Align2::CENTER_CENTER,
-        icon::TEXT_AA,
-        glyph(17.0),
-        MUTED,
-    );
-    let options: Vec<(String, f32)> = scale::RELATIVE.map(|value| (scale::label(value), value)).into();
-    let each = 54.0;
+    ui.painter()
+        .text(pos2(rect.left() + 22.0, middle), Align2::CENTER_CENTER, symbol, glyph(17.0), MUTED);
     let row_width = each * options.len() as f32;
     let name_width = rect.right() - row_width - 70.0 - rect.left();
     label(
         ui,
         pos2(rect.left() + 46.0, middle),
         Align2::LEFT_CENTER,
-        "Scale",
+        name,
         medium(13.5),
         theme().text,
         name_width.max(0.0),
     );
     let right = rect.right() - 12.0;
-    for (index, (text, value)) in options.iter().enumerate() {
+    for (index, Choice { text, allowed, lit }) in options.iter().enumerate() {
+        let (allowed, lit) = (*allowed, *lit);
         let segment =
             Rect::from_min_size(pos2(right - row_width + each * index as f32, middle - 14.0), vec2(each, 28.0)).shrink2(vec2(2.0, 0.0));
-        let allowed = *value <= fit + 0.01;
-        let lit = allowed && (chosen - value).abs() < 0.01;
         let response = ui.interact(
             segment,
-            Id::new(("scale", index)),
+            Id::new((name, index)),
             if allowed { Sense::click() } else { Sense::hover() },
         );
         let hover = hover_of(ui, &response);
@@ -3569,14 +3583,59 @@ fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
         if allowed {
             response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, lit, text));
             if response.clicked() {
-                return Some(*value);
+                return Some(index);
             }
         } else {
-            let reason = format!("{text}, not enough room on this screen");
+            let reason = format!("{text}, {refusal}");
             response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, false, false, &reason));
         }
     }
     None
+}
+
+fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    let Some(songs) = &app.songs else { return };
+    let limit = app.saved.song_cache_mb;
+    let card = section(ui, "Saved songs", 2.0 * CARD_PAD + 2.0 * SETTING_ROW, |ui| {
+        let size = vec2(ui.available_width(), SETTING_ROW);
+        let options = LIMITS.map(|(megabytes, text)| Choice {
+            text,
+            allowed: true,
+            lit: megabytes == limit,
+        });
+        if let Some(index) = choice_row(ui, size, icon::HARD_DRIVES, "Space to use", 66.0, &options, "") {
+            out.push(Action::SongCache(LIMITS[index].0));
+        }
+        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        let middle = row.center().y;
+        ui.painter().text(
+            pos2(row.left() + 22.0, middle),
+            Align2::CENTER_CENTER,
+            icon::MUSIC_NOTE,
+            glyph(17.0),
+            MUTED,
+        );
+        let at = pos2(row.left() + 46.0, middle);
+        label(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            &songs.describe(),
+            medium(13.5),
+            theme().text,
+            row.width() - 140.0,
+        );
+        if !songs.is_empty() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
+            out.push(Action::ClearSongs);
+        }
+    });
+    let text = if limit == 0 {
+        "Off keeps nothing, so every replay downloads the song again."
+    } else {
+        "Songs you play all the way through are kept, so replays use no data."
+    };
+    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
+    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
 }
 
 fn update_status(app: &App, ui: &mut Ui, size: Vec2, out: &mut Vec<Action>) {
@@ -5242,6 +5301,7 @@ fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     hotkey_section(ui, app, out);
     window_section(ui, app, out);
     overlay_section(ui, app, out);
+    storage_section(ui, app, out);
     updates_section(ui, app, out);
 }
 

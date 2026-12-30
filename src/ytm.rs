@@ -42,6 +42,7 @@ const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const LYRICS_PAUSE: &str = "♪";
 const AAC_ITAG: u64 = 140;
 const OPUS_ITAG: u64 = 251;
+pub const FULL_QUALITY: u8 = 3;
 const SMALL_OPUS_ITAGS: [u64; 2] = [249, 250];
 const RELATED_ITEMS: usize = 18;
 const EXPLORE_ORDER: usize = 100;
@@ -1197,6 +1198,15 @@ fn describe(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, _) => format!("YouTube answered with HTTP {code}"),
         ureq::Error::Transport(_) => "Could not reach YouTube. Check your connection.".to_owned(),
+    }
+}
+
+pub fn quality_of(itag: u64) -> u8 {
+    match itag {
+        OPUS_ITAG => 4,
+        AAC_ITAG => FULL_QUALITY,
+        250 => 2,
+        _ => 1,
     }
 }
 

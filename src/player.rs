@@ -1,6 +1,8 @@
 use crate::effects::{Controls, Effects, blend_levels};
 use crate::meter;
 use crate::opus::OpusStream;
+use crate::plugins;
+use crate::songs::{Label, Recording, Saving, Songs};
 use crate::ytm;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -75,6 +77,7 @@ type FailedHosts = Arc<Mutex<HashMap<String, Instant>>>;
 struct Urls {
     streams: Arc<Mutex<HashMap<String, (Instant, ytm::Stream)>>>,
     failed_hosts: FailedHosts,
+    songs: Option<Arc<Songs>>,
 }
 
 #[cfg(test)]
@@ -435,7 +438,7 @@ impl StreamState {
     }
 
     fn ahead_bytes(&self, len: u64) -> u64 {
-        let seconds = ahead_seconds(self.opening.load(Relaxed), crate::plugins::frugal());
+        let seconds = ahead_seconds(self.opening.load(Relaxed), plugins::frugal());
         match self.duration_ms.load(Relaxed) {
             0 => seconds * USUAL_BYTES_PER_SECOND,
             duration_ms => len.saturating_mul(seconds * 1000) / duration_ms,
@@ -701,6 +704,7 @@ struct Fetch {
     len: u64,
     failed: AtomicBool,
     state: Arc<StreamState>,
+    saving: Mutex<Option<Saving>>,
 }
 
 impl Fetch {
@@ -714,6 +718,7 @@ impl Fetch {
         failed_hosts: FailedHosts,
         len: u64,
         state: Arc<StreamState>,
+        saving: Option<Saving>,
         renew: impl FnMut() -> Option<String> + Send + 'static,
     ) -> Arc<Fetch> {
         let yt = yt.clone();
@@ -724,6 +729,7 @@ impl Fetch {
             len,
             failed: AtomicBool::new(false),
             state,
+            saving: Mutex::new(saving),
         });
         let worker = fetch.clone();
         std::thread::spawn(move || {
@@ -780,6 +786,9 @@ impl Fetch {
         let reader = window.reader;
         drop(window);
         self.changed.notify_all();
+        let mut saving = self.saving.lock().unwrap();
+        *saving = saving.take().and_then(|saving| saving.write(at, bytes));
+        drop(saving);
         let next = at + bytes.len() as u64;
         (reader <= next && next <= loaded) || (next..=to).contains(&reader)
     }
@@ -950,6 +959,7 @@ struct Track {
     trim_ms: Option<u64>,
     finished: bool,
     gain: f32,
+    saved: bool,
     state: Arc<StreamState>,
 }
 
@@ -968,6 +978,14 @@ impl Track {
         gate: &Gate,
     ) -> Result<Option<Track>, ytm::StreamError> {
         let current = || gate();
+        let state = || match generation {
+            0 => StreamState::of_opening(gate.clone()),
+            _ => StreamState::new(gate.clone()),
+        };
+        let wanted = if plugins::frugal() { 0 } else { ytm::FULL_QUALITY };
+        if let Some(track) = Self::replay(urls, video_id, wanted, generation, &state) {
+            return Ok(Some(track));
+        }
         let Some(mut stream) = resolve_if(yt, urls, video_id, &current)? else {
             return Ok(None);
         };
@@ -975,10 +993,6 @@ impl Track {
             return Ok(None);
         }
         let fallback = stream.fallback.take();
-        let state = || match generation {
-            0 => StreamState::of_opening(gate.clone()),
-            _ => StreamState::new(gate.clone()),
-        };
         match Self::open_stream(yt, urls, stream, video_id, generation, state()) {
             Ok(track) if current() => Ok(Some(track)),
             Ok(_) => Ok(None),
@@ -991,6 +1005,33 @@ impl Track {
                 None => Err(message.into()),
             },
         }
+    }
+
+    fn replay(urls: &Urls, video_id: &str, quality: u8, generation: u64, state: &impl Fn() -> Arc<StreamState>) -> Option<Track> {
+        let songs = urls.songs.as_ref()?;
+        let (label, recording) = songs.find(video_id, quality)?;
+        let track = Self::of_recording(label, recording, generation, state());
+        if track.is_err() {
+            songs.remove(video_id);
+        }
+        track.ok()
+    }
+
+    fn of_recording(label: Label, recording: Recording, generation: u64, state: Arc<StreamState>) -> Result<Track, String> {
+        state.duration_ms.store(label.duration_ms, Relaxed);
+        state.buffered.store(FULLY_BUFFERED, Relaxed);
+        state.filling.store(false, Relaxed);
+        let source = MediaSourceStream::new(Box::new(recording), Default::default());
+        let format = Self::probe(source, label.opus).map_err(|error| error.to_string())?;
+        let track = Self::of_format(format, label.opus, &label.video_id, generation, label.gain, state)?;
+        Ok(Track { saved: true, ..track })
+    }
+
+    fn probe(source: MediaSourceStream, opus: bool) -> Result<Box<dyn FormatReader>, DecodeError> {
+        let mut hint = Hint::new();
+        hint.with_extension(if opus { "webm" } else { "m4a" });
+        let found = symphonia::default::get_probe().format(&hint, source, &FormatOptions::default(), &MetadataOptions::default());
+        found.map(|probed| probed.format)
     }
 
     fn open_stream(
@@ -1023,26 +1064,41 @@ impl Track {
                 same_audio(&fresh, itag, len).map(|fresh| fresh.url.clone())
             }
         };
-        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), len, state.clone(), renew);
+        let label = Label {
+            video_id: video_id.to_owned(),
+            quality: ytm::quality_of(itag),
+            opus,
+            len,
+            duration_ms,
+            gain,
+        };
+        let saving = urls.songs.as_ref().and_then(|songs| songs.save(label));
+        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), len, state.clone(), saving, renew);
         let reader = Reader {
             fetch: fetch.clone(),
             at: 0,
             seekable: seekable.clone(),
         };
         let source = MediaSourceStream::new(Box::new(reader), Default::default());
-        let mut hint = Hint::new();
-        hint.with_extension(if opus { "webm" } else { "m4a" });
-        let format = symphonia::default::get_probe()
-            .format(&hint, source, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|error| {
-                if fetch.failed.load(Relaxed) && fetch.window.lock().unwrap().held() == 0 {
-                    "Could not load audio from YouTube".to_owned()
-                } else {
-                    error.to_string()
-                }
-            })?
-            .format;
+        let format = Self::probe(source, opus).map_err(|error| {
+            if fetch.failed.load(Relaxed) && fetch.window.lock().unwrap().held() == 0 {
+                "Could not load audio from YouTube".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
         seekable.store(true, Relaxed);
+        Self::of_format(format, opus, video_id, generation, gain, state)
+    }
+
+    fn of_format(
+        format: Box<dyn FormatReader>,
+        opus: bool,
+        video_id: &str,
+        generation: u64,
+        gain: f32,
+        state: Arc<StreamState>,
+    ) -> Result<Track, String> {
         let track = format.default_track().ok_or("This stream has no audio track")?;
         let (id, time_base) = (track.id, track.codec_params.time_base);
         let options = DecoderOptions::default();
@@ -1064,6 +1120,7 @@ impl Track {
             trim_ms: None,
             finished: false,
             gain,
+            saved: false,
             state,
         })
     }
@@ -1182,6 +1239,7 @@ trait Streams: Send + Sync {
     fn warm(&self, video_id: &str, current: &dyn Fn() -> bool);
     fn forget(&self, video_id: &str);
     fn forget_all(&self) {}
+    fn discard_saved(&self, _: &str) {}
 }
 
 struct YouTube {
@@ -1191,21 +1249,28 @@ struct YouTube {
 
 impl Streams for YouTube {
     fn open(&self, video_id: &str, generation: u64, gate: &Gate) -> Result<Option<Track>, ytm::StreamError> {
-        Track::open_if(&self.yt, &self.urls, video_id, generation, gate).or_else(|message| {
-            if message.unavailable {
-                return Err(message);
-            }
-            self.forget(video_id);
-            if gate() && self.yt.refresh_clients() {
-                Track::open_if(&self.yt, &self.urls, video_id, generation, gate)
-            } else {
-                Err(message)
-            }
-        })
+        Track::open_if(&self.yt, &self.urls, video_id, generation, gate)
+            .or_else(|message| {
+                if message.unavailable {
+                    return Err(message);
+                }
+                self.forget(video_id);
+                if gate() && self.yt.refresh_clients() {
+                    Track::open_if(&self.yt, &self.urls, video_id, generation, gate)
+                } else {
+                    Err(message)
+                }
+            })
+            .or_else(|error| {
+                let smaller = Track::replay(&self.urls, video_id, 0, generation, &|| StreamState::new(gate.clone()));
+                smaller.map(Some).ok_or(error)
+            })
     }
 
     fn cached(&self, video_id: &str) -> bool {
-        cached(&self.urls, video_id)
+        let wanted = if plugins::frugal() { 0 } else { ytm::FULL_QUALITY };
+        let saved = self.urls.songs.as_ref().is_some_and(|songs| songs.has(video_id, wanted));
+        saved || cached(&self.urls, video_id)
     }
 
     fn warm(&self, video_id: &str, current: &dyn Fn() -> bool) {
@@ -1214,6 +1279,12 @@ impl Streams for YouTube {
 
     fn forget(&self, video_id: &str) {
         self.urls.streams.lock().unwrap().remove(video_id);
+    }
+
+    fn discard_saved(&self, video_id: &str) {
+        if let Some(songs) = &self.urls.songs {
+            songs.remove(video_id);
+        }
     }
 
     fn forget_all(&self) {
@@ -1949,7 +2020,11 @@ fn decode_loop(
                 (near_end, awaiting_handoff) = (false, false);
                 let published = shared.if_current(playing.generation, |transition| {
                     let stale = transition.discard();
-                    streams.forget(&playing.video_id);
+                    if playing.saved {
+                        streams.discard_saved(&playing.video_id);
+                    } else {
+                        streams.forget(&playing.video_id);
+                    }
                     let resume_ms = shared.position_ms.load(Relaxed);
                     if recovery.begin(resume_ms) {
                         epoch = bump_epoch(&shared.epoch, epoch);
@@ -2182,8 +2257,14 @@ pub struct Player {
 }
 
 impl Player {
+    #[cfg(test)]
     pub fn new(yt: Arc<ytm::Client>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let streams = Arc::new(YouTube { yt, urls: Urls::default() });
+        Self::saving_into(None, yt, wake)
+    }
+
+    pub fn saving_into(songs: Option<Arc<Songs>>, yt: Arc<ytm::Client>, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let urls = Urls { songs, ..Urls::default() };
+        let streams = Arc::new(YouTube { yt, urls });
         Self::with_streams(streams, Arc::new(wake))
     }
 
@@ -2606,6 +2687,7 @@ pub mod fake {
                 trim_ms: None,
                 finished: false,
                 gain: self.gain,
+                saved: false,
                 state,
             }
         }
@@ -3467,6 +3549,7 @@ mod tests {
             len,
             failed: AtomicBool::new(false),
             state,
+            saving: Mutex::default(),
         })
     }
 
@@ -3874,6 +3957,114 @@ mod tests {
         let heard = listener.hear(LEAD + 2 * 700);
         assert!(heard[LEAD..].iter().all(|sample| *sample == 0.5));
         assert!(listener.hear(100).iter().all(|sample| *sample == 0.25));
+    }
+
+    const TONE: &[u8] = include_bytes!("../assets/tests/tone.webm");
+
+    fn keeping(name: &str) -> (YouTube, Arc<Songs>) {
+        let songs = Arc::new(Songs::in_folder(crate::songs::folder_for_tests(name), 1_000_000));
+        let urls = Urls {
+            songs: Some(songs.clone()),
+            ..Urls::default()
+        };
+        let yt = Arc::new(ytm::Client::new("nobody is asked".to_owned()));
+        (YouTube { yt, urls }, songs)
+    }
+
+    fn keep_tone(songs: &Arc<Songs>, id: &str, quality: u8, bytes: &[u8]) {
+        let label = Label {
+            video_id: id.to_owned(),
+            quality,
+            opus: true,
+            len: bytes.len() as u64,
+            duration_ms: 2000,
+            gain: 0.5,
+        };
+        assert!(songs.save(label).unwrap().write(0, bytes).is_none());
+    }
+
+    fn state_of_anything() -> Arc<StreamState> {
+        StreamState::new(Arc::new(|| true))
+    }
+
+    #[test]
+    fn a_saved_song_plays_and_seeks_from_disk_without_a_link_or_a_download() {
+        let (streams, songs) = keeping("replay");
+        keep_tone(&songs, "a", ytm::quality_of(251), TONE);
+        assert!(streams.cached("a") && !streams.cached("b"));
+        let mut track = streams.open("a", 5, &(Arc::new(|| true) as Gate)).ok().flatten().unwrap();
+        assert!(track.saved && track.state.opening_loaded() && !track.state.filling.load(Relaxed));
+        assert_eq!((track.gain, track.state.duration_ms.load(Relaxed)), (0.5, 2000));
+        let (mut frames, mut peak) = (0, 0f32);
+        while let Some(chunk) = track.next_chunk(0).unwrap() {
+            frames += chunk.samples.len() / chunk.channels as usize;
+            peak = chunk.samples.iter().fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!((95_000..98_000).contains(&frames) && peak > 0.05, "{frames} {peak}");
+        track.seek(1500).unwrap();
+        assert_eq!(track.next_chunk(0).unwrap().unwrap().start_ms, 1500);
+    }
+
+    #[test]
+    fn a_small_saved_song_is_not_used_at_full_quality_unless_nothing_else_works() {
+        let (streams, songs) = keeping("small");
+        keep_tone(&songs, "a", ytm::quality_of(250), TONE);
+        assert!(Track::replay(&streams.urls, "a", ytm::FULL_QUALITY, 5, &state_of_anything).is_none());
+        assert!(Track::replay(&streams.urls, "a", 0, 5, &state_of_anything).is_some());
+        assert!(songs.has("a", 1));
+        assert!(
+            [251, 140, 250, 249]
+                .map(ytm::quality_of)
+                .is_sorted_by(|better, worse| better > worse)
+        );
+    }
+
+    #[test]
+    fn a_saved_song_that_does_not_open_is_thrown_away() {
+        let (streams, songs) = keeping("unreadable");
+        keep_tone(&songs, "a", ytm::quality_of(251), &[9; 3000]);
+        assert!(Track::replay(&streams.urls, "a", 0, 5, &state_of_anything).is_none());
+        assert!(songs.is_empty() && !streams.cached("a"));
+    }
+
+    #[test]
+    fn a_song_is_saved_after_playing_through_and_not_after_a_skip() {
+        for played_through in [false, true] {
+            let (bytes, state) = four_minutes();
+            let songs = Arc::new(Songs::in_folder(
+                crate::songs::folder_for_tests(if played_through { "through" } else { "skip" }),
+                40_000_000,
+            ));
+            let label = Label {
+                video_id: "a".to_owned(),
+                quality: ytm::quality_of(251),
+                opus: true,
+                len: bytes.len() as u64,
+                duration_ms: 240_000,
+                gain: 1.0,
+            };
+            let fetch = idle_fetch(b"", bytes.len() as u64, state);
+            *fetch.saving.lock().unwrap() = songs.save(label);
+            let (worker, source) = (fetch.clone(), bytes.clone());
+            let download = std::thread::spawn(move || {
+                let get = |_: &str, from, to| served(&source, from, to);
+                worker.download("song".to_owned(), get, || None, Renewals::new(NO_BACKOFF))
+            });
+            let mut reader = reader_of(&fetch);
+            let mut heard = vec![0; if played_through { bytes.len() } else { 90_000 }];
+            reader.read_exact(&mut heard).unwrap();
+            full(&fetch);
+            drop(reader);
+            assert!(download.join().unwrap());
+            drop(fetch);
+            assert_eq!(songs.has("a", ytm::FULL_QUALITY), played_through);
+            if let Some((_, mut recording)) = songs.find("a", 0) {
+                let mut saved = Vec::new();
+                recording.read_to_end(&mut saved).unwrap();
+                assert!(saved == *bytes);
+            }
+            assert_eq!(songs.is_empty(), !played_through);
+        }
     }
 
     #[test]
