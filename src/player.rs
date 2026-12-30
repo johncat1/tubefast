@@ -5,11 +5,12 @@ use crate::ytm;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{
-    AtomicBool, AtomicU32, AtomicU64,
-    Ordering::{AcqRel, Acquire, Relaxed, Release},
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
+    Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
 };
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
@@ -24,15 +25,17 @@ const RANGE_BYTES: u64 = 1024 * 1024;
 const WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 const KEPT_BEHIND: u64 = 1024 * 1024;
 const BUFFERED_AHEAD: u64 = WINDOW_BYTES - KEPT_BEHIND - RANGE_BYTES;
-const FULL_POLL: Duration = Duration::from_millis(80);
-const HANDOFF_POLL: Duration = Duration::from_millis(10);
+const MISSED_BELL: Duration = Duration::from_secs(1);
 const PAUSED_POLL: Duration = Duration::from_millis(250);
+const PAUSED_POLL_LONGEST: Duration = Duration::from_secs(4);
+const FULLY_BUFFERED: u32 = 1000;
 const WINDOW_POLL: Duration = Duration::from_millis(200);
 const MAX_STALLS: u32 = 5;
 const DEAD_LINK: [u16; 2] = [403, 410];
 const RENEWAL_WINDOW: Duration = Duration::from_secs(60);
 const RENEWAL_BACKOFF: [Duration; 3] = [Duration::ZERO, Duration::from_millis(300), Duration::from_secs(1)];
 const QUEUED_CHUNKS: usize = 24;
+const REFILL_BELOW: usize = 16;
 const PRE_ROLL_MS: u64 = 80;
 const SILENCE_SAMPLES: usize = 512;
 const URL_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
@@ -92,8 +95,13 @@ struct Shared {
     error: Mutex<Option<ytm::StreamError>>,
     carry: Mutex<Option<Carry>>,
     transition: Mutex<Transition>,
+    queued: AtomicUsize,
+    decoder_resting: AtomicBool,
+    decoder: OnceLock<Thread>,
     #[cfg(test)]
     queued_end: AtomicU64,
+    #[cfg(test)]
+    rests: AtomicUsize,
     #[cfg(test)]
     before_publish: Mutex<Option<Hook>>,
     #[cfg(feature = "capture")]
@@ -101,6 +109,22 @@ struct Shared {
 }
 
 impl Shared {
+    fn ring_decoder(&self) {
+        if let Some(decoder) = self.decoder.get() {
+            decoder.unpark();
+        }
+    }
+
+    fn chunk_taken(&self) {
+        if self.queued.fetch_sub(1, SeqCst) <= REFILL_BELOW && self.decoder_resting.swap(false, SeqCst) {
+            self.ring_decoder();
+        }
+    }
+
+    fn wants_more(&self) -> bool {
+        self.queued.load(SeqCst) < REFILL_BELOW
+    }
+
     fn publish_end(&self, epoch: u64) {
         self.ended.store(epoch + 1, Release);
     }
@@ -1223,6 +1247,7 @@ impl PcmSource {
     fn pull(&mut self) -> Option<Chunk> {
         let chunks = self.chunks.try_lock().ok()?;
         while let Ok(chunk) = chunks.try_recv() {
+            self.shared.chunk_taken();
             if chunk.epoch == self.shared.epoch.load(Relaxed) && (chunk.end || !chunk.samples.is_empty()) {
                 return Some(chunk);
             }
@@ -1241,6 +1266,7 @@ impl PcmSource {
             return false;
         };
         drop(transition);
+        self.shared.ring_decoder();
         self.ahead = prefix;
         self.blend = self.take_tail(self.epoch).and_then(|tail| {
             let even = self.shared.even_volume.load(Relaxed);
@@ -1477,7 +1503,38 @@ fn spawn_open(
             }
         };
         let _ = replies.send(reply);
+        shared.ring_decoder();
     });
+}
+
+fn next_command(commands: &Receiver<Cmd>, refill: Option<&Shared>, longest: Option<Duration>) -> Result<Option<Cmd>, ()> {
+    let waiting = || match commands.try_recv() {
+        Ok(command) => Ok(Some(command)),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err(()),
+    };
+    if let Some(command) = waiting()? {
+        return Ok(Some(command));
+    }
+    if let Some(shared) = refill {
+        shared.decoder_resting.store(true, SeqCst);
+        if shared.wants_more() {
+            shared.decoder_resting.store(false, SeqCst);
+            return Ok(None);
+        }
+    }
+    #[cfg(test)]
+    if let Some(shared) = refill {
+        shared.rests.fetch_add(1, SeqCst);
+    }
+    match longest {
+        Some(longest) => std::thread::park_timeout(longest),
+        None => std::thread::park(),
+    }
+    if let Some(shared) = refill {
+        shared.decoder_resting.store(false, SeqCst);
+    }
+    waiting()
 }
 
 struct FailedSeek {
@@ -1496,6 +1553,8 @@ fn decode_loop(
     streams: Arc<dyn Streams>,
     wake: Wake,
 ) {
+    let _ = shared.decoder.set(std::thread::current());
+    let mut paused_wait = PAUSED_POLL;
     let mut track: Option<Track> = None;
     let mut pending: Option<Chunk> = None;
     let mut resume: Option<u64> = None;
@@ -1525,6 +1584,7 @@ fn decode_loop(
         if let Some(chunk) = pending.take() {
             #[cfg(test)]
             let ending = chunk.end.then_some(chunk.epoch);
+            shared.queued.fetch_add(1, SeqCst);
             match pcm.try_send(chunk) {
                 Ok(()) =>
                 {
@@ -1533,12 +1593,18 @@ fn decode_loop(
                         shared.queued_end.store(epoch, Relaxed);
                     }
                 }
-                Err(TrySendError::Full(chunk)) => pending = Some(chunk),
+                Err(TrySendError::Full(chunk)) => {
+                    shared.queued.fetch_sub(1, SeqCst);
+                    pending = Some(chunk);
+                }
                 Err(TrySendError::Disconnected(_)) => return,
             }
         }
         if let Some(playing) = &track {
-            shared.buffered.store(playing.state.buffered.load(Relaxed), Relaxed);
+            let buffered = playing.state.buffered.load(Relaxed);
+            if shared.buffered.swap(buffered, Relaxed) != buffered || !shared.paused.load(Relaxed) {
+                paused_wait = PAUSED_POLL;
+            }
         }
         let decoding = track.as_ref().is_some_and(|t| !t.finished);
         let may_be_promoted = awaiting_handoff && track.as_ref().is_some_and(|t| t.finished);
@@ -1555,17 +1621,21 @@ fn decode_loop(
                 message: "Loading this song timed out".to_owned().into(),
             })
         } else if pending.is_some() || may_be_promoted {
-            let wait = if shared.paused.load(Relaxed) {
-                PAUSED_POLL
-            } else if may_be_promoted {
-                HANDOFF_POLL
-            } else {
-                FULL_POLL
+            let downloading = track
+                .as_ref()
+                .is_some_and(|playing| playing.state.buffered.load(Relaxed) < FULLY_BUFFERED);
+            let longest = match (shared.paused.load(Relaxed), downloading) {
+                (true, true) => Some(paused_wait),
+                (true, false) => None,
+                (false, _) => Some(MISSED_BELL),
             };
-            match commands.recv_timeout(wait) {
-                Ok(command) => Some(command),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
+            if longest == Some(paused_wait) {
+                paused_wait = (paused_wait * 2).min(PAUSED_POLL_LONGEST);
+            }
+            let refill = pending.is_some().then_some(&*shared);
+            match next_command(&commands, refill, longest) {
+                Ok(command) => command,
+                Err(()) => return,
             }
         } else if decoding {
             match commands.try_recv() {
@@ -2031,6 +2101,11 @@ impl Player {
         }
     }
 
+    fn order(&self, command: Cmd) {
+        let _ = self.commands.send(command);
+        self.shared.ring_decoder();
+    }
+
     pub fn status(&self) -> Status {
         Status(self.shared.clone())
     }
@@ -2089,7 +2164,7 @@ impl Player {
         });
         let stale = self.shared.transition.lock().unwrap().replace_plan(&self.shared, plan);
         drop(stale);
-        let _ = self.commands.send(Cmd::Plan);
+        self.order(Cmd::Plan);
     }
 
     pub fn withdraw_next(&self) -> Option<usize> {
@@ -2098,6 +2173,7 @@ impl Player {
         let committed = transition.committed.take();
         drop(transition);
         drop(stale);
+        self.shared.ring_decoder();
         committed
     }
 
@@ -2124,7 +2200,7 @@ impl Player {
         self.shared.error.lock().unwrap().take();
         drop(transition);
         drop(stale);
-        let _ = self.commands.send(Cmd::Load {
+        self.order(Cmd::Load {
             load: Arc::new(FirstLoad {
                 video_id: video_id.to_owned(),
                 generation,
@@ -2152,7 +2228,7 @@ impl Player {
         self.shared.position_ms.store(ms, Relaxed);
         drop(transition);
         drop(stale);
-        let _ = self.commands.send(Cmd::Seek { ms, epoch });
+        self.order(Cmd::Seek { ms, epoch });
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -2706,6 +2782,17 @@ mod tests {
         (player, listener, shelf)
     }
 
+    fn playing_a_long_song() -> (Player, Listener) {
+        let shelf = Shelf::with(&[("a", Song::level(0.5, 48_000, 48_000 * 60))]);
+        let player = player(&shelf, || {});
+        let mut listener = Listener::of(&player);
+        player.load("a");
+        player.pretend_to_play();
+        until("the song is heard", || listener.hear(64)[63] != 0.0);
+        until("the queue is full", || player.shared.queued.load(SeqCst) == QUEUED_CHUNKS);
+        (player, listener)
+    }
+
     fn crossfading(songs: &[(&str, Song)], over: u64) -> (Player, Listener) {
         let shelf = Shelf::with(songs);
         let player = player(&shelf, || {});
@@ -3029,6 +3116,52 @@ mod tests {
         drop(held);
         callback.join().unwrap();
         assert!(answered.is_ok(), "the callback waited for the queue");
+    }
+
+    #[test]
+    fn a_song_plays_without_a_gap_while_the_decoder_rests_between_refills() {
+        let (player, mut listener) = playing_a_long_song();
+        let before = player.shared.rests.load(SeqCst);
+        for _ in 0..500 {
+            assert!(listener.hear(4_800).iter().all(|sample| *sample != 0.0));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let rests = player.shared.rests.load(SeqCst) - before;
+        assert!((5..=100).contains(&rests), "{rests} rests for 25 seconds of music");
+    }
+
+    #[test]
+    fn a_seek_refills_at_once_even_when_the_old_audio_is_drained_in_one_go() {
+        let (player, mut listener) = playing_a_long_song();
+        for turn in 0..40 {
+            until("the queue is full", || player.shared.queued.load(SeqCst) == QUEUED_CHUNKS);
+            let asked = Instant::now();
+            player.seek(1_000 + turn * 500);
+            until("the new place is heard", || {
+                listener.hear(64).iter().any(|sample| *sample != 0.0) && player.position_ms() >= 1_000 + turn * 500
+            });
+            assert!(
+                asked.elapsed() < Duration::from_millis(400),
+                "seek {turn} took {:?}",
+                asked.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn a_paused_song_leaves_the_decoder_asleep_and_continues_without_a_gap() {
+        let (player, mut listener) = playing_a_long_song();
+        until("the queue is full", || player.shared.queued.load(SeqCst) == QUEUED_CHUNKS);
+        player.shared.paused.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(1_100));
+        let before = player.shared.rests.load(SeqCst);
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(player.shared.rests.load(SeqCst), before);
+        player.pretend_to_play();
+        for _ in 0..200 {
+            assert!(listener.hear(4_800).iter().all(|sample| *sample != 0.0));
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     #[test]
