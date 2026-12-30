@@ -2,7 +2,7 @@ use crate::effects::{Controls, Effects, blend_levels};
 use crate::meter;
 use crate::opus::OpusStream;
 use crate::ytm;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
@@ -21,15 +21,22 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
-const RANGE_BYTES: u64 = 1024 * 1024;
+const RANGE_BYTES: u64 = 256 * 1024;
 const WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 const KEPT_BEHIND: u64 = 1024 * 1024;
-const BUFFERED_AHEAD: u64 = WINDOW_BYTES - KEPT_BEHIND - RANGE_BYTES;
+const USUAL_BYTES_PER_SECOND: u64 = 16 * 1024;
+const AHEAD_SECONDS: u64 = 90;
+const FRUGAL_AHEAD_SECONDS: u64 = 30;
+const OPENING_SECONDS: u64 = 20;
+const OPENING_NEEDED_MS: u64 = 15_000;
 const MISSED_BELL: Duration = Duration::from_secs(1);
 const PAUSED_POLL: Duration = Duration::from_millis(250);
 const PAUSED_POLL_LONGEST: Duration = Duration::from_secs(4);
 const FULLY_BUFFERED: u32 = 1000;
 const WINDOW_POLL: Duration = Duration::from_millis(200);
+const IDLE_POLL: Duration = Duration::from_secs(1);
+const RETRY_STEP: Duration = Duration::from_millis(400);
+const RETRY_LONGEST: Duration = Duration::from_secs(2);
 const MAX_STALLS: u32 = 5;
 const DEAD_LINK: [u16; 2] = [403, 410];
 const RENEWAL_WINDOW: Duration = Duration::from_secs(60);
@@ -52,7 +59,7 @@ const RAMP_MS: u32 = 20;
 const STALL_AFTER: Duration = Duration::from_millis(700);
 const RECOVERED_AFTER_MS: u64 = 5000;
 const NO_OUTPUT: &str = "No audio output device was found";
-const PREPARE_AHEAD_MS: u64 = 10_000;
+const PREPARE_AHEAD_MS: u64 = 20_000;
 const PREFIX_MS: u64 = 400;
 
 fn retry_delay(retry: u32) -> Option<Duration> {
@@ -342,6 +349,11 @@ impl Transition {
         }
     }
 
+    fn opening_loaded(&self) -> bool {
+        let prepared = self.candidate.as_ref().and_then(|candidate| candidate.ready.as_ref());
+        prepared.is_some_and(|prepared| prepared.track.state.opening_loaded())
+    }
+
     fn commit(&mut self, shared: &Shared) -> Option<VecDeque<Chunk>> {
         if self.handoff.is_some() {
             return None;
@@ -358,6 +370,7 @@ impl Transition {
         let generation = shared.generation.fetch_add(1, Relaxed) + 1;
         let epoch = shared.epoch.fetch_add(1, Relaxed) + 1;
         candidate.ticket.adopted_generation.store(generation, Relaxed);
+        track.state.opening.store(false, Relaxed);
         track.generation = generation;
         for chunk in &mut prefix {
             chunk.epoch = epoch;
@@ -377,9 +390,19 @@ impl Transition {
     }
 }
 
+fn ahead_seconds(opening: bool, frugal: bool) -> u64 {
+    match (opening, frugal) {
+        (true, _) => OPENING_SECONDS,
+        (false, true) => FRUGAL_AHEAD_SECONDS,
+        (false, false) => AHEAD_SECONDS,
+    }
+}
+
 struct StreamState {
     cancelled: AtomicBool,
     playable: AtomicBool,
+    opening: AtomicBool,
+    filling: AtomicBool,
     buffered: AtomicU32,
     duration_ms: AtomicU64,
     renewed: AtomicU32,
@@ -391,11 +414,32 @@ impl StreamState {
         Arc::new(Self {
             cancelled: AtomicBool::new(false),
             playable: AtomicBool::new(false),
+            opening: AtomicBool::new(false),
+            filling: AtomicBool::new(true),
             buffered: AtomicU32::new(0),
             duration_ms: AtomicU64::new(0),
             renewed: AtomicU32::new(0),
             current,
         })
+    }
+
+    fn of_opening(current: Gate) -> Arc<Self> {
+        let state = Self::new(current);
+        state.opening.store(true, Relaxed);
+        state
+    }
+
+    fn opening_loaded(&self) -> bool {
+        let buffered = self.buffered.load(Relaxed);
+        buffered >= FULLY_BUFFERED || u64::from(buffered) * self.duration_ms.load(Relaxed) / 1000 >= OPENING_NEEDED_MS
+    }
+
+    fn ahead_bytes(&self, len: u64) -> u64 {
+        let seconds = ahead_seconds(self.opening.load(Relaxed), crate::plugins::frugal());
+        match self.duration_ms.load(Relaxed) {
+            0 => seconds * USUAL_BYTES_PER_SECOND,
+            duration_ms => len.saturating_mul(seconds * 1000) / duration_ms,
+        }
     }
 
     fn live(&self) -> bool {
@@ -491,14 +535,55 @@ enum Cmd {
 
 #[derive(Default)]
 struct Window {
-    start: u64,
-    bytes: VecDeque<u8>,
+    pieces: BTreeMap<u64, Vec<u8>>,
     reader: u64,
 }
 
 impl Window {
-    fn end(&self) -> u64 {
-        self.start + self.bytes.len() as u64
+    fn piece_at(&self, at: u64) -> Option<&[u8]> {
+        let (start, bytes) = self.pieces.range(..=at).next_back()?;
+        bytes.get((at - start) as usize..).filter(|rest| !rest.is_empty())
+    }
+
+    fn loaded_until(&self, from: u64) -> u64 {
+        let mut at = from;
+        while let Some(rest) = self.piece_at(at) {
+            at += rest.len() as u64;
+        }
+        at
+    }
+
+    fn next_loaded(&self, after: u64) -> Option<u64> {
+        self.pieces.range(after + 1..).next().map(|(start, _)| *start)
+    }
+
+    fn held(&self) -> u64 {
+        self.pieces.values().map(|bytes| bytes.len() as u64).sum()
+    }
+
+    fn add(&mut self, at: u64, bytes: &[u8]) {
+        if let Some((start, piece)) = self.pieces.range_mut(..=at).next_back()
+            && start + piece.len() as u64 == at
+            && piece.len() as u64 + bytes.len() as u64 <= RANGE_BYTES
+        {
+            piece.extend_from_slice(bytes);
+        } else {
+            let mut piece = Vec::with_capacity(RANGE_BYTES as usize);
+            piece.extend_from_slice(bytes);
+            self.pieces.insert(at, piece);
+        }
+    }
+
+    fn make_room(&mut self, ahead: u64) {
+        while self.held() + RANGE_BYTES > WINDOW_BYTES {
+            let behind = self.pieces.iter().next().map(|(start, bytes)| (*start, start + bytes.len() as u64));
+            let beyond = self.pieces.keys().next_back().copied();
+            match (behind, beyond) {
+                (Some((start, end)), _) if end + KEPT_BEHIND <= self.reader => self.pieces.remove(&start),
+                (_, Some(start)) if start > self.reader + ahead => self.pieces.remove(&start),
+                _ => return,
+            };
+        }
     }
 }
 
@@ -632,13 +717,9 @@ impl Fetch {
         renew: impl FnMut() -> Option<String> + Send + 'static,
     ) -> Arc<Fetch> {
         let yt = yt.clone();
-        let window = Window {
-            bytes: VecDeque::with_capacity(len.min(WINDOW_BYTES) as usize),
-            ..Window::default()
-        };
         let fetch = Arc::new(Fetch {
             failed_hosts,
-            window: Mutex::new(window),
+            window: Mutex::default(),
             changed: Condvar::new(),
             len,
             failed: AtomicBool::new(false),
@@ -665,32 +746,52 @@ impl Fetch {
         self.state.live()
     }
 
-    fn next_range(&self) -> Option<u64> {
-        let windowed = self.len > WINDOW_BYTES;
+    fn next_range(&self) -> Option<(u64, u64)> {
         let mut window = self.window.lock().unwrap();
         while self.current() {
-            if windowed {
-                if window.reader < window.start || window.reader > window.end() + RANGE_BYTES {
-                    window.bytes.clear();
-                    window.start = window.reader;
-                }
-                let played = window
-                    .reader
-                    .saturating_sub(window.start + KEPT_BEHIND)
-                    .min(window.bytes.len() as u64);
-                window.bytes.drain(..played as usize);
-                window.start += played;
-            }
-            let end = window.end();
-            if end < self.len && (!windowed || end < window.reader + BUFFERED_AHEAD) {
-                return Some(end);
-            }
-            if !windowed {
+            if window.held() >= self.len {
+                self.state.filling.store(false, Release);
                 return None;
             }
-            window = self.changed.wait_timeout(window, WINDOW_POLL).unwrap().0;
+            let ahead = self.state.ahead_bytes(self.len);
+            window.make_room(ahead);
+            let from = window.loaded_until(window.reader);
+            self.show_loaded(from);
+            if from < self.len && from < window.reader + ahead {
+                self.state.filling.store(true, Release);
+                let to = (from + RANGE_BYTES).min(self.len).min(window.next_loaded(from).unwrap_or(u64::MAX));
+                return Some((from, to - 1));
+            }
+            self.state.filling.store(false, Release);
+            window = self.changed.wait_timeout(window, IDLE_POLL).unwrap().0;
         }
         None
+    }
+
+    fn show_loaded(&self, until: u64) {
+        self.state.buffered.store((until * 1000 / self.len.max(1)) as u32, Relaxed);
+    }
+
+    fn keep(&self, at: u64, to: u64, bytes: &[u8]) -> bool {
+        let mut window = self.window.lock().unwrap();
+        window.add(at, bytes);
+        let loaded = window.loaded_until(window.reader);
+        self.show_loaded(loaded);
+        let reader = window.reader;
+        drop(window);
+        self.changed.notify_all();
+        let next = at + bytes.len() as u64;
+        (reader <= next && next <= loaded) || (next..=to).contains(&reader)
+    }
+
+    fn starving(&self) -> bool {
+        let window = self.window.lock().unwrap();
+        window.reader < self.len && window.piece_at(window.reader).is_none()
+    }
+
+    fn rest(&self, delay: Duration) {
+        let window = self.window.lock().unwrap();
+        drop(self.changed.wait_timeout_while(window, delay, |_| self.current()).unwrap());
     }
 
     fn renewed(&self, renewals: &mut Renewals, renew: &mut impl FnMut() -> Option<String>) -> Option<String> {
@@ -715,10 +816,10 @@ impl Fetch {
         let mut route = AudioRoute::new(url, &self.failed_hosts);
         let mut switched = false;
         let mut stalls = 0;
+        let mut retries = 0;
         let mut block = [0u8; 16 * 1024];
-        while let Some(from) = self.next_range() {
+        while let Some((from, to)) = self.next_range() {
             let mut at = from;
-            let to = (from + RANGE_BYTES).min(self.len) - 1;
             let failure = match get(route.url(), from, to) {
                 Ok(mut body) => loop {
                     let read = match body.read(&mut block) {
@@ -729,15 +830,16 @@ impl Fetch {
                     if !self.current() {
                         return true;
                     }
+                    let useful = self.keep(at, to, &block[..read]);
                     at += read as u64;
-                    self.state.buffered.store((at * 1000 / self.len) as u32, Relaxed);
-                    self.window.lock().unwrap().bytes.extend(&block[..read]);
-                    self.changed.notify_all();
+                    if !useful {
+                        break None;
+                    }
                 },
                 Err(error) => Some(error),
             };
             if at > from {
-                stalls = 0;
+                (stalls, retries) = (0, 0);
                 switched = false;
             }
             if failure == Some(Refusal::Unreachable) && !switched && route.switch(&self.failed_hosts) {
@@ -746,20 +848,28 @@ impl Fetch {
             }
             switched = false;
             if failure == Some(Refusal::DeadLink) || (failure.is_some() && !self.state.playable.load(Relaxed)) {
-                let Some(fresh) = self.renewed(&mut renewals, &mut renew) else {
-                    return !self.current();
-                };
-                route = AudioRoute::new(fresh, &self.failed_hosts);
-                continue;
+                if let Some(fresh) = self.renewed(&mut renewals, &mut renew) {
+                    route = AudioRoute::new(fresh, &self.failed_hosts);
+                    continue;
+                }
+                if !self.current() {
+                    return true;
+                }
+                if self.starving() || !self.state.playable.load(Relaxed) {
+                    return false;
+                }
             }
             if at > from {
                 continue;
             }
-            stalls += 1;
-            if stalls >= MAX_STALLS {
-                return false;
+            if self.starving() {
+                stalls += 1;
+                if stalls >= MAX_STALLS {
+                    return false;
+                }
             }
-            std::thread::sleep(Duration::from_millis(400 * stalls as u64));
+            retries += 1;
+            self.rest((RETRY_STEP * retries).min(RETRY_LONGEST));
         }
         true
     }
@@ -783,13 +893,9 @@ impl Read for Reader {
         let mut window = self.fetch.window.lock().unwrap();
         loop {
             window.reader = self.at;
-            if self.at >= window.start && self.at < window.end() {
-                let offset = (self.at - window.start) as usize;
-                let mut count = 0;
-                for (slot, byte) in out.iter_mut().zip(window.bytes.range(offset..)) {
-                    *slot = *byte;
-                    count += 1;
-                }
+            if let Some(loaded) = window.piece_at(self.at) {
+                let count = loaded.len().min(out.len());
+                out[..count].copy_from_slice(&loaded[..count]);
                 self.at += count as u64;
                 window.reader = self.at;
                 drop(window);
@@ -869,12 +975,16 @@ impl Track {
             return Ok(None);
         }
         let fallback = stream.fallback.take();
-        match Self::open_stream(yt, urls, stream, video_id, generation, StreamState::new(gate.clone())) {
+        let state = || match generation {
+            0 => StreamState::of_opening(gate.clone()),
+            _ => StreamState::new(gate.clone()),
+        };
+        match Self::open_stream(yt, urls, stream, video_id, generation, state()) {
             Ok(track) if current() => Ok(Some(track)),
             Ok(_) => Ok(None),
             Err(_) if !current() => Ok(None),
             Err(message) => match fallback {
-                Some(aac) if current() => Self::open_stream(yt, urls, *aac, video_id, generation, StreamState::new(gate.clone()))
+                Some(aac) if current() => Self::open_stream(yt, urls, *aac, video_id, generation, state())
                     .map(Some)
                     .map_err(Into::into),
                 Some(_) => Ok(None),
@@ -925,7 +1035,7 @@ impl Track {
         let format = symphonia::default::get_probe()
             .format(&hint, source, &FormatOptions::default(), &MetadataOptions::default())
             .map_err(|error| {
-                if fetch.failed.load(Relaxed) && fetch.window.lock().unwrap().end() == 0 {
+                if fetch.failed.load(Relaxed) && fetch.window.lock().unwrap().held() == 0 {
                     "Could not load audio from YouTube".to_owned()
                 } else {
                     error.to_string()
@@ -1257,6 +1367,9 @@ impl PcmSource {
         let Ok(mut transition) = self.shared.transition.try_lock() else {
             return false;
         };
+        if self.tail_waiting() && !transition.opening_loaded() {
+            return false;
+        }
         let Some(prefix) = transition.commit(&self.shared) else {
             return false;
         };
@@ -1273,6 +1386,11 @@ impl PcmSource {
         }
         (self.wake)();
         true
+    }
+
+    fn tail_waiting(&self) -> bool {
+        let tail = self.shared.tail.lock().unwrap();
+        tail.as_ref().is_some_and(|tail| tail.epoch == self.epoch)
     }
 
     fn take_tail(&self, epoch: u64) -> Option<Tail> {
@@ -1595,7 +1713,9 @@ fn decode_loop(
                 Err(TrySendError::Disconnected(_)) => return,
             }
         }
+        let mut filling = false;
         if let Some(playing) = &track {
+            filling = playing.state.filling.load(Acquire);
             let buffered = playing.state.buffered.load(Relaxed);
             if shared.buffered.swap(buffered, Relaxed) != buffered || !shared.paused.load(Relaxed) {
                 paused_wait = PAUSED_POLL;
@@ -1616,10 +1736,7 @@ fn decode_loop(
                 message: "Loading this song timed out".to_owned().into(),
             })
         } else if pending.is_some() || may_be_promoted {
-            let downloading = track
-                .as_ref()
-                .is_some_and(|playing| playing.state.buffered.load(Relaxed) < FULLY_BUFFERED);
-            let longest = match (shared.paused.load(Relaxed), downloading) {
+            let longest = match (shared.paused.load(Relaxed), filling) {
                 (true, true) => Some(paused_wait),
                 (true, false) => None,
                 (false, _) => Some(MISSED_BELL),
@@ -1801,7 +1918,7 @@ fn decode_loop(
                 let blending = fade > 0
                     && left <= fade
                     && duration >= 3 * fade
-                    && playing.state.buffered.load(Relaxed) >= 1000
+                    && playing.state.buffered.load(Relaxed) >= FULLY_BUFFERED
                     && shared.transition.lock().unwrap().plan.is_some();
                 if blending || !tail.chunks.is_empty() {
                     tail.chunks.push_back(chunk);
@@ -2450,7 +2567,8 @@ pub mod fake {
 
         pub(super) fn track(&self, video_id: &str, generation: u64, state: Arc<StreamState>, live: &Arc<AtomicUsize>) -> Track {
             state.duration_ms.store(self.duration_ms(), Relaxed);
-            state.buffered.store(1000, Relaxed);
+            state.buffered.store(FULLY_BUFFERED, Relaxed);
+            state.filling.store(false, Relaxed);
             let packet = self.rate as usize / 20;
             let samples = self.samples();
             let count = self.frames.div_ceil(packet);
@@ -2601,6 +2719,7 @@ pub mod fake {
         opened: Mutex<Vec<String>>,
         failing: Mutex<HashSet<String>>,
         held: Mutex<HashSet<String>>,
+        partly_loaded: Mutex<HashMap<String, u32>>,
         pub live: Arc<AtomicUsize>,
     }
 
@@ -2625,6 +2744,10 @@ pub mod fake {
 
         pub fn failure_pending(&self, id: &str) -> bool {
             self.failing.lock().unwrap().contains(id)
+        }
+
+        pub fn load_only(&self, id: &str, thousandths: u32) {
+            self.partly_loaded.lock().unwrap().insert(id.to_owned(), thousandths);
         }
 
         pub fn hold(&self, id: &str) {
@@ -2653,7 +2776,11 @@ pub mod fake {
             }
             let song = self.songs.lock().unwrap().get(video_id).copied();
             let song = song.ok_or_else(|| ytm::StreamError::from("no such song".to_owned()))?;
-            Ok(Some(song.track(video_id, generation, StreamState::new(gate.clone()), &self.live)))
+            let track = song.track(video_id, generation, StreamState::new(gate.clone()), &self.live);
+            if let Some(loaded) = self.partly_loaded.lock().unwrap().get(video_id) {
+                track.state.buffered.store(*loaded, Relaxed);
+            }
+            Ok(Some(track))
         }
 
         fn cached(&self, _: &str) -> bool {
@@ -3333,8 +3460,7 @@ mod tests {
         Arc::new(Fetch {
             failed_hosts: FailedHosts::default(),
             window: Mutex::new(Window {
-                start: 0,
-                bytes: bytes.iter().copied().collect(),
+                pieces: (!bytes.is_empty()).then(|| (0, bytes.to_vec())).into_iter().collect(),
                 reader: 0,
             }),
             changed: Condvar::new(),
@@ -3342,6 +3468,18 @@ mod tests {
             failed: AtomicBool::new(false),
             state,
         })
+    }
+
+    fn loaded(fetch: &Fetch) -> Vec<u8> {
+        fetch.window.lock().unwrap().pieces.values().flatten().copied().collect()
+    }
+
+    fn reader_of(fetch: &Arc<Fetch>) -> Reader {
+        Reader {
+            fetch: fetch.clone(),
+            at: 0,
+            seekable: Arc::default(),
+        }
     }
 
     const NO_BACKOFF: [Duration; 3] = [Duration::ZERO; 3];
@@ -3472,7 +3610,7 @@ mod tests {
         assert!(fetch.download("old".to_owned(), get, || Some("fresh".to_owned()), Renewals::new(NO_BACKOFF)));
         worker.join().unwrap();
         assert_eq!(fetch.state.renewed.load(Relaxed), 1);
-        assert!(fetch.window.lock().unwrap().bytes.iter().eq(b"abcdefgh"));
+        assert_eq!(loaded(&fetch), b"abcdefgh");
     }
 
     #[test]
@@ -3504,7 +3642,7 @@ mod tests {
             }
         };
         assert!(fetch.download("old".to_owned(), get, || Some("new".to_owned()), Renewals::new(NO_BACKOFF)));
-        assert!(fetch.window.lock().unwrap().bytes.iter().eq(bytes.iter()));
+        assert!(loaded(&fetch) == *bytes);
         assert_eq!(fetch.state.renewed.load(Relaxed), 1);
         assert_eq!(asked[1..3], [("old".to_owned(), RANGE_BYTES), ("new".to_owned(), RANGE_BYTES)]);
     }
@@ -3546,6 +3684,196 @@ mod tests {
         assert_eq!(fetch.state.renewed.load(Relaxed), 2);
         drop(reader);
         assert!(download.join().unwrap());
+    }
+
+    type Asked = Arc<Mutex<Vec<(u64, u64)>>>;
+
+    fn four_minutes() -> (Arc<Vec<u8>>, Arc<StreamState>) {
+        let state = StreamState::new(Arc::new(|| true));
+        state.duration_ms.store(240_000, Relaxed);
+        state.playable.store(true, Relaxed);
+        (song_bytes(240 * USUAL_BYTES_PER_SECOND), state)
+    }
+
+    fn streaming(bytes: &Arc<Vec<u8>>, state: Arc<StreamState>, online: Arc<AtomicBool>) -> (Arc<Fetch>, Asked) {
+        let fetch = idle_fetch(b"", bytes.len() as u64, state);
+        let asked = Asked::default();
+        let (worker, bytes, log) = (fetch.clone(), bytes.clone(), asked.clone());
+        std::thread::spawn(move || {
+            let get = |_: &str, from, to| {
+                if online.load(Relaxed) {
+                    log.lock().unwrap().push((from, to));
+                    served(&bytes, from, to)
+                } else {
+                    Err(Refusal::Unreachable)
+                }
+            };
+            let complete = worker.download("song".to_owned(), get, || None, Renewals::new(NO_BACKOFF));
+            worker.failed.store(!complete, Relaxed);
+            worker.changed.notify_all();
+        });
+        (fetch, asked)
+    }
+
+    fn full(fetch: &Fetch) {
+        until("the read-ahead is full", || !fetch.state.filling.load(Acquire));
+    }
+
+    fn every_byte_once(asked: &Asked) -> u64 {
+        let mut ranges = asked.lock().unwrap().clone();
+        ranges.sort_unstable();
+        assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0), "{ranges:?}");
+        assert!(ranges.iter().all(|(from, to)| to - from < RANGE_BYTES));
+        ranges.iter().map(|(from, to)| to - from + 1).sum()
+    }
+
+    #[test]
+    fn read_ahead_is_ninety_seconds_or_thirty_with_the_saver_and_twenty_for_an_opening() {
+        assert_eq!((ahead_seconds(false, false), ahead_seconds(false, true)), (90, 30));
+        assert_eq!((ahead_seconds(true, false), ahead_seconds(true, true)), (20, 20));
+        let opening = StreamState::of_opening(Arc::new(|| true));
+        assert_eq!(opening.ahead_bytes(1), 20 * USUAL_BYTES_PER_SECOND);
+        opening.duration_ms.store(200_000, Relaxed);
+        assert_eq!(opening.ahead_bytes(1_000_000), 100_000);
+    }
+
+    #[test]
+    fn a_skipped_song_only_cost_its_read_ahead_and_a_pause_costs_nothing_more() {
+        let (bytes, state) = four_minutes();
+        let (fetch, asked) = streaming(&bytes, state, Arc::new(AtomicBool::new(true)));
+        full(&fetch);
+        let ahead = 90 * USUAL_BYTES_PER_SECOND;
+        let before = every_byte_once(&asked);
+        assert!((ahead..ahead + RANGE_BYTES).contains(&before), "{before}");
+        std::thread::sleep(3 * IDLE_POLL / 2);
+        assert_eq!(every_byte_once(&asked), before);
+        assert!(fetch.state.buffered.load(Relaxed) < FULLY_BUFFERED);
+
+        let mut reader = reader_of(&fetch);
+        let mut resumed = vec![0; before as usize];
+        let pressed = Instant::now();
+        reader.read_exact(&mut resumed[..64 * 1024]).unwrap();
+        assert!(pressed.elapsed() < Duration::from_millis(100));
+        reader.read_exact(&mut resumed[64 * 1024..]).unwrap();
+        assert!(resumed == bytes[..before as usize]);
+        reader.read_to_end(&mut resumed).unwrap();
+        assert!(resumed == *bytes);
+        assert_eq!(every_byte_once(&asked), bytes.len() as u64);
+        assert_eq!(fetch.state.buffered.load(Relaxed), FULLY_BUFFERED);
+    }
+
+    #[test]
+    fn a_jump_ahead_skips_the_middle_and_jumping_back_loads_nothing_twice() {
+        let (bytes, state) = four_minutes();
+        let (fetch, asked) = streaming(&bytes, state, Arc::new(AtomicBool::new(true)));
+        full(&fetch);
+        let mut reader = reader_of(&fetch);
+        let mut heard = vec![0; 1000];
+        let far = 200 * USUAL_BYTES_PER_SECOND + 77;
+        reader.seek(SeekFrom::Start(far)).unwrap();
+        reader.read_exact(&mut heard).unwrap();
+        assert!(heard == bytes[far as usize..far as usize + 1000]);
+        until("the end is loaded", || fetch.state.buffered.load(Relaxed) == FULLY_BUFFERED);
+        full(&fetch);
+        let used = every_byte_once(&asked);
+        assert!(used < 135 * USUAL_BYTES_PER_SECOND + RANGE_BYTES, "{used}");
+        reader.seek(SeekFrom::Start(500)).unwrap();
+        reader.read_exact(&mut heard).unwrap();
+        assert!(heard == bytes[500..1500]);
+        full(&fetch);
+        assert_eq!(every_byte_once(&asked), used);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert!(rest == bytes[1500..]);
+        assert_eq!(every_byte_once(&asked), bytes.len() as u64);
+    }
+
+    #[test]
+    fn a_ten_second_signal_drop_is_never_heard() {
+        let (bytes, state) = four_minutes();
+        state.opening.store(true, Relaxed);
+        let online = Arc::new(AtomicBool::new(true));
+        let (fetch, asked) = streaming(&bytes, state, online.clone());
+        full(&fetch);
+        online.store(false, Relaxed);
+        let mut reader = reader_of(&fetch);
+        let mut heard = vec![0; USUAL_BYTES_PER_SECOND as usize];
+        let mut played = Vec::new();
+        for second in 0..40 {
+            if second == 10 {
+                online.store(true, Relaxed);
+            }
+            let asked_at = Instant::now();
+            reader.read_exact(&mut heard).unwrap();
+            assert!(asked_at.elapsed() < Duration::from_millis(100), "waited at {second} s");
+            played.extend_from_slice(&heard);
+            std::thread::sleep(Duration::from_millis(if second < 13 { 1000 } else { 20 }));
+        }
+        assert!(played == bytes[..played.len()]);
+        every_byte_once(&asked);
+        assert!(!fetch.failed.load(Relaxed));
+    }
+
+    #[test]
+    fn a_connection_that_never_returns_still_ends_in_an_error() {
+        let (bytes, state) = four_minutes();
+        let (fetch, _) = streaming(&bytes, state, Arc::new(AtomicBool::new(false)));
+        let failed = reader_of(&fetch).read(&mut [0; 10]);
+        assert!(failed.is_err() && fetch.failed.load(Relaxed));
+    }
+
+    #[test]
+    fn a_very_long_mix_never_holds_more_than_its_window() {
+        let mut window = Window::default();
+        let ahead = 90 * USUAL_BYTES_PER_SECOND;
+        for piece in 0..200 {
+            window.reader = (piece * RANGE_BYTES).saturating_sub(ahead);
+            window.make_room(ahead);
+            window.add(piece * RANGE_BYTES, &vec![1; RANGE_BYTES as usize]);
+            assert!(window.held() <= WINDOW_BYTES);
+            assert!(window.piece_at(window.reader).is_some());
+            assert_eq!(window.loaded_until(window.reader), (piece + 1) * RANGE_BYTES);
+        }
+        assert!(window.piece_at(window.reader - KEPT_BEHIND).is_some());
+    }
+
+    #[test]
+    fn a_crossfade_waits_for_the_opening_of_the_next_song_and_never_leaves_a_gap() {
+        for opening_loaded in [false, true] {
+            let songs = [("a", Song::level(0.5, 1000, 700)), ("b", Song::level(0.25, 1000, 40_000))];
+            let shelf = Shelf::with(&songs);
+            shelf.load_only("b", if opening_loaded { 400 } else { 300 });
+            let player = player(&shelf, || {});
+            player.set_crossfade(Duration::from_millis(200));
+            let mut listener = Listener::of(&player);
+            player.load("a");
+            player.pretend_to_play();
+            player.plan_next(Some(("b", 1)));
+            listener.prepared();
+            let alone = listener.hear(LEAD + 2 * 500);
+            assert!(alone[LEAD..].iter().all(|sample| *sample == 0.5));
+            let joined = listener.hear(2 * 260);
+            assert_eq!(player.take_committed(), Some(1));
+            assert!(joined.iter().all(|sample| (0.24..0.57).contains(sample)));
+            let plain_end = joined[..2 * 200].iter().all(|sample| *sample == 0.5);
+            assert_eq!(plain_end, !opening_loaded);
+        }
+    }
+
+    #[test]
+    fn a_crossfade_waits_for_the_end_of_the_song_that_is_playing() {
+        let shelf = Shelf::with(&[("a", Song::level(0.5, 1000, 700)), ("b", Song::level(0.25, 1000, 1500))]);
+        shelf.load_only("a", 900);
+        let player = player(&shelf, || {});
+        player.set_crossfade(Duration::from_millis(200));
+        let mut listener = Listener::of(&player);
+        player.load("a");
+        player.pretend_to_play();
+        player.plan_next(Some(("b", 1)));
+        listener.prepared();
+        let heard = listener.hear(LEAD + 2 * 700);
+        assert!(heard[LEAD..].iter().all(|sample| *sample == 0.5));
+        assert!(listener.hear(100).iter().all(|sample| *sample == 0.25));
     }
 
     #[test]

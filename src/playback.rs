@@ -1094,8 +1094,8 @@ mod tests {
     }
 
     #[test]
-    fn gapless_a_song_is_prepared_about_ten_seconds_before_its_end() {
-        let shelf = Shelf::with(&[("a", Song::ramp(1, 20_000)), ("b", ramp_of('b'))]);
+    fn gapless_a_song_is_prepared_about_twenty_seconds_before_its_end() {
+        let shelf = Shelf::with(&[("a", Song::ramp(1, 40_000)), ("b", ramp_of('b'))]);
         let (signals, _inbox) = mpsc::channel();
         let player = player(&shelf, || {});
         let mut listener = Listener::of(&player);
@@ -1115,9 +1115,9 @@ mod tests {
                 status.position_ms() >= ms
             });
         };
-        listen_to(&mut listener, 6_000);
+        listen_to(&mut listener, 16_000);
         assert_eq!(shelf.opens("b"), 0);
-        listen_to(&mut listener, 10_500);
+        listen_to(&mut listener, 20_500);
         until("the next song is asked for", || shelf.opens("b") == 1);
     }
 
