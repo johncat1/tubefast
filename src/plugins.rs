@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CROSSFADE_LONGEST: f32 = 10.0;
@@ -8,14 +8,29 @@ const NIGHTCORE_SLOWEST: f32 = 1.1;
 const NIGHTCORE_FASTEST: f32 = 1.4;
 pub const DISLIKES_KEPT: usize = 5000;
 
-static FRUGAL: AtomicBool = AtomicBool::new(false);
+static SAVING: AtomicU8 = AtomicU8::new(Saving::Off as u8);
 
-pub fn frugal() -> bool {
-    FRUGAL.load(Relaxed)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Saving {
+    Off,
+    On,
+    Extreme,
 }
 
-pub fn be_frugal(on: bool) -> bool {
-    FRUGAL.swap(on, Relaxed) != on
+pub fn saving() -> Saving {
+    match SAVING.load(Relaxed) {
+        2 => Saving::Extreme,
+        1 => Saving::On,
+        _ => Saving::Off,
+    }
+}
+
+pub fn frugal() -> bool {
+    saving() != Saving::Off
+}
+
+pub fn save_data(how: Saving) -> bool {
+    SAVING.swap(how as u8, Relaxed) != how as u8
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,6 +58,7 @@ pub struct Plugins {
     pub game_level: f32,
     pub smart_volume: bool,
     pub hotspot_saver: bool,
+    pub extreme_saver: bool,
     pub abyss: bool,
 }
 
@@ -71,6 +87,7 @@ impl Default for Plugins {
             game_level: 0.35,
             smart_volume: true,
             hotspot_saver: false,
+            extreme_saver: false,
             abyss: true,
         }
     }
@@ -94,6 +111,14 @@ impl Plugins {
             usual.crossfade_seconds
         };
         self
+    }
+
+    pub fn saving(&self) -> Saving {
+        match (self.hotspot_saver, self.extreme_saver) {
+            (false, _) => Saving::Off,
+            (true, false) => Saving::On,
+            (true, true) => Saving::Extreme,
+        }
     }
 
     pub fn nightcore_speed(&self) -> f32 {
@@ -161,6 +186,31 @@ mod tests {
         let seen: Vec<_> = states.take(4).map(|plugins| (plugins.slowed, plugins.nightcore)).collect();
         assert_eq!(seen, [(false, false), (true, false), (false, true), (false, false)]);
         assert!((Plugins::default().nightcore_speed() - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_old_hotspot_saver_choice_carries_over_and_extreme_starts_off() {
+        for (old, now) in [
+            (r#"{"hotspot_saver":true,"rain":0.2}"#, Saving::On),
+            (r#"{"hotspot_saver":false}"#, Saving::Off),
+            ("{}", Saving::Off),
+        ] {
+            let plugins: Plugins = serde_json::from_str(old).unwrap();
+            assert_eq!(plugins.sanitized().saving(), now, "{old}");
+        }
+        let extreme = Plugins {
+            hotspot_saver: true,
+            extreme_saver: true,
+            ..Plugins::default()
+        };
+        let written = serde_json::to_string(&extreme).unwrap();
+        assert!(written.contains(r#""hotspot_saver":true"#));
+        assert_eq!(serde_json::from_str::<Plugins>(&written).unwrap().saving(), Saving::Extreme);
+        let paused = Plugins {
+            hotspot_saver: false,
+            ..extreme
+        };
+        assert_eq!(paused.saving(), Saving::Off);
     }
 
     #[test]

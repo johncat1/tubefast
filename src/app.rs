@@ -618,7 +618,7 @@ impl App {
         saved.notes_seen = VERSION.to_owned();
         let ctx = cc.egui_ctx.clone();
         let (signals, signaled) = mpsc::channel();
-        crate::plugins::be_frugal(saved.plugins.hotspot_saver);
+        crate::plugins::save_data(saved.plugins.saving());
         let songs = Songs::open(saved.song_cache_mb);
         let mut player = Player::saving_into(songs.clone(), yt.clone(), {
             let signals = signals.clone();
@@ -1906,7 +1906,7 @@ impl App {
         self.effects.set_weather(rain, waves);
         playback.set_smart_shuffle(plugins.smart_shuffle);
         playback.player.set_crossfade(plugins.crossfade_length());
-        if crate::plugins::be_frugal(plugins.hotspot_saver) {
+        if crate::plugins::save_data(plugins.saving()) {
             playback.player.forget_streams();
         }
         let disliked = if plugins.skip_disliked { &self.saved.disliked[..] } else { &[] };
@@ -3707,6 +3707,14 @@ mod tests {
         let storage = stored("(volume: 0.25, shuffle: true, a_setting_from_the_future: 7, beta_updates: true)");
         let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         assert_eq!((saved.volume, saved.shuffle, saved.beta_updates), (0.25, true, true));
+    }
+
+    #[test]
+    fn a_save_with_the_hotspot_saver_on_opens_with_the_data_saver_on() {
+        let storage = stored("(volume: 0.25, plugins: (hotspot_saver: true, crossfade: true, abyss: false))");
+        let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        assert_eq!(saved.plugins.saving(), crate::plugins::Saving::On);
+        assert!(saved.plugins.crossfade && !saved.plugins.extreme_saver);
     }
 
     #[test]

@@ -3714,7 +3714,7 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let text = if app.beta_choice() {
         "Staying waits for the next stable release. Going back installs the latest stable now, after backing up your data.".to_owned()
     } else if app.saved.auto_update && app.saved.plugins.hotspot_saver {
-        "Hotspot saver is on, so new versions wait for your click before they download.".to_owned()
+        "Data Saver is on, so new versions wait for your click before they download.".to_owned()
     } else if app.saved.auto_update {
         "New versions download quietly and open the next time you start Drift.".to_owned()
     } else {
@@ -5222,12 +5222,19 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     };
     game.show(ui, &mut next.game_mode, |_, _| {});
     let saver = Plug {
-        title: "Hotspot saver",
+        title: "Data Saver",
         symbol: icon::CELL_TOWER,
         text: "Smaller audio and covers, from the next song",
-        rows: 1,
+        rows: 2,
     };
+    let (saving, extreme) = (now.hotspot_saver, &mut next.extreme_saver);
     saver.show(ui, &mut next.hotspot_saver, |ui, size| {
+        ui.scope(|ui| {
+            if !saving {
+                ui.disable();
+            }
+            *extreme ^= switch_row(ui, size, icon::ARROWS_IN, "Extreme, with noticeably lower sound quality", *extreme);
+        });
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         let mid = row.center().y;
         ui.painter()

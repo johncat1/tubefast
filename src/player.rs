@@ -982,7 +982,7 @@ impl Track {
             0 => StreamState::of_opening(gate.clone()),
             _ => StreamState::new(gate.clone()),
         };
-        let wanted = if plugins::frugal() { 0 } else { ytm::FULL_QUALITY };
+        let wanted = ytm::least_quality(plugins::saving());
         if let Some(track) = Self::replay(urls, video_id, wanted, generation, &state) {
             return Ok(Some(track));
         }
@@ -1268,7 +1268,7 @@ impl Streams for YouTube {
     }
 
     fn cached(&self, video_id: &str) -> bool {
-        let wanted = if plugins::frugal() { 0 } else { ytm::FULL_QUALITY };
+        let wanted = ytm::least_quality(plugins::saving());
         let saved = self.urls.songs.as_ref().is_some_and(|songs| songs.has(video_id, wanted));
         saved || cached(&self.urls, video_id)
     }

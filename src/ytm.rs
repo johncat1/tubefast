@@ -1,3 +1,4 @@
+use crate::plugins::Saving;
 use crate::{auth, romanize};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -42,8 +43,9 @@ const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const LYRICS_PAUSE: &str = "♪";
 const AAC_ITAG: u64 = 140;
 const OPUS_ITAG: u64 = 251;
+const SMALL_OPUS_ITAG: u64 = 250;
+const SMALLEST_OPUS_ITAG: u64 = 249;
 pub const FULL_QUALITY: u8 = 3;
-const SMALL_OPUS_ITAGS: [u64; 2] = [249, 250];
 const RELATED_ITEMS: usize = 18;
 const EXPLORE_ORDER: usize = 100;
 pub const FIRST_PUBLIC_ORDER: usize = EXPLORE_ORDER;
@@ -748,11 +750,11 @@ impl Client {
         if !current() {
             return Ok(None);
         }
-        let frugal = crate::plugins::frugal();
+        let saving = crate::plugins::saving();
         let Some(mut response) = self.player(video_id, &current)? else {
             return Ok(None);
         };
-        if audio(&response, frugal).is_none() {
+        if audio(&response, saving).is_none() {
             if !current() {
                 return Ok(None);
             }
@@ -762,7 +764,7 @@ impl Client {
             };
             response = retried;
         }
-        if audio(&response, frugal).is_none() && current() && self.refresh_clients() {
+        if audio(&response, saving).is_none() && current() && self.refresh_clients() {
             if !current() {
                 return Ok(None);
             }
@@ -774,7 +776,7 @@ impl Client {
         if !current() {
             return Ok(None);
         }
-        audio(&response, frugal)
+        audio(&response, saving)
             .map(|stream| Some(stream.issued_to(self.visitor())))
             .ok_or_else(|| stream_error(&response))
     }
@@ -1146,7 +1148,7 @@ fn audio_content(format: &Value) -> Option<String> {
     decoded.split(':').find_map(|tag| tag.strip_prefix("acont=")).map(str::to_owned)
 }
 
-fn audio(response: &Value, frugal: bool) -> Option<Stream> {
+fn audio(response: &Value, saving: Saving) -> Option<Stream> {
     let formats = response["streamingData"]["adaptiveFormats"]
         .as_array()
         .filter(|_| playable(response))?;
@@ -1156,7 +1158,7 @@ fn audio(response: &Value, frugal: bool) -> Option<Stream> {
         .filter(|format| {
             let wanted = format["itag"]
                 .as_u64()
-                .is_some_and(|itag| matches!(itag, OPUS_ITAG | AAC_ITAG) || (frugal && SMALL_OPUS_ITAGS.contains(&itag)));
+                .is_some_and(|itag| matches!(itag, OPUS_ITAG | AAC_ITAG) || small_streams(saving).contains(&itag));
             wanted && format["url"].is_string()
         })
         .max_by_key(|format| {
@@ -1187,10 +1189,9 @@ fn audio(response: &Value, frugal: bool) -> Option<Stream> {
             fallback: None,
         })
     };
-    let small = SMALL_OPUS_ITAGS
-        .into_iter()
-        .filter(|_| frugal)
-        .find_map(|itag| find(itag).filter(|stream| stream.len > 0));
+    let small = small_streams(saving)
+        .iter()
+        .find_map(|itag| find(*itag).filter(|stream| stream.len > 0));
     choose_stream(small.or_else(|| find(OPUS_ITAG)), find(AAC_ITAG))
 }
 
@@ -1232,11 +1233,27 @@ fn describe(error: ureq::Error) -> String {
     }
 }
 
+fn small_streams(saving: Saving) -> &'static [u64] {
+    match saving {
+        Saving::Off => &[],
+        Saving::On => &[SMALL_OPUS_ITAG],
+        Saving::Extreme => &[SMALLEST_OPUS_ITAG, SMALL_OPUS_ITAG],
+    }
+}
+
+pub fn least_quality(saving: Saving) -> u8 {
+    match saving {
+        Saving::Off => FULL_QUALITY,
+        Saving::On => quality_of(SMALL_OPUS_ITAG),
+        Saving::Extreme => 0,
+    }
+}
+
 pub fn quality_of(itag: u64) -> u8 {
     match itag {
         OPUS_ITAG => 4,
         AAC_ITAG => FULL_QUALITY,
-        250 => 2,
+        SMALL_OPUS_ITAG => 2,
         _ => 1,
     }
 }
@@ -1680,13 +1697,13 @@ mod tests {
                 } },
             ] },
         });
-        let selected = audio(&response, false).unwrap();
+        let selected = audio(&response, Saving::Off).unwrap();
         assert_eq!(selected.url, "original-opus");
         assert_eq!(selected.fallback.unwrap().url, "original-aac");
 
         let mut aac_only = response;
         aac_only["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().remove(2);
-        let selected = audio(&aac_only, false).unwrap();
+        let selected = audio(&aac_only, Saving::Off).unwrap();
         assert_eq!(selected.url, "original-aac");
         assert!(!selected.opus);
         assert!(selected.fallback.is_none());
@@ -1711,7 +1728,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "https://host/g?xtags=drc%3D1", "mimeType": "audio/webm" },
             ] },
         });
-        let selected = audio(&response, false).unwrap();
+        let selected = audio(&response, Saving::Off).unwrap();
         assert_eq!(selected.url, "https://host/e?xtags=acont%3Doriginal%3Alang%3Den");
         assert_eq!(selected.fallback.unwrap().url, "https://host/f?xtags=acont%3Doriginal%3Alang%3Den");
     }
@@ -1726,7 +1743,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "https://host/opus?xtags=drc%3D1" },
             ] },
         });
-        let selected = audio(&response, false).unwrap();
+        let selected = audio(&response, Saving::Off).unwrap();
         assert_eq!(selected.url, "https://host/opus");
         assert_eq!(selected.fallback.unwrap().url, "https://host/aac");
     }
@@ -1742,7 +1759,7 @@ mod tests {
                 } },
             ] },
         });
-        let selected = audio(&response, false).unwrap();
+        let selected = audio(&response, Saving::Off).unwrap();
         assert_eq!(selected.url, "original-opus");
         assert!(selected.fallback.is_none());
     }
@@ -1756,7 +1773,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "default", "audioTrack": { "id": "en.1", "audioIsDefault": true } },
             ] },
         });
-        assert_eq!(audio(&response, false).unwrap().url, "default");
+        assert_eq!(audio(&response, Saving::Off).unwrap().url, "default");
     }
 
     #[test]
@@ -1841,18 +1858,26 @@ mod tests {
     }
 
     #[test]
-    fn the_hotspot_saver_takes_the_smallest_stream_and_nothing_else_does() {
+    fn the_saver_takes_the_small_stream_and_only_extreme_takes_the_smallest() {
         let format = |itag: u64| json!({ "itag": itag, "url": format!("https://x/{itag}"), "contentLength": "10" });
         let response = |itags: &[u64]| {
             json!({ "playabilityStatus": { "status": "OK" },
                 "streamingData": { "adaptiveFormats": itags.iter().map(|i| format(*i)).collect::<Vec<_>>() } })
         };
         let all = response(&[140, 249, 250, 251]);
-        assert_eq!(audio(&all, false).unwrap().itag, OPUS_ITAG);
-        let small = audio(&all, true).unwrap();
-        assert!(small.itag == 249 && small.opus && small.fallback.is_some_and(|aac| aac.itag == AAC_ITAG));
-        assert_eq!(audio(&response(&[140, 250, 251]), true).unwrap().itag, 250);
-        assert_eq!(audio(&response(&[140, 251]), true).unwrap().itag, OPUS_ITAG);
+        assert_eq!(audio(&all, Saving::Off).unwrap().itag, OPUS_ITAG);
+        for (saving, itag) in [(Saving::On, 250), (Saving::Extreme, 249)] {
+            let small = audio(&all, saving).unwrap();
+            assert!(small.itag == itag && small.opus && small.fallback.is_some_and(|aac| aac.itag == AAC_ITAG));
+            assert_eq!(audio(&response(&[140, 250, 251]), saving).unwrap().itag, 250);
+            assert_eq!(audio(&response(&[140, 251]), saving).unwrap().itag, OPUS_ITAG);
+        }
+        assert_eq!(audio(&response(&[140, 249, 251]), Saving::On).unwrap().itag, OPUS_ITAG);
+        assert_eq!(audio(&response(&[140, 249]), Saving::On).unwrap().itag, AAC_ITAG);
+        let plays = |saving, itag| quality_of(itag) >= least_quality(saving);
+        assert!(plays(Saving::Off, 251) && plays(Saving::Off, 140) && !plays(Saving::Off, 250));
+        assert!(plays(Saving::On, 251) && plays(Saving::On, 250) && !plays(Saving::On, 249));
+        assert!(plays(Saving::Extreme, 249));
     }
 
     #[test]
@@ -1862,15 +1887,15 @@ mod tests {
             json!({ "playabilityStatus": { "status": "OK" },
                 "streamingData": { "adaptiveFormats": itags.iter().map(|i| format(*i)).collect::<Vec<_>>() } })
         };
-        let both = audio(&response(&[140, 251]), false).unwrap();
+        let both = audio(&response(&[140, 251]), Saving::Off).unwrap();
         assert!(both.opus && both.url.ends_with("/251"));
         assert!(both.fallback.is_some_and(|aac| !aac.opus && aac.url.ends_with("/140")));
-        let aac = audio(&response(&[140]), false).unwrap();
+        let aac = audio(&response(&[140]), Saving::Off).unwrap();
         assert!(!aac.opus && aac.url.ends_with("/140") && aac.fallback.is_none());
-        assert!(audio(&response(&[18]), false).is_none());
+        assert!(audio(&response(&[18]), Saving::Off).is_none());
         let ciphered = json!({ "playabilityStatus": { "status": "OK" },
             "streamingData": { "adaptiveFormats": [{ "itag": 251, "signatureCipher": "s=1" }, format(140)] } });
-        let ciphered = audio(&ciphered, false).unwrap();
+        let ciphered = audio(&ciphered, Saving::Off).unwrap();
         assert!(!ciphered.opus && ciphered.fallback.is_none());
     }
 
@@ -2342,13 +2367,21 @@ mod tests {
         };
         let response =
             |formats: Vec<Value>| json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": formats } });
-        let missing_opus = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, Some("10"))]), false).unwrap();
+        let missing_opus = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, Some("10"))]), Saving::Off).unwrap();
         assert!(!missing_opus.opus && missing_opus.len == 10 && missing_opus.fallback.is_none());
-        let zero_aac = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("0"))]), false).unwrap();
+        let zero_aac = audio(
+            &response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("0"))]),
+            Saving::Off,
+        )
+        .unwrap();
         assert!(zero_aac.opus && zero_aac.len == 20 && zero_aac.fallback.is_none());
-        let both = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("10"))]), false).unwrap();
+        let both = audio(
+            &response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("10"))]),
+            Saving::Off,
+        )
+        .unwrap();
         assert!(both.opus && both.fallback.is_some_and(|aac| aac.len == 10));
-        let neither = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, None)]), false).unwrap();
+        let neither = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, None)]), Saving::Off).unwrap();
         assert!(neither.opus && neither.fallback.is_some());
     }
 
