@@ -47,6 +47,7 @@ const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
 const UNSEEN_TICK: Duration = Duration::from_secs(1);
+const COVERED_TICK: Duration = Duration::from_secs(30);
 const REST_AFTER: Duration = Duration::from_secs(5);
 const GAMING_TICK: Duration = Duration::from_secs(1);
 const HOME_SEEDS: usize = 5;
@@ -650,7 +651,7 @@ impl App {
             game: None,
             remote: None,
             effects,
-            window: tray::window_of(cc),
+            window: watched_window(cc),
             fitted: None,
             native_pixels: None,
             zoom_pending: None,
@@ -1220,8 +1221,7 @@ impl App {
     }
 
     fn note_unseen(&mut self, ctx: &egui::Context, unseen: bool) {
-        let watched =
-            !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion) && ctx.input(|input| input.focused);
+        let watched = !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion) && ui::watched(ctx);
         self.effects.watch(watched);
         if !unseen {
             self.unseen_since = None;
@@ -1241,16 +1241,15 @@ impl App {
         }
     }
 
-    fn progress_tick(&self, unseen: bool, focused: bool) -> Duration {
-        let overlay = self.saved.overlay && self.overlay_open;
+    fn progress_tick(&self, unseen: bool, watched: bool) -> Duration {
         if self.gaming() {
             GAMING_TICK
-        } else if unseen && !overlay {
-            UNSEEN_TICK
-        } else if focused || overlay {
+        } else if self.saved.overlay && self.overlay_open || !unseen && watched {
             PROGRESS_TICK
+        } else if unseen {
+            UNSEEN_TICK
         } else {
-            until_next_second(self.player.position_ms())
+            COVERED_TICK
         }
     }
 
@@ -2430,7 +2429,7 @@ impl eframe::App for App {
         self.look_up_lyrics();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
-            ctx.request_repaint_after(self.progress_tick(unseen, ctx.input(|input| input.focused)));
+            ctx.request_repaint_after(self.progress_tick(unseen, ui::watched(ctx)));
         }
         if !unseen {
             tray::picture_drawn();
@@ -2507,6 +2506,13 @@ impl Drop for App {
     }
 }
 
+fn watched_window(cc: &eframe::CreationContext<'_>) -> isize {
+    let window = tray::window_of(cc);
+    #[cfg(windows)]
+    crate::sight::watch(window, cc.egui_ctx.clone());
+    window
+}
+
 fn link_discord(sender: &Sender<Event>) -> Discord {
     let sender = sender.clone();
     Discord::start(move |linked| {
@@ -2548,10 +2554,6 @@ fn release_notes(text: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
         .collect()
-}
-
-fn until_next_second(position_ms: u64) -> Duration {
-    Duration::from_millis(1010 - position_ms % 1000)
 }
 
 fn own_taste(recent: &[Item], liked: &[Item], disliked: &[String], wanted: usize) -> Vec<Item> {
@@ -2988,12 +2990,14 @@ mod tests {
     }
 
     #[test]
-    fn a_window_nobody_sees_ticks_slowly_and_the_clock_never_lags_a_second() {
-        let app = App::offline(Saved::default(), None);
-        assert_eq!(app.progress_tick(true, false), UNSEEN_TICK);
+    fn a_visible_window_stays_smooth_and_a_hidden_one_rests() {
+        let mut app = App::offline(Saved::default(), None);
         assert_eq!(app.progress_tick(false, true), PROGRESS_TICK);
-        assert_eq!(until_next_second(61_250), Duration::from_millis(760));
-        assert_eq!(until_next_second(2_000), Duration::from_millis(1010));
+        assert_eq!(app.progress_tick(true, false), UNSEEN_TICK);
+        assert_eq!(app.progress_tick(false, false), COVERED_TICK);
+        (app.saved.overlay, app.overlay_open) = (true, true);
+        assert_eq!(app.progress_tick(false, false), PROGRESS_TICK);
+        assert_eq!(app.progress_tick(true, false), PROGRESS_TICK);
     }
 
     #[test]

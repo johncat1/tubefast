@@ -28,6 +28,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/plugins.rs` | `Plugins` settings, data counter, frugal switch. The page is `plugins_page` in `ui.rs`, applied by `App::tune_with` |
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |
 | `src/game.rs`, `src/remote.rs` | Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
+| `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
 | `src/update.rs` | Updater: checksum-verified download, swap exe, restart with `--updated` |

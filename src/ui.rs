@@ -738,6 +738,10 @@ fn toggle_queue(ctx: &egui::Context, out: &mut Vec<Action>) {
     }
 }
 
+pub fn watched(ctx: &egui::Context) -> bool {
+    !crate::sight::out_of_sight() && ctx.input(|input| input.viewport().minimized != Some(true))
+}
+
 pub fn blank(app: &App, ctx: &egui::Context) {
     wear(ctx, app.saved.style);
     gradient(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), theme().corners);
@@ -1562,7 +1566,7 @@ fn bars(ui: &Ui, center: Pos2, moving: bool) {
             theme().accent,
         );
     }
-    if moving && ui.input(|input| input.focused) {
+    if moving && watched(ui.ctx()) {
         ui.ctx().request_repaint_after(Duration::from_millis(66));
     }
 }
@@ -2763,8 +2767,7 @@ fn flow(app: &App, ctx: &egui::Context) -> Option<Flow> {
         .data(|data| data.get_temp::<Flow>(memory))
         .unwrap_or(Flow { time: 20.0, energy: 0.0 });
     let playing = app.playing() && !app.player.loading();
-    let seen = ctx.input(|input| input.focused && input.viewport().minimized != Some(true));
-    if playing && seen && !STILL.load(Ordering::Relaxed) {
+    if playing && watched(ctx) && !STILL.load(Ordering::Relaxed) {
         let elapsed = ctx.input(|input| input.stable_dt).min(0.1);
         let bass = app.effects.bands()[..BANDS / 4].iter().sum::<f32>() / (BANDS / 4) as f32;
         flow.energy += (bass - flow.energy) * (1.0 - (-3.0 * elapsed).exp());
@@ -5112,7 +5115,7 @@ fn visualizer(app: &App, ui: &Ui, rect: Rect, strength: f32) {
     }
     let moving = playing || shown.iter().any(|level| *level > 0.01);
     ui.data_mut(|data| data.insert_temp(memory, shown));
-    if moving && ui.input(|input| input.focused && input.viewport().minimized != Some(true)) {
+    if moving && watched(ui.ctx()) {
         ui.ctx().request_repaint_after(MOTION_FRAME);
     }
 }
@@ -7114,7 +7117,7 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     ui.add_space(12.0);
     paragraph(ui, &lyrics.source, sans(12.0), FAINT, 2);
     let next = sung.map_or(0, |index| index + 1);
-    if let (true, Some((start, _))) = (lyrics.synced && app.playing(), lyrics.lines.get(next)) {
+    if let (true, Some((start, _))) = (lyrics.synced && app.playing() && watched(ui.ctx()), lyrics.lines.get(next)) {
         let wait = start.saturating_sub(position).max(30);
         ui.ctx().request_repaint_after(Duration::from_millis(wait));
     }

@@ -1,3 +1,5 @@
-- Drift goes to sleep when minimized or in the tray: it stops drawing and lets go of covers while your music keeps playing
-- Far less work while another window is in front
-- Playing music wakes your processor less often, with exactly the same sound
+- Everything keeps moving whenever you can see Drift, even while you use another window
+- Drift stops drawing when a game or another window covers it completely, or when the screen turns off
+- Pausing lets the audio part of Drift sleep completely
+- Your library is saved only when it changes, not every 30 seconds
+- Long song lists are faster
