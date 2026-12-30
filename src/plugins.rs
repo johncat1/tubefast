@@ -49,6 +49,9 @@ pub struct Plugins {
     pub waves: f32,
     pub visualizer: bool,
     pub skip_disliked: bool,
+    pub smart_shuffle: bool,
+    pub song_popup: bool,
+    pub popup_corner: u8,
     pub game_mode: bool,
     pub game_level: f32,
     pub smart_volume: bool,
@@ -74,6 +77,9 @@ impl Default for Plugins {
             waves: 0.35,
             visualizer: false,
             skip_disliked: true,
+            smart_shuffle: true,
+            song_popup: true,
+            popup_corner: 3,
             game_mode: false,
             game_level: 0.35,
             smart_volume: true,
@@ -91,6 +97,7 @@ impl Plugins {
         self.waves = sound(self.waves, usual.waves);
         self.reverb_amount = sound(self.reverb_amount, usual.reverb_amount);
         self.nightcore_level = sound(self.nightcore_level, usual.nightcore_level);
+        self.popup_corner %= crate::popup::CORNERS;
         self.nightcore &= !self.slowed;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);
         self.game_level = sound(self.game_level, usual.game_level);

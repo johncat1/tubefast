@@ -56,6 +56,16 @@ impl Listening {
     }
 }
 
+#[cfg(windows)]
+pub fn window_in_front() -> Option<isize> {
+    native::game_in_front()
+}
+
+#[cfg(not(windows))]
+pub fn window_in_front() -> Option<isize> {
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wishes {
     pub calm_in_games: bool,
@@ -157,10 +167,11 @@ mod native {
         }
     }
 
-    fn game_in_front() -> bool {
+    pub fn game_in_front() -> Option<isize> {
         let mut process = 0;
-        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
-        process != 0 && program_of(process).is_some_and(|program| is_game(&program))
+        let window = unsafe { GetForegroundWindow() };
+        unsafe { GetWindowThreadProcessId(window, &mut process) };
+        (process != 0 && program_of(process).is_some_and(|program| is_game(&program))).then_some(window as isize)
     }
 
     fn running_programs() -> HashMap<u32, Program> {
@@ -260,7 +271,7 @@ mod native {
                 looked = Some(now);
                 shared
                     .in_front
-                    .store(shared.calm_in_games.load(Relaxed) && game_in_front(), Relaxed);
+                    .store(shared.calm_in_games.load(Relaxed) && game_in_front().is_some(), Relaxed);
                 if listen {
                     sounds = other_sounds(&mut own_family).unwrap_or_default();
                 }

@@ -14,6 +14,7 @@ use crate::library::{
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
 use crate::plugins::{self, CROSSFADE_LONGEST};
+use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
 use crate::translate;
@@ -542,6 +543,16 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FAMILIES[4].clone(), vec!["phosphor-fill".to_owned()]);
     ctx.set_fonts(fonts);
     dress(ctx);
+}
+
+pub fn popup_words(ctx: &egui::Context, item: &Item, scale: f32) -> (popup::Paper, popup::Words) {
+    let look = theme();
+    let paper = popup::Paper {
+        fill: look.base.lerp_to_gamma(Color32::WHITE, 0.03).to_opaque().gamma_multiply(0.95),
+        text: look.text,
+        faint: look.text.gamma_multiply(0.68),
+    };
+    (paper, popup::words(ctx, item, [bold(15.0), medium(12.5)], scale))
 }
 
 fn wear(ctx: &egui::Context, style: u8) {
@@ -4930,6 +4941,43 @@ fn level_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, level: &mut f32)
     }
 }
 
+fn corner_row(ui: &mut Ui, size: Vec2, corner: &mut u8) -> bool {
+    const NAMES: [&str; popup::CORNERS as usize] = ["Top left", "Top right", "Bottom left", "Bottom right"];
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = row.center().y;
+    ui.painter().text(
+        pos2(row.left() + 22.0, middle),
+        Align2::CENTER_CENTER,
+        icon::ARROWS_OUT,
+        glyph(17.0),
+        MUTED,
+    );
+    let at = pos2(row.left() + 46.0, middle);
+    label(ui, at, Align2::LEFT_CENTER, "Corner", medium(13.5), theme().text, 120.0);
+    let screen = Rect::from_center_size(pos2(row.right() - 46.0, middle), vec2(54.0, 34.0));
+    ui.painter()
+        .rect_stroke(screen, 6.0, Stroke::new(1.0_f32, veil(0.22)), StrokeKind::Inside);
+    for (index, name) in NAMES.into_iter().enumerate() {
+        let side = if index % 2 == 0 { screen.left() } else { screen.center().x };
+        let level = if index < 2 { screen.top() } else { screen.center().y };
+        let slot = Rect::from_min_size(pos2(side, level), screen.size() / 2.0);
+        let response = ui.interact(slot, Id::new(("popup-corner", index)), Sense::click());
+        describe(&response, name);
+        let hover = hover_of(ui, &response);
+        let ink = if usize::from(*corner) == index {
+            theme().accent
+        } else {
+            veil(0.1 + 0.25 * hover)
+        };
+        ui.painter()
+            .rect_filled(Rect::from_center_size(slot.center(), vec2(15.0, 6.0)), 3.0, ink);
+        if response.clicked() {
+            *corner = index as u8;
+        }
+    }
+    text_button(ui, pos2(screen.left() - 22.0, middle), Id::new("popup-try"), "Try it").clicked()
+}
+
 fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
@@ -5006,6 +5054,25 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let level = &mut next.game_level;
     smart.show(ui, &mut next.smart_volume, |ui, size| {
         level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
+    });
+    let shuffle = Plug {
+        title: "Smart shuffle",
+        symbol: icon::SHUFFLE,
+        text: "Spreads artists out and saves songs you just heard for later",
+        rows: 0,
+    };
+    shuffle.show(ui, &mut next.smart_shuffle, |_, _| {});
+    let popup = Plug {
+        title: "Song pop-up",
+        symbol: icon::APP_WINDOW,
+        text: "Shows the new song for a moment over Roblox",
+        rows: 1,
+    };
+    let corner = &mut next.popup_corner;
+    popup.show(ui, &mut next.song_popup, |ui, size| {
+        if corner_row(ui, size, corner) {
+            out.push(Action::TryPopup);
+        }
     });
     let weather = Plug {
         title: "Rain mixer",
@@ -7678,7 +7745,11 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
         icon::SHUFFLE,
         glyph(17.0),
         shuffle,
-        "Shuffle",
+        if app.saved.plugins.smart_shuffle {
+            "Smart shuffle"
+        } else {
+            "Shuffle"
+        },
     )
     .clicked()
     {

@@ -15,6 +15,7 @@ use crate::moment::{self, Moment};
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
+use crate::popup;
 use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
 use crate::scene::Scenery;
@@ -371,6 +372,7 @@ pub enum Action {
     Plugins(Plugins),
     Dislike(Item),
     ResetData,
+    TryPopup,
     LeaveBeta,
     OpenRelease,
     CloseNotes,
@@ -1328,10 +1330,27 @@ impl App {
         }
     }
 
+    fn pop_up(&self, item: &Item, window: isize) {
+        let scale = popup::scale_of(window);
+        let (paper, words) = ui::popup_words(&self.ctx, item, scale);
+        let songs = popup::Songs {
+            agent: self.yt.agent.clone(),
+            disk: self.disk.clone(),
+        };
+        popup::announce(window, self.saved.plugins.popup_corner, item, paper, words, scale, songs);
+    }
+
     fn sync(&mut self, playback: &mut Playback) {
         self.saved.volume = playback.player.volume();
         self.sleep = playback.sleep();
-        for item in playback.take_started() {
+        let started = playback.take_started();
+        if let Some(item) = started.last()
+            && self.saved.plugins.song_popup
+            && let Some(game) = crate::game::window_in_front()
+        {
+            self.pop_up(item, game);
+        }
+        for item in started {
             self.saved.recent.retain(|recent| recent.video_id != item.video_id);
             self.saved.recent.insert(0, item);
         }
@@ -1625,6 +1644,7 @@ impl App {
             (0.0, 0.0)
         };
         self.effects.set_weather(rain, waves);
+        playback.set_smart_shuffle(plugins.smart_shuffle);
         playback.player.set_crossfade(plugins.crossfade_length());
         if crate::plugins::be_frugal(plugins.hotspot_saver) {
             playback.player.forget_streams();
@@ -1866,6 +1886,14 @@ impl App {
             Action::Plugins(plugins) => {
                 self.saved.plugins = plugins.sanitized();
                 self.tune_with(playback);
+            }
+            Action::TryPopup => {
+                let sample = Item {
+                    title: "Your next song".to_owned(),
+                    subtitle: "This is how it looks in Roblox".to_owned(),
+                    ..Item::default()
+                };
+                self.pop_up(self.now_playing().unwrap_or(&sample), self.window);
             }
             Action::ResetData => {
                 crate::plugins::collect_spent();

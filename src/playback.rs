@@ -1,11 +1,12 @@
 use crate::app::{Action, Repeat, Saved};
+use crate::deal::{self, Dice, Heard};
 use crate::player::Player;
 use crate::ytm::{Client, Item};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const RESTART_AFTER_MS: u64 = 3000;
 const PLAYED_KEPT: usize = 50;
@@ -117,6 +118,8 @@ pub struct Playback {
     problem: Option<String>,
     unavailable: HashSet<String>,
     disliked: HashSet<String>,
+    smart_shuffle: bool,
+    heard: Heard,
     backwards: bool,
     unshuffled_at: Option<usize>,
     version: u64,
@@ -174,6 +177,8 @@ impl Playback {
             problem: None,
             unavailable: HashSet::new(),
             disliked: HashSet::new(),
+            smart_shuffle: saved.plugins.smart_shuffle,
+            heard: Heard::from_newest(saved.recent.iter()),
             backwards: false,
             unshuffled_at: None,
             version: 0,
@@ -182,6 +187,20 @@ impl Playback {
             radio: youtube_radio,
             yt,
             signals,
+        }
+    }
+
+    pub fn set_smart_shuffle(&mut self, smart: bool) {
+        self.smart_shuffle = smart;
+    }
+
+    fn deal_from(&mut self, upcoming: usize) {
+        let (played, rest) = self.queue.split_at_mut(upcoming);
+        let mut dice = Dice::fresh();
+        if self.smart_shuffle {
+            deal::smart(rest, played.last(), &self.heard, &mut dice);
+        } else {
+            deal::plain(rest, &mut dice);
         }
     }
 
@@ -446,7 +465,7 @@ impl Playback {
             unshuffled_at = Some(at);
             self.queue.swap(0, at);
             at = 0;
-            shuffle(&mut self.queue[1..]);
+            self.deal_from(1);
         }
         self.radio_seed.clear();
         self.changed();
@@ -490,6 +509,7 @@ impl Playback {
                 }
             });
         }
+        self.heard.note(&item.video_id);
         self.started.push(item.clone());
         Some(item)
     }
@@ -623,7 +643,7 @@ impl Playback {
         self.queue.extend(fresh);
         if self.shuffle {
             let upcoming = self.current.map_or(0, |current| current + 1).min(self.queue.len());
-            shuffle(&mut self.queue[upcoming..]);
+            self.deal_from(upcoming);
         }
         self.edited();
     }
@@ -650,7 +670,7 @@ impl Playback {
         if self.shuffle {
             self.unshuffled = self.queue.clone();
             let upcoming = self.current.map_or(0, |current| current + 1).min(self.queue.len());
-            shuffle(&mut self.queue[upcoming..]);
+            self.deal_from(upcoming);
         } else {
             self.restore_order();
         }
@@ -807,19 +827,6 @@ fn reorder(queue: &mut Vec<Item>, upcoming: usize, from: usize, gap: usize) -> b
     let item = queue.remove(from);
     queue.insert(to, item);
     true
-}
-
-fn shuffle(items: &mut [Item]) {
-    let mut state = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(1, |elapsed| elapsed.as_nanos() as u64)
-        | 1;
-    for index in (1..items.len()).rev() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        items.swap(index, (state % (index as u64 + 1)) as usize);
-    }
 }
 
 #[cfg(test)]

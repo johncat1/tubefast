@@ -313,6 +313,12 @@ fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option
     Some((ColorImage::from_rgba_unmultiplied(size, &rgba), tint))
 }
 
+pub fn fetch(agent: &ureq::Agent, disk: Option<&Arc<Store>>, url: &str, px: u32) -> Option<ColorImage> {
+    let epoch = disk.map_or(0, |disk| disk.epoch());
+    let url = Some(url).filter(|url| !url.is_empty())?;
+    load(disk, epoch, &|url| download(agent, url), &ytm::sized(url, px), px).map(|(image, _)| image)
+}
+
 const HUE_BINS: usize = 24;
 pub const NEUTRAL_TINT: Color32 = Color32::from_rgb(20, 21, 24);
 const MIN_VIVID_SHARE: f32 = 0.004;

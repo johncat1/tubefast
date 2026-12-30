@@ -1,2 +1,3 @@
-- New plugin: Nightcore plays songs faster and higher, and you choose how fast
-- The wave button in the player bar now goes from Slowed + reverb to Nightcore and back to normal
+- New plugin: Song pop-up shows the cover and title for a moment over Roblox when the song changes. Clicks go straight through it
+- New plugin: Smart shuffle spreads artists out and saves songs you just heard for later
+- Both are on. Pick the pop-up corner or turn them off in Plugins

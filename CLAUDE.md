@@ -29,6 +29,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
+| `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
 | `src/scene.rs` | The painted backgrounds: loads one picture at a time off the UI thread, moves its small sprites, drops it while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `ui.rs` sets the order shown |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
