@@ -58,6 +58,8 @@ const INSET: i8 = 8;
 const DISPLAY_SCALE: f32 = 0.8;
 const BLUR_POINTS: f32 = 4.0;
 const GLASS_COVER: f32 = 0.34;
+const CAPTION_LUMINANCE: f32 = 0.07;
+const CAPTION_MELT: f32 = 120.0;
 const STYLE_TILE: f32 = 116.0;
 const SCRUB_INSET: Vec2 = vec2(22.0, 14.0);
 const ACCOUNT_HEIGHT: f32 = 68.0;
@@ -681,7 +683,7 @@ impl TitleBar {
 
     fn paint(&mut self, color: Color32) {
         use windows_sys::Win32::Graphics::Dwm::{
-            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+            DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
         };
         if self.window == 0 || self.painted == Some(color) {
             return;
@@ -691,6 +693,7 @@ impl TitleBar {
         let attributes = [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
             (DWMWA_CAPTION_COLOR, packed(color)),
+            (DWMWA_BORDER_COLOR, packed(color)),
             (DWMWA_TEXT_COLOR, packed(theme().text)),
         ];
         for (attribute, value) in attributes {
@@ -727,14 +730,14 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     wear(ctx, app.saved.style);
     let mut out = Vec::new();
     let staged = app.expanded && app.now_playing().is_some();
-    backdrop(app, ctx, staged);
+    let bar = backdrop(app, ctx, staged);
     let scrub = egui::TopBottomPanel::bottom("player")
         .exact_height(BAR_HEIGHT + 2.0 * INSET as f32)
         .show_separator_line(false)
         .frame(Frame::new().inner_margin(Margin::same(INSET)))
         .show(ctx, |ui| player_bar(app, ui, &mut out))
         .inner;
-    let mut frame = theme().base;
+    let mut frame = bar;
     let forget_scroll = |heading: bool| ctx.data_mut(|data| data.remove_temp::<String>(Id::new(("queue-scrolled", heading))));
     if staged {
         forget_scroll(true);
@@ -2619,14 +2622,26 @@ fn canopy(painter: &egui::Painter, rect: Rect, top: Color32) {
     });
 }
 
-fn backdrop(app: &App, ctx: &egui::Context, staged: bool) {
+fn caption(look: &Theme, tint: Option<Color32>) -> Color32 {
+    let top = look.corners[0].lerp_to_gamma(look.corners[1], 0.5);
+    match tint {
+        Some(tint) if look.finish == Finish::Glass => dimmed(top.lerp_to_gamma(tint, GLASS_COVER), CAPTION_LUMINANCE),
+        _ => top,
+    }
+}
+
+fn backdrop(app: &App, ctx: &egui::Context, staged: bool) -> Color32 {
     let look = theme();
     let painter = ctx.layer_painter(egui::LayerId::background());
     let window = ctx.content_rect();
     if look.finish != Finish::Glass {
         let corners = if staged { [look.panel; 4] } else { look.corners };
         gradient(&painter, window, corners);
-        return;
+        let bar = caption(look, None);
+        if !staged {
+            melt(&painter, window, bar);
+        }
+        return bar;
     }
     gradient(&painter, window, look.corners);
     let cover = app.now_playing().map(|item| app.saved.covers.of(item));
@@ -2637,6 +2652,14 @@ fn backdrop(app: &App, ctx: &egui::Context, staged: bool) {
         let inside = Rect::from_center_size(pos2(0.5, 0.5), shape * 0.86);
         painter.image(picture.id, window, inside, Color32::WHITE.gamma_multiply(GLASS_COVER * shown));
     }
+    let bar = caption(look, blurred.map(|picture| picture.tint));
+    melt(&painter, window, bar);
+    bar
+}
+
+fn melt(painter: &egui::Painter, window: Rect, bar: Color32) {
+    let strip = Rect::from_min_size(window.min, vec2(window.width(), CAPTION_MELT));
+    wash(painter, strip, bar, Color32::TRANSPARENT);
 }
 
 fn gradient(painter: &egui::Painter, rect: Rect, corners: [Color32; 4]) {
@@ -6885,6 +6908,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     let side = (stage.width() - 96.0).min(stage.height() - 230.0).clamp(120.0, STAGE_ART);
     let tint = |size: f32| app.art.get(ui.ctx(), cover, size).map(|picture| picture.tint);
     let stage_tint = tint(side).or_else(|| tint(BAR_ART));
+    let bar = caption(theme(), tint(BLUR_POINTS));
     let glow = mood(ui, "stage", stage_tint, theme().panel, STAGE_LUMINANCE);
     let halo = mood(ui, "stage-halo", stage_tint, theme().panel, WASH_LUMINANCE);
     if theme().finish != Finish::Glass {
@@ -6976,7 +7000,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
             });
         });
     if theme().finish == Finish::Glass {
-        return theme().base;
+        return bar;
     }
     theme().panel.lerp_to_gamma(glow, shown)
 }
@@ -7700,6 +7724,16 @@ mod tests {
         assert!(contrast(theme().text, tint) > 4.5);
         assert!(tint.g() > tint.r() && tint.r() > tint.b());
         assert_eq!(dimmed(theme().panel, STAGE_LUMINANCE), theme().panel);
+    }
+
+    #[test]
+    fn the_title_bar_stays_dark_enough_for_its_text() {
+        for look in &THEMES {
+            for tint in [None, Some(Color32::WHITE), Some(rgb(0xFFF200)), Some(rgb(0x00FFFF))] {
+                let contrast = (luminance(look.text) + 0.05) / (luminance(caption(look, tint)) + 0.05);
+                assert!(contrast >= 4.5, "{} {contrast}", look.name);
+            }
+        }
     }
 
     #[test]

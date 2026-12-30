@@ -1,2 +1,1 @@
-- Pick a style in Settings: Glass, Midnight, Cozy or Neon
-- Glass shows the album cover, blurred, behind see-through panels
+- The bar at the top of the window now matches your style and the song playing
