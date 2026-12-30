@@ -1,2 +1,2 @@
-- Tubefast is now Drift, with a new name, logo and look
-- Your library, settings and sign-in carry over
+- Pick a style in Settings: Glass, Midnight, Cozy or Neon
+- Glass shows the album cover, blurred, behind see-through panels

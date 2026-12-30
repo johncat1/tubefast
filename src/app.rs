@@ -120,6 +120,7 @@ pub struct Saved {
     pub beta_updates: bool,
     pub beta_stay: bool,
     pub ui_scale: Option<f32>,
+    pub style: u8,
 }
 
 pub enum Words {
@@ -229,6 +230,7 @@ impl Default for Saved {
             beta_updates: false,
             beta_stay: false,
             ui_scale: None,
+            style: 0,
         }
     }
 }
@@ -344,6 +346,7 @@ pub enum Action {
     GetUpdate,
     BetaUpdates(bool),
     StayOnBeta,
+    Style(u8),
     LeaveBeta,
     OpenRelease,
     CloseNotes,
@@ -1935,6 +1938,7 @@ impl App {
                 }
                 self.check_for_update(false);
             }
+            Action::Style(style) => self.saved.style = style,
             Action::StayOnBeta => self.saved.beta_stay = true,
             Action::LeaveBeta => {
                 if self.updating {

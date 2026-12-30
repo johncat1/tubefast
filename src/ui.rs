@@ -26,25 +26,13 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const DIMMED_RESULTS: f32 = 0.45;
-const BASE: Color32 = rgb(0x0F0C1F);
-const PANEL: Color32 = rgb(0x181430);
-const RAISED: Color32 = rgb(0x292248);
-const TEXT: Color32 = rgb(0xF3F1FC);
 const MUTED: Color32 = Color32::from_rgba_premultiplied(166, 166, 166, 166);
 const FAINT: Color32 = Color32::from_rgba_premultiplied(122, 122, 122, 122);
-const ACCENT: Color32 = rgb(0xB0A0FF);
-const TIDE: Color32 = rgb(0x7FD8F2);
-const HAZE: Color32 = rgb(0x6A4DFF);
-const ON_ACCENT: Color32 = rgb(0x15102E);
-const FLOATING: Color32 = rgb(0x231D42);
-const BAR_SURFACE: Color32 = rgb(0x211B40);
-const TRACK: Color32 = rgb(0x342D59);
-const TRACK_BUFFERED: Color32 = rgb(0x574E88);
-const FOLDER_PALETTE: [Color32; FOLDER_COLORS] = [MUTED, ACCENT, rgb(0xE8B949), rgb(0x4EC286), rgb(0x5A9CF8), rgb(0xB383F5)];
 
 const HEADING_GAP: f32 = 5.0;
 const TEXT_OPTICAL_LIFT: f32 = 0.04;
@@ -67,9 +55,10 @@ const RAIL_BRAND_HEIGHT: f32 = 66.0;
 const RAIL_GROUP_GAP: f32 = 18.0;
 const BAR_HEIGHT: f32 = 92.0;
 const INSET: i8 = 8;
-const SURFACE_RADIUS: f32 = 20.0;
 const DISPLAY_SCALE: f32 = 0.8;
-const PANEL_TINT_REST: f32 = 0.45;
+const BLUR_POINTS: f32 = 4.0;
+const GLASS_COVER: f32 = 0.34;
+const STYLE_TILE: f32 = 116.0;
 const SCRUB_INSET: Vec2 = vec2(22.0, 14.0);
 const ACCOUNT_HEIGHT: f32 = 68.0;
 const UPDATE_HEIGHT: f32 = 50.0;
@@ -152,6 +141,124 @@ const OVERLAY_ART: f32 = 56.0;
 const SLIDER_WIDTH: f32 = 160.0;
 const CARD_PAD: f32 = 6.0;
 const CARD_RADIUS: f32 = 12.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Finish {
+    Solid,
+    Glass,
+    Neon,
+}
+
+struct Theme {
+    name: &'static str,
+    finish: Finish,
+    base: Color32,
+    panel: Color32,
+    raised: Color32,
+    text: Color32,
+    accent: Color32,
+    tide: Color32,
+    haze: Color32,
+    on_accent: Color32,
+    floating: Color32,
+    bar: Color32,
+    track: Color32,
+    track_buffered: Color32,
+    corners: [Color32; 4],
+    radius: f32,
+    calm: f32,
+    own_mood: f32,
+}
+
+const THEMES: [Theme; 4] = [
+    Theme {
+        name: "Glass",
+        finish: Finish::Glass,
+        base: rgb(0x100D22),
+        panel: rgb(0x1A1635),
+        raised: rgb(0x2B254C),
+        text: rgb(0xF5F3FD),
+        accent: rgb(0xB8A9FF),
+        tide: rgb(0x86DCF5),
+        haze: rgb(0x6A4DFF),
+        on_accent: rgb(0x15102E),
+        floating: rgb(0x272147),
+        bar: rgb(0x231D42),
+        track: rgb(0x453D70),
+        track_buffered: rgb(0x6A609C),
+        corners: [rgb(0x3A2A78), rgb(0x1D3A6B), rgb(0x1A1238), rgb(0x3B1F5C)],
+        radius: 24.0,
+        calm: 0.45,
+        own_mood: 0.0,
+    },
+    Theme {
+        name: "Midnight",
+        finish: Finish::Solid,
+        base: rgb(0x0F0C1F),
+        panel: rgb(0x181430),
+        raised: rgb(0x292248),
+        text: rgb(0xF3F1FC),
+        accent: rgb(0xB0A0FF),
+        tide: rgb(0x7FD8F2),
+        haze: rgb(0x6A4DFF),
+        on_accent: rgb(0x15102E),
+        floating: rgb(0x231D42),
+        bar: rgb(0x211B40),
+        track: rgb(0x342D59),
+        track_buffered: rgb(0x574E88),
+        corners: [rgb(0x0F0C1F); 4],
+        radius: 20.0,
+        calm: 0.45,
+        own_mood: 0.0,
+    },
+    Theme {
+        name: "Cozy",
+        finish: Finish::Solid,
+        base: rgb(0x1A120E),
+        panel: rgb(0x261B15),
+        raised: rgb(0x3A2A20),
+        text: rgb(0xFBF1E4),
+        accent: rgb(0xF5B878),
+        tide: rgb(0xEE9A86),
+        haze: rgb(0xE07A2E),
+        on_accent: rgb(0x2A1508),
+        floating: rgb(0x33251C),
+        bar: rgb(0x30221A),
+        track: rgb(0x4B382B),
+        track_buffered: rgb(0x735843),
+        corners: [rgb(0x2B1B12), rgb(0x20150F), rgb(0x1A120E), rgb(0x2A1912)],
+        radius: 28.0,
+        calm: 0.7,
+        own_mood: 0.7,
+    },
+    Theme {
+        name: "Neon",
+        finish: Finish::Neon,
+        base: rgb(0x07060F),
+        panel: rgb(0x0D0B1A),
+        raised: rgb(0x1C1833),
+        text: rgb(0xF2F4FF),
+        accent: rgb(0xFF6BD6),
+        tide: rgb(0x3DF2FF),
+        haze: rgb(0xC026FF),
+        on_accent: rgb(0x14061A),
+        floating: rgb(0x15112A),
+        bar: rgb(0x110E22),
+        track: rgb(0x2A2547),
+        track_buffered: rgb(0x4A4278),
+        corners: [rgb(0x1A0822), rgb(0x06141F), rgb(0x07060F), rgb(0x150A2A)],
+        radius: 12.0,
+        calm: 0.8,
+        own_mood: 0.8,
+    },
+];
+
+static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+
+fn theme() -> &'static Theme {
+    static ALL: [Theme; THEMES.len()] = THEMES;
+    &ALL[CHOSEN.load(Ordering::Relaxed) % ALL.len()]
+}
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -401,14 +508,24 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FAMILIES[3].clone(), vec!["phosphor".to_owned()]);
     fonts.families.insert(FAMILIES[4].clone(), vec!["phosphor-fill".to_owned()]);
     ctx.set_fonts(fonts);
+    dress(ctx);
+}
 
+fn wear(ctx: &egui::Context, style: u8) {
+    let wanted = style as usize % THEMES.len();
+    if CHOSEN.swap(wanted, Ordering::Relaxed) != wanted {
+        dress(ctx);
+    }
+}
+
+fn dress(ctx: &egui::Context) {
     ctx.style_mut(|style| {
         let visuals = &mut style.visuals;
         *visuals = egui::Visuals::dark();
-        visuals.panel_fill = BASE;
-        visuals.window_fill = FLOATING;
-        visuals.extreme_bg_color = PANEL;
-        visuals.override_text_color = Some(TEXT);
+        visuals.panel_fill = theme().base;
+        visuals.window_fill = theme().floating;
+        visuals.extreme_bg_color = theme().panel;
+        visuals.override_text_color = Some(theme().text);
         visuals.window_stroke = Stroke::new(1.0, veil(0.08));
         visuals.window_corner_radius = 10.into();
         visuals.menu_corner_radius = 13.into();
@@ -418,9 +535,9 @@ pub fn install(ctx: &egui::Context) {
             spread: 0,
             color: shade(0.5),
         };
-        visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-        visuals.selection.stroke = Stroke::new(1.0, TEXT);
-        visuals.text_cursor.stroke = Stroke::new(1.5, ACCENT);
+        visuals.selection.bg_fill = theme().accent.gamma_multiply(0.45);
+        visuals.selection.stroke = Stroke::new(1.0, theme().text);
+        visuals.text_cursor.stroke = Stroke::new(1.5, theme().accent);
         visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         for (widget, fill) in [
             (&mut visuals.widgets.inactive, Color32::TRANSPARENT),
@@ -431,7 +548,7 @@ pub fn install(ctx: &egui::Context) {
             widget.bg_fill = fill;
             widget.weak_bg_fill = fill;
             widget.bg_stroke = Stroke::NONE;
-            widget.fg_stroke = Stroke::new(1.0, TEXT);
+            widget.fg_stroke = Stroke::new(1.0, theme().text);
             widget.corner_radius = 6.into();
             widget.expansion = 0.0;
         }
@@ -469,7 +586,7 @@ fn in_wave(at: Vec2) -> bool {
 }
 
 fn tide(along: f32) -> Color32 {
-    ACCENT.lerp_to_gamma(TIDE, along.clamp(0.0, 1.0))
+    theme().accent.lerp_to_gamma(theme().tide, along.clamp(0.0, 1.0))
 }
 
 pub fn app_icon() -> egui::IconData {
@@ -483,7 +600,7 @@ pub fn app_icon() -> egui::IconData {
             let y = (pixel / SIZE) as f32 + ((sample / SAMPLES) as f32 + 0.5) / SAMPLES as f32;
             let at = vec2(x, y) / SIZE as f32 * 2.0 - Vec2::splat(1.0);
             if at.length() < 0.96 && !in_wave(at) {
-                let color = tide((at.x + at.y + 2.0) / 4.0);
+                let color = THEMES[0].accent.lerp_to_gamma(THEMES[0].tide, (at.x + at.y + 2.0) / 4.0);
                 covered += 1.0;
                 sum = [sum[0] + color.r() as f32, sum[1] + color.g() as f32, sum[2] + color.b() as f32];
             }
@@ -574,7 +691,7 @@ impl TitleBar {
         let attributes = [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
             (DWMWA_CAPTION_COLOR, packed(color)),
-            (DWMWA_TEXT_COLOR, packed(TEXT)),
+            (DWMWA_TEXT_COLOR, packed(theme().text)),
         ];
         for (attribute, value) in attributes {
             unsafe { DwmSetWindowAttribute(self.window as _, attribute as u32, (&raw const value).cast(), 4) };
@@ -607,16 +724,17 @@ fn toggle_queue(ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
+    wear(ctx, app.saved.style);
     let mut out = Vec::new();
-    let plain = |fill: Color32| Frame::new().fill(fill);
     let staged = app.expanded && app.now_playing().is_some();
+    backdrop(app, ctx, staged);
     let scrub = egui::TopBottomPanel::bottom("player")
         .exact_height(BAR_HEIGHT + 2.0 * INSET as f32)
         .show_separator_line(false)
-        .frame(plain(if staged { PANEL } else { BASE }).inner_margin(Margin::same(INSET)))
+        .frame(Frame::new().inner_margin(Margin::same(INSET)))
         .show(ctx, |ui| player_bar(app, ui, &mut out))
         .inner;
-    let mut frame = BASE;
+    let mut frame = theme().base;
     let forget_scroll = |heading: bool| ctx.data_mut(|data| data.remove_temp::<String>(Id::new(("queue-scrolled", heading))));
     if staged {
         forget_scroll(true);
@@ -624,7 +742,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             forget_scroll(false);
         }
         frame = egui::CentralPanel::default()
-            .frame(plain(PANEL))
+            .frame(Frame::new())
             .show(ctx, |ui| now_playing(app, ui, &mut out))
             .inner;
     } else {
@@ -643,13 +761,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             .exact_width(sidebar_width + INSET as f32)
             .resizable(false)
             .show_separator_line(false)
-            .frame(plain(BASE).inner_margin(Margin {
+            .frame(Frame::new().inner_margin(Margin {
                 left: INSET,
                 top: INSET,
                 ..Margin::ZERO
             }))
             .show(ctx, |ui| {
-                surface(ui, PANEL, PANEL);
+                pane(ui.painter(), ui.max_rect(), |_| theme().panel);
                 sidebar(app, ui, &mut out);
             });
         let queue_wanted = app.queue_shown();
@@ -675,7 +793,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             .exact_width(queue_width + INSET as f32)
             .resizable(false)
             .show_separator_line(false)
-            .frame(plain(BASE).inner_margin(Margin {
+            .frame(Frame::new().inner_margin(Margin {
                 right: INSET,
                 top: INSET,
                 ..Margin::ZERO
@@ -687,7 +805,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             ..Margin::same(INSET)
         };
         egui::CentralPanel::default()
-            .frame(plain(BASE).inner_margin(center))
+            .frame(Frame::new().inner_margin(center))
             .show(ctx, |ui| {
                 if queue_instead {
                     queue_panel(app, ui, false, &mut out);
@@ -942,7 +1060,8 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
     let height = overlay_height(rows, controls);
     let area = ui.max_rect();
     let card = Rect::from_min_size(area.min, vec2(area.width(), height));
-    ui.painter().rect(card, 8.0, PANEL, Stroke::new(1.0, veil(0.1)), StrokeKind::Inside);
+    ui.painter()
+        .rect(card, 8.0, theme().panel, Stroke::new(1.0, veil(0.1)), StrokeKind::Inside);
     let drag = ui.interact(card, Id::new("overlay-drag"), Sense::drag());
     let grip = Id::new("overlay-grip");
     let outer = ui.ctx().input(|input| input.viewport().outer_rect);
@@ -986,11 +1105,11 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
         Some(track) => {
             artwork(ui, art, &track.cover, cover, 8.0);
             let (title, byline) = (pos2(left, cover.center().y - 10.0), pos2(left, cover.center().y + 10.0));
-            label(ui, title, Align2::LEFT_CENTER, &track.title, medium(14.0), TEXT, width);
+            label(ui, title, Align2::LEFT_CENTER, &track.title, medium(14.0), theme().text, width);
             label(ui, byline, Align2::LEFT_CENTER, &track.subtitle, sans(12.5), MUTED, width);
         }
         None => {
-            ui.painter().rect_filled(cover, 8.0, RAISED);
+            ui.painter().rect_filled(cover, 8.0, theme().raised);
             let at = pos2(left, cover.center().y);
             label(ui, at, Align2::LEFT_CENTER, "Nothing playing", medium(14.0), MUTED, width);
         }
@@ -1004,8 +1123,11 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
     };
     let bar = Rect::from_min_size(pos2(inner.left(), cover.bottom() + 14.0), vec2(inner.width(), 4.0));
     ui.painter().rect_filled(bar, 2.0, veil(0.16));
-    ui.painter()
-        .rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * played, bar.height())), 2.0, ACCENT);
+    ui.painter().rect_filled(
+        Rect::from_min_size(bar.min, vec2(bar.width() * played, bar.height())),
+        2.0,
+        theme().accent,
+    );
     let (start, end) = (pos2(bar.left(), bar.bottom() + 10.0), pos2(bar.right(), bar.bottom() + 10.0));
     label(ui, start, Align2::LEFT_CENTER, &clock(position), sans(11.5), FAINT, 60.0);
     label(ui, end, Align2::RIGHT_CENTER, &clock(duration), sans(11.5), FAINT, 60.0);
@@ -1024,7 +1146,15 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
         let slot = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), OVERLAY_ROW));
         let response = ui.interact(slot, Id::new(("overlay-row", entry.index)), Sense::click());
         let hover = hover_of(ui, &response);
-        let (below, width) = queue_row(ui, art, &entry.cover, &entry.title, slot.shrink2(vec2(0.0, 4.0)), hover, TEXT);
+        let (below, width) = queue_row(
+            ui,
+            art,
+            &entry.cover,
+            &entry.title,
+            slot.shrink2(vec2(0.0, 4.0)),
+            hover,
+            theme().text,
+        );
         label(ui, below, Align2::LEFT_CENTER, &entry.subtitle, sans(12.5), MUTED, width);
         describe(&response, &entry.title);
         if response.clicked() {
@@ -1035,7 +1165,7 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
 
 fn overlay_controls(view: &OverlayView, ui: &Ui, out: &mut Vec<Action>, middle: Pos2) {
     let around = |offset: f32, size: f32| Rect::from_center_size(middle + vec2(offset, 0.0), Vec2::splat(size));
-    let tone = if view.track.is_some() { TEXT } else { FAINT };
+    let tone = if view.track.is_some() { theme().text } else { FAINT };
     if icon_button(
         ui,
         around(-52.0, 36.0),
@@ -1124,8 +1254,8 @@ fn text_link(ui: &Ui, id: Id, rect: Rect, origin: Pos2, galley: &Arc<Galley>, hi
     if hover > 0.0 {
         ui.painter()
             .with_clip_rect(rect)
-            .galley_with_override_text_color(origin, galley.clone(), MUTED.lerp_to_gamma(TEXT, hover));
-        let line = Stroke::new(1.0, TEXT.gamma_multiply(hover));
+            .galley_with_override_text_color(origin, galley.clone(), MUTED.lerp_to_gamma(theme().text, hover));
+        let line = Stroke::new(1.0, theme().text.gamma_multiply(hover));
         ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, line);
     }
     describe(&response, hint);
@@ -1208,7 +1338,8 @@ fn pressed_symbol(ui: &Ui, center: Pos2, symbol: &str, font: FontId, color: Colo
 
 fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
     if response.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.5, theme().accent), StrokeKind::Inside);
     }
 }
 
@@ -1234,7 +1365,7 @@ fn arrow_steps(ui: &Ui, response: &Response) -> i64 {
 }
 
 fn selection(rect: Rect, hover: f32) -> Shape {
-    Shape::rect_filled(rect, ROW_RADIUS, ACCENT.gamma_multiply(0.17 + 0.04 * hover))
+    Shape::rect_filled(rect, ROW_RADIUS, theme().accent.gamma_multiply(0.17 + 0.04 * hover))
 }
 
 fn playhead(painter: &egui::Painter, at: Pos2, held: f32, color: Color32) {
@@ -1250,12 +1381,12 @@ fn value_bubble(ctx: &egui::Context, id: Id, tip: Pos2, text: String, opacity: f
     }
     let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
     painter.set_opacity(opacity);
-    let text = painter.layout_no_wrap(text, medium(12.5), TEXT);
+    let text = painter.layout_no_wrap(text, medium(12.5), theme().text);
     let size = text.size() + vec2(20.0, 12.0);
     let room = ctx.content_rect().x_range().shrink(size.x / 2.0 + 8.0);
     let bubble = Rect::from_center_size(pos2(room.clamp(tip.x), tip.y - size.y / 2.0), size);
-    painter.rect(bubble, 9.0, FLOATING, Stroke::new(1.0, veil(0.1)), StrokeKind::Inside);
-    painter.galley(bubble.center() - text.size() / 2.0, text, TEXT);
+    painter.rect(bubble, 9.0, theme().floating, Stroke::new(1.0, veil(0.1)), StrokeKind::Inside);
+    painter.galley(bubble.center() - text.size() / 2.0, text, theme().text);
 }
 
 fn describe(response: &Response, name: &str) {
@@ -1276,7 +1407,7 @@ fn icon_button(ui: &Ui, rect: Rect, id: Id, symbol: &str, font: FontId, color: C
     ui.painter()
         .circle_filled(rect.center(), rect.width() / 2.0 * squeeze, veil(0.09 * hover));
     let tone = if color == MUTED || color == FAINT {
-        color.lerp_to_gamma(TEXT, hover)
+        color.lerp_to_gamma(theme().text, hover)
     } else {
         color
     };
@@ -1295,13 +1426,20 @@ fn text_button(ui: &Ui, right_center: Pos2, id: Id, text: &str) -> Response {
     let hover = hover_of(ui, &response);
     ui.painter().rect_filled(slot, 14.0, veil(0.07 * hover));
     ui.painter()
-        .galley_with_override_text_color(slot.shrink2(vec2(10.0, 6.0)).min, galley, MUTED.lerp_to_gamma(TEXT, hover));
+        .galley_with_override_text_color(slot.shrink2(vec2(10.0, 6.0)).min, galley, MUTED.lerp_to_gamma(theme().text, hover));
     describe(&response, text);
     response
 }
 
 fn pill(ui: &Ui, at: Pos2, id: Id, symbol: &str, text: &str, primary: bool) -> Response {
-    let galley = fit(ui, text, bold(14.0), if primary { ON_ACCENT } else { TEXT }, 240.0, 1);
+    let galley = fit(
+        ui,
+        text,
+        bold(14.0),
+        if primary { theme().on_accent } else { theme().text },
+        240.0,
+        1,
+    );
     let rect = Rect::from_min_size(at, vec2(galley.size().x + 62.0, PILL_HEIGHT));
     let response = ui.interact(rect, id, Sense::click());
     let hover = hover_of(ui, &response);
@@ -1310,7 +1448,7 @@ fn pill(ui: &Ui, at: Pos2, id: Id, symbol: &str, text: &str, primary: bool) -> R
     } else {
         rect
     };
-    let ink = if primary { ON_ACCENT } else { TEXT };
+    let ink = if primary { theme().on_accent } else { theme().text };
     if primary {
         rounded(ui.painter(), body, [body.height() / 2.0; 4], |at| {
             tide(at.x).lerp_to_gamma(Color32::WHITE, 0.18 * hover)
@@ -1334,7 +1472,7 @@ fn pill(ui: &Ui, at: Pos2, id: Id, symbol: &str, text: &str, primary: bool) -> R
 fn play_disc(ui: &Ui, center: Pos2, radius: f32, symbol: &str, hover: f32, shown: f32) {
     disc(ui.painter(), center, radius, shown);
     ui.painter().circle_filled(center, radius, veil(0.18 * hover * shown));
-    let ink = ON_ACCENT.gamma_multiply(shown);
+    let ink = theme().on_accent.gamma_multiply(shown);
     ui.painter()
         .text(center, Align2::CENTER_CENTER, symbol, solid((radius * 0.86).round()), ink);
 }
@@ -1344,7 +1482,7 @@ fn cue(ui: &Ui, cover: Rect, hover: f32) {
         return;
     }
     ui.painter().rect_filled(cover, 5.0, shade(0.55 * hover));
-    let ink = TEXT.gamma_multiply(hover);
+    let ink = theme().text.gamma_multiply(hover);
     ui.painter()
         .text(cover.center(), Align2::CENTER_CENTER, icon::PLAY, solid(17.0), ink);
 }
@@ -1385,7 +1523,7 @@ fn artwork(ui: &Ui, art: &Art, url: &str, rect: Rect, radius: impl Into<CornerRa
         Some(picture) => egui::Image::from_texture((picture.id, rect.size()))
             .corner_radius(radius)
             .paint_at(ui, rect),
-        None => drop(ui.painter().rect_filled(rect, radius, RAISED)),
+        None => drop(ui.painter().rect_filled(rect, radius, theme().raised)),
     }
 }
 
@@ -1395,8 +1533,11 @@ fn bars(ui: &Ui, center: Pos2, moving: bool) {
         let wave = (time * (5.2 + bar as f64 * 1.9) + bar as f64 * 2.1).sin() as f32;
         let x = center.x + (bar as f32 - 1.0) * 5.0;
         let top = center.y + 7.0 - (4.0 + 5.0 * (1.0 + wave));
-        ui.painter()
-            .rect_filled(Rect::from_min_max(pos2(x - 1.5, top), pos2(x + 1.5, center.y + 7.0)), 1.0, ACCENT);
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(x - 1.5, top), pos2(x + 1.5, center.y + 7.0)),
+            1.0,
+            theme().accent,
+        );
     }
     if moving && ui.input(|input| input.focused) {
         ui.ctx().request_repaint_after(Duration::from_millis(66));
@@ -1415,7 +1556,11 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = hover_of(ui, &response);
     ui.painter().rect_filled(rect, 7.0, veil(0.08 * hover));
-    let tone = if tint == ACCENT { tint } else { tint.lerp_to_gamma(TEXT, hover) };
+    let tone = if tint == theme().accent {
+        tint
+    } else {
+        tint.lerp_to_gamma(theme().text, hover)
+    };
     ui.painter()
         .text(pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, symbol, font, tone);
     label(
@@ -1424,7 +1569,7 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
         Align2::LEFT_CENTER,
         text,
         medium(13.5),
-        TEXT,
+        theme().text,
         rect.width() - 58.0,
     );
     describe(&response, text);
@@ -1435,9 +1580,10 @@ fn switch_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, on: bool) -> bo
     let response = wide_row(ui, size, symbol, glyph(17.0), MUTED, text);
     let lit = ui.ctx().animate_bool_with_time(response.id.with("switch"), on, HOVER_TIME);
     let track = Rect::from_center_size(pos2(response.rect.right() - 27.0, response.rect.center().y), vec2(30.0, 18.0));
-    ui.painter().rect_filled(track, 9.0, veil(0.16).lerp_to_gamma(ACCENT, lit));
+    ui.painter().rect_filled(track, 9.0, veil(0.16).lerp_to_gamma(theme().accent, lit));
     let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, lit), track.center().y);
-    ui.painter().circle_filled(knob, 6.0, TEXT.lerp_to_gamma(ON_ACCENT, lit));
+    ui.painter()
+        .circle_filled(knob, 6.0, theme().text.lerp_to_gamma(theme().on_accent, lit));
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, text));
     response.clicked()
 }
@@ -1463,7 +1609,7 @@ fn song_actions(ui: &mut Ui, cx: &mut Cx, item: &Item) {
         Align2::LEFT_CENTER,
         &item.title,
         medium(13.5),
-        TEXT,
+        theme().text,
         width,
     );
     label(
@@ -1485,7 +1631,7 @@ fn song_actions(ui: &mut Ui, cx: &mut Cx, item: &Item) {
         choice = Some(Action::Enqueue(item.clone()));
     }
     let (font, tint, text) = if cx.is_liked(item) {
-        (solid(17.0), ACCENT, "Remove from Liked songs")
+        (solid(17.0), theme().accent, "Remove from Liked songs")
     } else {
         (glyph(17.0), MUTED, "Add to Liked songs")
     };
@@ -1533,7 +1679,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
     let mid = rect.center().y;
     let squeeze = press(ui, &response);
     let fill = if playing {
-        ACCENT.gamma_multiply(0.1 + 0.05 * hover)
+        theme().accent.gamma_multiply(0.1 + 0.05 * hover)
     } else {
         veil(0.06 * hover)
     };
@@ -1554,7 +1700,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
                 let (count, ink) = (number.to_string(), FAINT.gamma_multiply(resting));
                 ui.painter().text(slot, Align2::CENTER_CENTER, count, display(19.0), ink);
                 if resting < 1.0 {
-                    let ink = TEXT.gamma_multiply(hover);
+                    let ink = theme().text.gamma_multiply(hover);
                     ui.painter().text(slot, Align2::CENTER_CENTER, icon::PLAY, solid(15.0), ink);
                 }
             }
@@ -1583,7 +1729,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
                 Align2::CENTER_CENTER,
                 icon::DOTS_THREE,
                 glyph(19.0),
-                MUTED.gamma_multiply(hover).lerp_to_gamma(TEXT, lift),
+                MUTED.gamma_multiply(hover).lerp_to_gamma(theme().text, lift),
             );
         }
         describe(more, "More");
@@ -1595,7 +1741,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
         if liked || hover > 0.0 {
             let slot = Rect::from_center_size(pos2(right - 14.0, mid), Vec2::splat(30.0));
             let (font, color) = if liked {
-                (solid(16.0), ACCENT)
+                (solid(16.0), theme().accent)
             } else {
                 (glyph(16.0), MUTED.gamma_multiply(hover))
             };
@@ -1626,7 +1772,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
         right -= column + 20.0;
     }
 
-    let title = if playing { playing_ink() } else { TEXT };
+    let title = if playing { playing_ink() } else { theme().text };
     label(
         ui,
         pos2(left, mid - 10.0),
@@ -1655,7 +1801,7 @@ fn shortcut_text(key: &str) -> String {
 }
 
 fn playing_ink() -> Color32 {
-    ACCENT.lerp_to_gamma(TEXT, 0.18)
+    theme().accent.lerp_to_gamma(theme().text, 0.18)
 }
 
 fn card(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: Id) {
@@ -1681,9 +1827,10 @@ fn card(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: Id) 
         }
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(art, radius, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(art, radius, Stroke::new(1.5, theme().text), StrokeKind::Inside);
     }
-    let title = if playing { playing_ink() } else { TEXT };
+    let title = if playing { playing_ink() } else { theme().text };
     label(
         ui,
         pos2(cell.left(), flat.bottom() + 22.0),
@@ -1728,7 +1875,7 @@ fn compact(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: I
         cue(ui, art, hover);
     }
     let (left, width) = (art.right() + 14.0, cell.right() - art.right() - 26.0);
-    let title = if playing { playing_ink() } else { TEXT };
+    let title = if playing { playing_ink() } else { theme().text };
     label(
         ui,
         pos2(left, cell.center().y - 10.0),
@@ -1817,7 +1964,7 @@ fn continue_card(ui: &Ui, cx: &mut Cx, items: &[Item], cell: Rect, id: Id) {
     let button = Rect::from_center_size(pos2(cell.right() - 16.0 - 20.0, cell.center().y), Vec2::splat(40.0));
     let left = art.right() + 18.0;
     let width = (button.left() - left - 14.0).max(60.0);
-    let title = if playing { playing_ink() } else { TEXT };
+    let title = if playing { playing_ink() } else { theme().text };
     label(
         ui,
         pos2(left, cell.center().y - 12.0),
@@ -1874,12 +2021,12 @@ fn section_view(ui: &mut Ui, cx: &mut Cx, section: &Section, id: Id, state: Sect
             Align2::LEFT_CENTER,
             title,
             display(look.title),
-            TEXT,
+            theme().text,
             width - 120.0,
         );
         if loading {
             egui::Spinner::new()
-                .color(ACCENT)
+                .color(theme().accent)
                 .paint_at(ui, Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), Vec2::splat(16.0)));
         } else if foldable {
             let text = if open { "Show less" } else { "Show all" };
@@ -1976,7 +2123,7 @@ fn spread(ui: &mut Ui, cx: &mut Cx, items: &[Item], id: Id, height: f32) {
     let place = Spread::of(panel);
     let cover = cx.covers.of(item);
     let picture = cx.art.get(ui.ctx(), cover, place.art.width());
-    let field = mood(ui, "spread", picture.map(|art| art.tint), RAISED, WASH_LUMINANCE);
+    let field = mood(ui, "spread", picture.map(|art| art.tint), theme().raised, WASH_LUMINANCE);
     ui.painter().rect_filled(panel, SPREAD_RADIUS, field);
     if let Some(picture) = picture {
         let art = place.art;
@@ -2007,7 +2154,7 @@ fn spread(ui: &mut Ui, cx: &mut Cx, items: &[Item], id: Id, height: f32) {
     }
     ui.painter().rect_filled(panel, SPREAD_RADIUS, veil(0.04 * hover));
     let edge = if response.has_focus() {
-        Stroke::new(1.5, TEXT)
+        Stroke::new(1.5, theme().text)
     } else {
         Stroke::new(1.0, veil(0.06 + 0.08 * hover))
     };
@@ -2025,7 +2172,7 @@ fn spread(ui: &mut Ui, cx: &mut Cx, items: &[Item], id: Id, height: f32) {
     if item.is_song() {
         let slot = Rect::from_center_size(button.rect.right_center() + vec2(30.0, 0.0), Vec2::splat(PILL_HEIGHT));
         ui.painter().circle_filled(slot.center(), PILL_HEIGHT / 2.0, veil(0.09));
-        let more = icon_button(ui, slot, id.with("more"), icon::DOTS_THREE, glyph(21.0), TEXT, "More");
+        let more = icon_button(ui, slot, id.with("more"), icon::DOTS_THREE, glyph(21.0), theme().text, "More");
         egui::Popup::menu(&more).gap(4.0).show(|ui| song_actions(ui, cx, item));
         song_menu(&button, cx, item);
     }
@@ -2033,9 +2180,10 @@ fn spread(ui: &mut Ui, cx: &mut Cx, items: &[Item], id: Id, height: f32) {
     byline(ui, cx.out, item, id.with("artist"), line, sans(14.5), place.line_width);
     let title_bottom = line.y - 14.0;
     let title = headline(ui, &item.title, place.title_width, title_bottom - place.top, |size| {
-        fit(ui, &item.title, display(size), TEXT, place.title_width, 2)
+        fit(ui, &item.title, display(size), theme().text, place.title_width, 2)
     });
-    ui.painter().galley(pos2(place.left, title_bottom - title.size().y), title, TEXT);
+    ui.painter()
+        .galley(pos2(place.left, title_bottom - title.size().y), title, theme().text);
     describe(&response, &item.title);
     if response.clicked() || button.clicked() {
         cx.activate(items, 0);
@@ -2051,7 +2199,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
         Some(symbol) => {
             rounded(ui.painter(), art, [18.0; 4], |at| tide((at.x + at.y) / 2.0));
             ui.painter()
-                .text(art.center(), Align2::CENTER_CENTER, symbol, solid(80.0), ON_ACCENT);
+                .text(art.center(), Align2::CENTER_CENTER, symbol, solid(80.0), theme().on_accent);
         }
         None => artwork(ui, cx.art, &item.thumb, art, if item.is_artist { HERO_ART / 2.0 } else { 18.0 }),
     }
@@ -2069,7 +2217,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     if let Some((in_library, in_sidebar)) = saved {
         let slot = Rect::from_min_size(at, Vec2::splat(42.0));
         let (font, color, hint) = if in_library {
-            (solid(19.0), ACCENT, "Remove from library")
+            (solid(19.0), theme().accent, "Remove from library")
         } else {
             (glyph(19.0), MUTED, "Save to library")
         };
@@ -2079,7 +2227,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
         at.x = slot.right() + 10.0;
         let pin_slot = Rect::from_min_size(at, Vec2::splat(42.0));
         let (pin_font, pin_color, pin_hint) = if in_sidebar {
-            (solid(18.0), ACCENT, "Remove from sidebar")
+            (solid(18.0), theme().accent, "Remove from sidebar")
         } else {
             (glyph(18.0), MUTED, "Add to sidebar")
         };
@@ -2115,7 +2263,10 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     }
     bottom -= 60.0;
 
-    for (text, font, color, linked) in [(&item.subtitle, sans(14.0), MUTED, false), (&item.extra, medium(15.0), TEXT, true)] {
+    for (text, font, color, linked) in [
+        (&item.subtitle, sans(14.0), MUTED, false),
+        (&item.extra, medium(15.0), theme().text, true),
+    ] {
         if !text.is_empty() {
             let galley = fit(ui, text, font, color, width, 1);
             let line = Align2::LEFT_BOTTOM.anchor_size(pos2(left, bottom), galley.size());
@@ -2128,9 +2279,9 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     }
     let room = bottom - rect.top();
     let title = headline(ui, &item.title, width, room, |size| {
-        fit(ui, &item.title, display(size), TEXT, width, 2)
+        fit(ui, &item.title, display(size), theme().text, width, 2)
     });
-    ui.painter().galley(pos2(left, bottom - title.size().y), title, TEXT);
+    ui.painter().galley(pos2(left, bottom - title.size().y), title, theme().text);
     play_clicked
 }
 
@@ -2190,7 +2341,7 @@ fn message(ui: &mut Ui, symbol: &str, title: &str, hint: &str) -> Rect {
         Align2::CENTER_CENTER,
         title,
         display(28.0),
-        TEXT,
+        theme().text,
         rect.width(),
     );
     label(
@@ -2400,17 +2551,92 @@ fn disc(painter: &egui::Painter, center: Pos2, radius: f32, shown: f32) {
     rounded(painter, rect, [radius; 4], |at| tide((at.x + at.y) / 2.0).gamma_multiply(shown));
 }
 
+fn rim(painter: &egui::Painter, rect: Rect, radius: f32, width: f32, blur: f32, color: impl Fn(Vec2) -> Color32) {
+    const ARC: usize = 10;
+    let mut mesh = egui::Mesh::default();
+    let corners = [
+        (rect.left_top(), vec2(1.0, 1.0)),
+        (rect.right_top(), vec2(-1.0, 1.0)),
+        (rect.right_bottom(), vec2(-1.0, -1.0)),
+        (rect.left_bottom(), vec2(1.0, -1.0)),
+    ];
+    for (corner, (point, inward)) in corners.into_iter().enumerate() {
+        for step in 0..=ARC {
+            let quarter = corner as f32 + step as f32 / ARC as f32;
+            let outward = Vec2::angled(std::f32::consts::PI + quarter * std::f32::consts::FRAC_PI_2);
+            let edge = point + inward * radius + outward * radius;
+            let ink = color((edge - rect.min) / rect.size());
+            mesh.colored_vertex(edge + outward * blur, Color32::TRANSPARENT);
+            mesh.colored_vertex(edge, ink);
+            mesh.colored_vertex(edge - outward * width, ink);
+            mesh.colored_vertex(edge - outward * (width + blur), Color32::TRANSPARENT);
+        }
+    }
+    let points = 4 * (ARC as u32 + 1);
+    for point in 0..points {
+        let (here, next) = (4 * point, 4 * ((point + 1) % points));
+        for band in 0..3 {
+            mesh.add_triangle(here + band, here + band + 1, next + band);
+            mesh.add_triangle(here + band + 1, next + band, next + band + 1);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+fn finish_edge(painter: &egui::Painter, rect: Rect, look: &Theme, radius: f32) {
+    let hair = 0.5 / painter.ctx().pixels_per_point();
+    match look.finish {
+        Finish::Solid => rim(painter, rect, radius, 1.0 - hair, hair, |_| veil(0.07)),
+        Finish::Glass => rim(painter, rect, radius, 1.0 - hair, hair, |at| {
+            veil(0.09 + 0.3 * (1.0 - at.y).powi(3) * (0.45 + 0.55 * (1.0 - at.x)))
+        }),
+        Finish::Neon => {
+            let glow = |at: Vec2| look.accent.lerp_to_gamma(look.tide, (at.x + at.y) / 2.0);
+            let around = painter.with_clip_rect(rect.expand(INSET as f32).intersect(painter.ctx().content_rect()));
+            rim(&around, rect, radius, 0.5, 7.0_f32.min(radius * 0.6), |at| {
+                glow(at).gamma_multiply(0.24)
+            });
+            rim(&around, rect, radius, 1.2, hair, |at| glow(at).gamma_multiply(0.8));
+        }
+    }
+}
+
+fn pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
+    let look = theme();
+    if look.finish == Finish::Glass {
+        rounded(painter, rect, [look.radius; 4], |_| look.base.gamma_multiply(0.42));
+        rounded(painter, rect, [look.radius; 4], |at| veil(0.03 + 0.08 * (1.0 - at.y).powi(2)));
+    } else {
+        rounded(painter, rect, [look.radius; 4], fill);
+    }
+    finish_edge(painter, rect, look, look.radius);
+}
+
 fn canopy(painter: &egui::Painter, rect: Rect, top: Color32) {
-    rounded(painter, rect, [SURFACE_RADIUS, SURFACE_RADIUS, 0.0, 0.0], |at| {
-        top.lerp_to_gamma(BASE, at.y)
+    let radius = theme().radius;
+    rounded(painter, rect, [radius, radius, 0.0, 0.0], |at| {
+        top.lerp_to_gamma(Color32::TRANSPARENT, at.y)
     });
 }
 
-fn surface(ui: &Ui, top: Color32, bottom: Color32) {
-    let rect = ui.max_rect();
-    rounded(ui.painter(), rect, [SURFACE_RADIUS; 4], |at| top.lerp_to_gamma(bottom, at.y));
-    let edge = Stroke::new(1.0, veil(0.07));
-    ui.painter().rect_stroke(rect, SURFACE_RADIUS, edge, StrokeKind::Inside);
+fn backdrop(app: &App, ctx: &egui::Context, staged: bool) {
+    let look = theme();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let window = ctx.content_rect();
+    if look.finish != Finish::Glass {
+        let corners = if staged { [look.panel; 4] } else { look.corners };
+        gradient(&painter, window, corners);
+        return;
+    }
+    gradient(&painter, window, look.corners);
+    let cover = app.now_playing().map(|item| app.saved.covers.of(item));
+    let blurred = cover.and_then(|cover| app.art.get(ctx, cover, BLUR_POINTS));
+    let shown = ctx.animate_bool_with_time(Id::new("glass-cover"), blurred.is_some(), 0.5);
+    if let Some(picture) = blurred {
+        let shape = window.size() / window.width().max(window.height());
+        let inside = Rect::from_center_size(pos2(0.5, 0.5), shape * 0.86);
+        painter.image(picture.id, window, inside, Color32::WHITE.gamma_multiply(GLASS_COVER * shown));
+    }
 }
 
 fn gradient(painter: &egui::Painter, rect: Rect, corners: [Color32; 4]) {
@@ -2456,7 +2682,7 @@ fn sticky(ui: &Ui, strip: Rect, title: &str, playable: bool) -> bool {
         left = slot.right() + 16.0;
     }
     let width = strip.right() - left - PAGE_MARGIN as f32;
-    label(ui, pos2(left, mid), Align2::LEFT_CENTER, title, display(28.0), TEXT, width);
+    label(ui, pos2(left, mid), Align2::LEFT_CENTER, title, display(28.0), theme().text, width);
     ui.painter()
         .hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, veil(0.07)));
     clicked
@@ -2504,7 +2730,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 .margin(Margin::ZERO)
                 .desired_width(input.width())
                 .font(sans(14.5))
-                .text_color(TEXT)
+                .text_color(theme().text)
                 .hint_text(RichText::new("Search music or paste a YouTube link").color(FAINT));
             ui.add(edit)
         })
@@ -2529,7 +2755,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         out.push(Action::Go(Route::Search(query.to_owned())));
     }
     let focus = ui.ctx().animate_bool_with_time(Id::new("search-focus"), response.has_focus(), 0.12);
-    let stroke = Stroke::new(1.0 + 0.5 * focus, veil(0.08).lerp_to_gamma(ACCENT, focus));
+    let stroke = Stroke::new(1.0 + 0.5 * focus, veil(0.08).lerp_to_gamma(theme().accent, focus));
     ui.painter().set(
         background,
         RectShape::new(field, 21.0, veil(0.07 + 0.02 * focus), stroke, StrokeKind::Inside),
@@ -2537,7 +2763,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     if response.has_focus() && crate::links::parse(query).is_some() {
         let key = pos2(field.right() - 52.0, mid);
         ui.painter()
-            .text(key, Align2::CENTER_CENTER, icon::ARROW_ELBOW_DOWN_LEFT, glyph(16.0), ACCENT);
+            .text(key, Align2::CENTER_CENTER, icon::ARROW_ELBOW_DOWN_LEFT, glyph(16.0), theme().accent);
     }
     let trailing = pos2(field.right() - 24.0, mid);
     if app.query.is_empty() {
@@ -2581,10 +2807,17 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     };
     let playing = app.now_playing().map(|item| (app.saved.covers.of(item), BAR_ART));
     let picture = |source: Option<(&str, f32)>| source.and_then(|(thumb, size)| app.art.get(ui.ctx(), thumb, size));
-    let tint = picture(header).or_else(|| picture(playing)).map_or(HAZE, |picture| picture.tint);
-    let glow = mood(ui, "ambient", Some(tint), BASE, AMBIENT_LUMINANCE);
+    let tint = picture(header)
+        .or_else(|| picture(playing))
+        .map_or(theme().haze, |picture| picture.tint.lerp_to_gamma(theme().haze, theme().own_mood));
+    let glow = mood(ui, "ambient", Some(tint), theme().base, AMBIENT_LUMINANCE);
     let haze = Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height())));
-    canopy(ui.painter(), haze, glow);
+    let glass = theme().finish == Finish::Glass;
+    if glass {
+        pane(ui.painter(), area, |_| glow);
+    } else {
+        canopy(ui.painter(), haze, glow);
+    }
     topbar(app, ui, out);
 
     let loading = matches!(app.pages.get(&route), Some(Load::Loading));
@@ -2683,12 +2916,14 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     });
 
     let edge = scrolled.inner_rect.top() - ui.visuals().clip_rect_margin;
-    let backdrop = glow.lerp_to_gamma(BASE, ((edge - haze.top()) / haze.height()).clamp(0.0, 1.0));
+    let backdrop = glow.lerp_to_gamma(theme().base, ((edge - haze.top()) / haze.height()).clamp(0.0, 1.0));
     let fade = Rect::from_min_size(
         pos2(area.left(), edge),
         vec2(area.width(), TOPBAR_FADE + ui.visuals().clip_rect_margin),
     );
-    wash(ui.painter(), fade, backdrop, Color32::TRANSPARENT);
+    if !glass {
+        wash(ui.painter(), fade, backdrop, Color32::TRANSPARENT);
+    }
 
     let past_hero = scrolled.state.offset.y > HERO_TOP + HERO_ART - 36.0;
     let stuck = ui
@@ -2705,8 +2940,10 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     let mut pane = ui.new_child(UiBuilder::new().id_salt("sticky").max_rect(strip));
     pane.set_clip_rect(strip);
     pane.set_opacity(stuck);
-    pane.painter().rect_filled(strip, 0.0, BASE);
-    wash(pane.painter(), haze, glow, BASE);
+    pane.painter().rect_filled(strip, 0.0, theme().base);
+    if !glass {
+        wash(pane.painter(), haze, glow, theme().base);
+    }
     if sticky(&pane, strip, &title, playable) {
         let songs = match (&route, app.pages.get(&route)) {
             (Route::Liked, _) => app.saved.liked.clone(),
@@ -2738,8 +2975,8 @@ fn keycaps(ui: &Ui, right_center: Pos2, parts: &[String], tint: Color32) -> f32 
         let galley = ui.painter().layout_no_wrap(part.clone(), bold(12.0), tint);
         let size = vec2((galley.size().x + 18.0).max(30.0), 28.0);
         let cap = Rect::from_min_size(pos2(right - size.x, right_center.y - size.y / 2.0), size);
-        let (fill, edge) = if tint == ACCENT {
-            (ACCENT.gamma_multiply(0.14), ACCENT.gamma_multiply(0.6))
+        let (fill, edge) = if tint == theme().accent {
+            (theme().accent.gamma_multiply(0.14), theme().accent.gamma_multiply(0.6))
         } else {
             (veil(0.09), veil(0.13))
         };
@@ -2770,17 +3007,17 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
     };
-    let tone = MUTED.lerp_to_gamma(TEXT, hover);
+    let tone = MUTED.lerp_to_gamma(theme().text, hover);
     ui.painter()
         .text(pos2(rect.left() + 22.0, middle), Align2::CENTER_CENTER, symbol, glyph(17.0), tone);
     let edge = pos2(rect.right() - 14.0, middle);
     let caps_left = match (recording, app.saved.hotkey_combos[command as usize]) {
         _ if portal => match hotkeys::portal_trigger(command) {
-            Some(trigger) => keycaps(ui, edge, &trigger.split('+').map(str::to_owned).collect::<Vec<_>>(), TEXT),
+            Some(trigger) => keycaps(ui, edge, &trigger.split('+').map(str::to_owned).collect::<Vec<_>>(), theme().text),
             None => label(ui, edge, Align2::RIGHT_CENTER, "Set in system settings", sans(13.0), FAINT, 160.0).left(),
         },
-        (true, _) => keycaps(ui, edge, &["Press keys\u{2026}".to_owned()], ACCENT),
-        (false, Some(combo)) => keycaps(ui, edge, &combo.parts(), TEXT),
+        (true, _) => keycaps(ui, edge, &["Press keys\u{2026}".to_owned()], theme().accent),
+        (false, Some(combo)) => keycaps(ui, edge, &combo.parts(), theme().text),
         (false, None) => label(ui, edge, Align2::RIGHT_CENTER, "Not set", sans(13.0), FAINT, 120.0).left(),
     };
     let note = match (recording, taken) {
@@ -2793,9 +3030,9 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         .animate_bool_with_time(response.id.with("note"), !note.is_empty(), HOVER_TIME);
     let (left, width) = (rect.left() + 46.0, caps_left - rect.left() - 58.0);
     let name = pos2(left, middle - 9.0 * shown);
-    label(ui, name, Align2::LEFT_CENTER, command.name(), medium(13.5), TEXT, width);
+    label(ui, name, Align2::LEFT_CENTER, command.name(), medium(13.5), theme().text, width);
     if shown > 0.0 {
-        let color = if taken && !recording { ACCENT } else { MUTED };
+        let color = if taken && !recording { theme().accent } else { MUTED };
         let at = pos2(left, middle + 11.0);
         label(ui, at, Align2::LEFT_CENTER, note, sans(12.0), color.gamma_multiply(shown), width);
     }
@@ -2837,7 +3074,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ] {
             let chosen = app.saved.discord_headline == headline;
             let symbol = if chosen { icon::CHECK } else { "" };
-            let row = wide_row(ui, size, symbol, glyph(15.0), ACCENT, text);
+            let row = wide_row(ui, size, symbol, glyph(15.0), theme().accent, text);
             row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, text));
             if row.clicked() {
                 out.push(Action::DiscordHeadline(headline));
@@ -2846,7 +3083,8 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         if app.saved.discord_headline == Headline::Custom {
             let at = pos2(row.left() + 22.0, row.center().y);
-            ui.painter().text(at, Align2::CENTER_CENTER, icon::CHECK, glyph(15.0), ACCENT);
+            ui.painter()
+                .text(at, Align2::CENTER_CENTER, icon::CHECK, glyph(15.0), theme().accent);
         }
         let field = Rect::from_min_max(
             pos2(row.left() + 38.0, row.top() + 5.0),
@@ -2859,7 +3097,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             .frame(false)
             .margin(Margin::ZERO)
             .font(medium(13.5))
-            .text_color(TEXT)
+            .text_color(theme().text)
             .vertical_align(Align::Center)
             .hint_text(RichText::new("Your own text").color(FAINT));
         let typed = ui.put(field.shrink2(vec2(10.0, 0.0)), edit);
@@ -2896,7 +3134,7 @@ fn translation_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             .frame(false)
             .margin(Margin::ZERO)
             .font(medium(13.5))
-            .text_color(TEXT)
+            .text_color(theme().text)
             .vertical_align(Align::Center)
             .hint_text(RichText::new("DeepL API key").color(FAINT));
         let typed = ui.put(field, edit);
@@ -2923,7 +3161,7 @@ fn translation_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 for (code, language) in translate::LANGUAGES {
                     let selected = code == chosen;
                     let symbol = if selected { icon::CHECK } else { "" };
-                    let row = menu_row(ui, symbol, glyph(15.0), ACCENT, language);
+                    let row = menu_row(ui, symbol, glyph(15.0), theme().accent, language);
                     row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, language));
                     if row.clicked() && !selected {
                         out.push(Action::TranslationLanguage(code.to_owned()));
@@ -2995,6 +3233,61 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
 }
 
+fn style_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    section(ui, "Style", 2.0 * CARD_PAD + STYLE_TILE, |ui| {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STYLE_TILE), Sense::hover());
+        let gap = 6.0;
+        let width = (row.width() - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
+        for (index, look) in THEMES.iter().enumerate() {
+            let tile = Rect::from_min_size(row.min + vec2(index as f32 * (width + gap), 0.0), vec2(width, STYLE_TILE));
+            let response = ui.interact(tile, Id::new(("style", index)), Sense::click());
+            let hover = hover_of(ui, &response);
+            let chosen = app.saved.style as usize == index;
+            let lit = if chosen { 0.1 } else { 0.05 * hover };
+            ui.painter().rect_filled(tile, ROW_RADIUS, veil(lit));
+            style_preview(ui, Rect::from_min_max(tile.min + vec2(8.0, 8.0), tile.max - vec2(8.0, 32.0)), look);
+            let ink = if chosen {
+                theme().text
+            } else {
+                MUTED.lerp_to_gamma(theme().text, hover)
+            };
+            let galley = fit(ui, look.name, if chosen { bold(13.0) } else { medium(13.0) }, ink, width - 12.0, 1);
+            let name = Rect::from_center_size(pos2(tile.center().x, tile.bottom() - 16.0), galley.size());
+            ui.painter().galley(name.min, galley, ink);
+            if chosen {
+                let edge = Stroke::new(1.5, theme().accent);
+                ui.painter().rect_stroke(tile, ROW_RADIUS, edge, StrokeKind::Inside);
+            }
+            focus_ring(ui, &response, tile, ROW_RADIUS);
+            response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, look.name));
+            if response.clicked() && !chosen {
+                out.push(Action::Style(index as u8));
+            }
+        }
+    });
+}
+
+fn style_preview(ui: &Ui, rect: Rect, look: &Theme) {
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let mix = |at: Vec2| {
+        let top = look.corners[0].lerp_to_gamma(look.corners[1], at.x);
+        top.lerp_to_gamma(look.corners[2].lerp_to_gamma(look.corners[3], at.x), at.y)
+    };
+    rounded(&painter, rect, [10.0; 4], mix);
+    let side = Rect::from_min_size(rect.min + vec2(7.0, 7.0), vec2(rect.width() * 0.3, rect.height() - 14.0));
+    let main = Rect::from_min_max(pos2(side.right() + 6.0, side.top()), rect.max - vec2(7.0, 7.0));
+    let radius = (look.radius * 0.35).max(3.0);
+    for card in [side, main] {
+        let fill = if look.finish == Finish::Glass { veil(0.14) } else { look.panel };
+        rounded(&painter, card, [radius; 4], |_| fill);
+        finish_edge(&painter, card, look, radius);
+    }
+    let button = Rect::from_min_size(main.left_bottom() + vec2(7.0, -17.0), vec2((main.width() - 14.0).min(34.0), 10.0));
+    rounded(&painter, button, [5.0; 4], |at| look.accent.lerp_to_gamma(look.tide, at.x));
+    let line = Rect::from_min_size(main.min + vec2(7.0, 8.0), vec2((main.width() - 14.0) * 0.7, 5.0));
+    painter.rect_filled(line, 2.5, look.text.gamma_multiply(0.85));
+}
+
 fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let card = section(ui, "Window", 2.0 * CARD_PAD + 2.0 * SETTING_ROW, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
@@ -3030,7 +3323,7 @@ fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
         Align2::LEFT_CENTER,
         "Scale",
         medium(13.5),
-        TEXT,
+        theme().text,
         name_width.max(0.0),
     );
     let right = rect.right() - 12.0;
@@ -3047,14 +3340,14 @@ fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
         let hover = hover_of(ui, &response);
         let fill = match (allowed, lit) {
             (false, _) => veil(0.03),
-            (_, true) => ACCENT.lerp_to_gamma(Color32::WHITE, 0.12 * hover),
+            (_, true) => theme().accent.lerp_to_gamma(Color32::WHITE, 0.12 * hover),
             (_, false) => veil(0.09 + 0.05 * hover),
         };
         ui.painter().rect_filled(segment, 8.0, fill);
         let ink = match (allowed, lit) {
             (false, _) => FAINT,
-            (_, true) => ON_ACCENT,
-            (_, false) => TEXT,
+            (_, true) => theme().on_accent,
+            (_, false) => theme().text,
         };
         ui.painter().text(segment.center(), Align2::CENTER_CENTER, text, sans(12.5), ink);
         if allowed {
@@ -3125,15 +3418,15 @@ fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, ena
         Align2::LEFT_CENTER,
         text,
         medium(13.5),
-        TEXT,
+        theme().text,
         name_width,
     );
     let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
     let reach = pos2(track.left() + track.width() * fraction, middle);
     ui.painter().rect_filled(track, 2.0, veil(0.16));
     ui.painter()
-        .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, ACCENT);
-    ui.painter().circle_filled(reach, 7.0, TEXT);
+        .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme().accent);
+    ui.painter().circle_filled(reach, 7.0, theme().text);
     let percent = format!("{}%", (value * 100.0).round());
     label(
         ui,
@@ -3218,7 +3511,8 @@ fn library_card(ui: &Ui, app: &App, item: &Item, cell: Rect, id: Id, out: &mut V
         ui.painter().rect_filled(art, radius, shade(0.24 * hover));
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(art, radius, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(art, radius, Stroke::new(1.5, theme().text), StrokeKind::Inside);
     }
 
     let badge_alpha = if pinned { 1.0 } else { hover };
@@ -3227,15 +3521,15 @@ fn library_card(ui: &Ui, app: &App, item: &Item, cell: Rect, id: Id, out: &mut V
         let pin_resp = ui.interact(pin_rect, id.with("pin"), Sense::click());
         let p_hover = hover_of(ui, &pin_resp);
         let bg = if pinned {
-            ACCENT.lerp_to_gamma(Color32::WHITE, 0.12 * p_hover)
+            theme().accent.lerp_to_gamma(Color32::WHITE, 0.12 * p_hover)
         } else {
-            shade(0.68).lerp_to_gamma(FLOATING, 0.25 * p_hover)
+            shade(0.68).lerp_to_gamma(theme().floating, 0.25 * p_hover)
         };
         ui.painter().circle_filled(pin_rect.center(), 15.0, bg.gamma_multiply(badge_alpha));
         let (font, ink, hint) = if pinned {
-            (solid(14.0), ON_ACCENT, "Remove from sidebar")
+            (solid(14.0), theme().on_accent, "Remove from sidebar")
         } else {
-            (glyph(14.0), TEXT, "Add to sidebar")
+            (glyph(14.0), theme().text, "Add to sidebar")
         };
         ui.painter().text(
             pin_rect.center(),
@@ -3257,7 +3551,7 @@ fn library_card(ui: &Ui, app: &App, item: &Item, cell: Rect, id: Id, out: &mut V
         Align2::LEFT_CENTER,
         &item.title,
         medium(14.0),
-        TEXT,
+        theme().text,
         cell.width(),
     );
     let kind_text = if item.is_artist {
@@ -3354,7 +3648,7 @@ fn library_row(ui: &mut Ui, app: &App, item: &Item, id: Id, out: &mut Vec<Action
         Align2::LEFT_CENTER,
         &item.title,
         medium(14.0),
-        TEXT,
+        theme().text,
         width,
     );
     let kind = ItemKind::of(item).label();
@@ -3376,7 +3670,7 @@ fn library_row(ui: &mut Ui, app: &App, item: &Item, id: Id, out: &mut Vec<Action
     let mut action_clicked = false;
     if hover > 0.05 || !tags.is_empty() {
         let tag_alpha = if tags.is_empty() { hover } else { 0.65 + 0.35 * hover };
-        let tag_tone = if tags.is_empty() { MUTED } else { TEXT }.gamma_multiply(tag_alpha);
+        let tag_tone = if tags.is_empty() { MUTED } else { theme().text }.gamma_multiply(tag_alpha);
         if icon_button(ui, tag_slot, id.with("tag"), icon::TAG, glyph(15.0), tag_tone, "Edit tags").clicked() {
             action_clicked = true;
             out.push(Action::OpenTagEditor(item.clone()));
@@ -3385,7 +3679,7 @@ fn library_row(ui: &mut Ui, app: &App, item: &Item, id: Id, out: &mut Vec<Action
     let pinned = app.saved.sidebar.shows_in_sidebar(&item.browse_id);
     if pinned || hover > 0.05 {
         let (font, tone, hint) = if pinned {
-            (solid(16.0), ACCENT, "Remove from sidebar")
+            (solid(16.0), theme().accent, "Remove from sidebar")
         } else {
             (glyph(16.0), MUTED.gamma_multiply(hover), "Add to sidebar")
         };
@@ -3434,10 +3728,13 @@ fn library_items_view(ui: &mut Ui, app: &App, items: &[&Item], salt: &str, out: 
 
 fn library_section_header(ui: &mut Ui, title: &str, count: usize, action_text: Option<&str>, id: Id) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-    let title_galley = fit(ui, title, display(28.0), TEXT, row.width() - 120.0, 1);
+    let title_galley = fit(ui, title, display(28.0), theme().text, row.width() - 120.0, 1);
     let title_width = title_galley.size().x;
-    ui.painter()
-        .galley(pos2(row.left(), row.center().y - title_galley.size().y / 2.0), title_galley, TEXT);
+    ui.painter().galley(
+        pos2(row.left(), row.center().y - title_galley.size().y / 2.0),
+        title_galley,
+        theme().text,
+    );
     label(
         ui,
         pos2(row.left() + title_width + 10.0, row.center().y + 1.0),
@@ -3466,7 +3763,7 @@ fn quick_tile(ui: &Ui, rect: Rect, id: Id, symbol: &str, tint: Color32, title: &
         Align2::LEFT_CENTER,
         title,
         medium(14.0),
-        TEXT,
+        theme().text,
         width,
     );
     label(
@@ -3512,12 +3809,12 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         "{total_playlists} playlists · {total_albums} albums · {total_artists} artists · {} liked",
         app.saved.liked.len()
     );
-    let title_galley = fit(ui, "Library", display(56.0), TEXT, 240.0, 1);
+    let title_galley = fit(ui, "Library", display(56.0), theme().text, 240.0, 1);
     let stats_galley = fit(ui, &stats, sans(13.5), MUTED, (ui.available_width() - 320.0).max(120.0), 1);
     let head_height = title_galley.size().y + HEADING_GAP + stats_galley.size().y;
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), head_height), Sense::hover());
     let stats_top = head.top() + title_galley.size().y + HEADING_GAP;
-    ui.painter().galley(head.left_top(), title_galley, TEXT);
+    ui.painter().galley(head.left_top(), title_galley, theme().text);
     ui.painter().galley(pos2(head.left(), stats_top), stats_galley, MUTED);
 
     let mut right = head.right();
@@ -3533,7 +3830,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         if active {
             ui.painter().circle_filled(slot.center(), 14.0, veil(0.14));
         }
-        let tone = if active { TEXT } else { MUTED };
+        let tone = if active { theme().text } else { MUTED };
         if icon_button(ui, slot, Id::new(("lib-view", hint)), symbol, glyph(16.0), tone, hint).clicked() {
             out.push(Action::LibraryView(view));
         }
@@ -3541,7 +3838,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     right = toggle_rect.left() - 10.0;
 
     let sort_label = app.saved.sidebar.library_sort.label();
-    let sort_galley = fit(ui, sort_label, medium(13.0), TEXT, 140.0, 1);
+    let sort_galley = fit(ui, sort_label, medium(13.0), theme().text, 140.0, 1);
     let sort_w = sort_galley.size().x + 42.0;
     let sort_rect = Rect::from_min_size(pos2(right - sort_w, head.center().y - 18.0), vec2(sort_w, 36.0));
     let sort_btn = ui.interact(sort_rect, Id::new("lib-sort"), Sense::click());
@@ -3552,19 +3849,27 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         Align2::CENTER_CENTER,
         icon::ARROWS_DOWN_UP,
         glyph(14.0),
-        MUTED.lerp_to_gamma(TEXT, sort_hover),
+        MUTED.lerp_to_gamma(theme().text, sort_hover),
     );
     ui.painter().galley(
         pos2(sort_rect.left() + 30.0, sort_rect.center().y - sort_galley.size().y / 2.0),
         sort_galley,
-        TEXT,
+        theme().text,
     );
     describe(&sort_btn, "Sort library");
     egui::Popup::menu(&sort_btn).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
         ui.set_width(MENU_WIDTH);
         for option in LibrarySort::EVERY {
             let active = app.saved.sidebar.library_sort == option;
-            if menu_row(ui, if active { icon::CHECK } else { "" }, glyph(15.0), ACCENT, option.label()).clicked() {
+            if menu_row(
+                ui,
+                if active { icon::CHECK } else { "" },
+                glyph(15.0),
+                theme().accent,
+                option.label(),
+            )
+            .clicked()
+            {
                 out.push(Action::LibrarySort(option));
                 ui.close();
             }
@@ -3572,7 +3877,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     });
     right = sort_rect.left() - 10.0;
 
-    let folder_galley = fit(ui, "New folder", medium(13.0), TEXT, 110.0, 1);
+    let folder_galley = fit(ui, "New folder", medium(13.0), theme().text, 110.0, 1);
     let folder_w = folder_galley.size().x + 42.0;
     let folder_rect = Rect::from_min_size(pos2(right - folder_w, head.center().y - 18.0), vec2(folder_w, 36.0));
     let folder_btn = ui.interact(folder_rect, Id::new("lib-new-folder"), Sense::click());
@@ -3583,12 +3888,12 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         Align2::CENTER_CENTER,
         icon::FOLDER_SIMPLE_PLUS,
         glyph(15.0),
-        ACCENT,
+        theme().accent,
     );
     ui.painter().galley(
         pos2(folder_rect.left() + 30.0, folder_rect.center().y - folder_galley.size().y / 2.0),
         folder_galley,
-        TEXT,
+        theme().text,
     );
     describe(&folder_btn, "New folder");
     if folder_btn.clicked() {
@@ -3618,7 +3923,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         .collect();
     let galleys: Vec<_> = captions
         .iter()
-        .map(|(_, caption)| fit(ui, caption, medium(13.5), TEXT, 170.0, 1))
+        .map(|(_, caption)| fit(ui, caption, medium(13.5), theme().text, 170.0, 1))
         .collect();
     let tabs_width: f32 = galleys.iter().map(|galley| galley.size().x + 2.0 * LIBRARY_TAB_PADDING + 6.0).sum();
     let wanted_filter_w = 210.0_f32.min((tabs_row.width() * 0.28).max(140.0));
@@ -3641,8 +3946,16 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         let rect = Rect::from_min_size(pos2(tx, tabs_row.center().y - 16.0), vec2(pill_w, 32.0));
         let response = ui.interact(rect, Id::new(("lib-tab", kind)), Sense::click());
         let hover = hover_of(ui, &response);
-        let fill = if active { ACCENT.gamma_multiply(0.18) } else { veil(0.06 * hover) };
-        let ink = if active { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+        let fill = if active {
+            theme().accent.gamma_multiply(0.18)
+        } else {
+            veil(0.06 * hover)
+        };
+        let ink = if active {
+            theme().accent
+        } else {
+            MUTED.lerp_to_gamma(theme().text, hover)
+        };
         ui.painter().rect_filled(rect, 16.0, fill);
         centered_galley(ui, rect, galley, ink);
         describe(&response, caption);
@@ -3672,7 +3985,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                         .margin(Margin::ZERO)
                         .desired_width(input.width())
                         .font(sans(13.5))
-                        .text_color(TEXT)
+                        .text_color(theme().text)
                         .hint_text(RichText::new("Filter library...").color(FAINT)),
                 )
             },
@@ -3722,7 +4035,10 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             let next = if selected { None } else { Some(tag.clone()) };
             chips.push((format!("#{tag}"), selected, Action::LibraryTag(next), tag.clone()));
         }
-        let galleys: Vec<_> = chips.iter().map(|(text, ..)| fit(ui, text, medium(12.0), TEXT, 140.0, 1)).collect();
+        let galleys: Vec<_> = chips
+            .iter()
+            .map(|(text, ..)| fit(ui, text, medium(12.0), theme().text, 140.0, 1))
+            .collect();
         let bar_width = ui.available_width();
         let (mut x, mut line) = (0.0_f32, 0_usize);
         let mut places = Vec::with_capacity(chips.len());
@@ -3741,11 +4057,15 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             let resp = ui.interact(rect, Id::new(("lib-tag-chip", key)), Sense::click());
             let hover = hover_of(ui, &resp);
             let fill = if selected {
-                ACCENT.gamma_multiply(0.2)
+                theme().accent.gamma_multiply(0.2)
             } else {
                 veil(0.05 + 0.04 * hover)
             };
-            let ink = if selected { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+            let ink = if selected {
+                theme().accent
+            } else {
+                MUTED.lerp_to_gamma(theme().text, hover)
+            };
             ui.painter().rect_filled(rect, 12.0, fill);
             centered_galley(ui, rect, galley, ink);
             describe(&resp, &text);
@@ -3763,7 +4083,17 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             grid(ui, shortcut_count, cols, vec2(tile_w, 64.0), vec2(14.0, 12.0), |ui, index, cell| {
                 if index == 0 {
                     let sub = format!("{} songs", app.saved.liked.len());
-                    if quick_tile(ui, cell, Id::new("lib-quick-liked"), icon::HEART, ACCENT, "Liked songs", &sub).clicked() {
+                    if quick_tile(
+                        ui,
+                        cell,
+                        Id::new("lib-quick-liked"),
+                        icon::HEART,
+                        theme().accent,
+                        "Liked songs",
+                        &sub,
+                    )
+                    .clicked()
+                    {
                         out.push(Action::Go(Route::Liked));
                     }
                 } else if index == 1 {
@@ -3940,7 +4270,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     Align2::CENTER_CENTER,
                     icon::CARET_LEFT,
                     glyph(14.0),
-                    MUTED.lerp_to_gamma(TEXT, back_hover),
+                    MUTED.lerp_to_gamma(theme().text, back_hover),
                 );
                 label(
                     ui,
@@ -3948,7 +4278,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     Align2::LEFT_CENTER,
                     "All folders",
                     medium(13.0),
-                    MUTED.lerp_to_gamma(TEXT, back_hover),
+                    MUTED.lerp_to_gamma(theme().text, back_hover),
                     88.0,
                 );
                 describe(&back, "All folders");
@@ -3969,7 +4299,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     Align2::LEFT_CENTER,
                     &folder.name,
                     bold(22.0),
-                    TEXT,
+                    theme().text,
                     (fhead.width() - 320.0).max(120.0),
                 );
                 label(
@@ -4014,13 +4344,13 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 let add_btn = ui.interact(add_rect, Id::new("folder-add-item"), Sense::click());
                 let add_hover = hover_of(ui, &add_btn);
                 ui.painter()
-                    .rect_filled(add_rect, 17.0, ACCENT.gamma_multiply(0.16 + 0.08 * add_hover));
+                    .rect_filled(add_rect, 17.0, theme().accent.gamma_multiply(0.16 + 0.08 * add_hover));
                 ui.painter().text(
                     pos2(add_rect.left() + 18.0, add_rect.center().y),
                     Align2::CENTER_CENTER,
                     icon::PLUS,
                     glyph(14.0),
-                    ACCENT,
+                    theme().accent,
                 );
                 label(
                     ui,
@@ -4028,7 +4358,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     Align2::LEFT_CENTER,
                     "Add item",
                     medium(13.0),
-                    ACCENT,
+                    theme().accent,
                     72.0,
                 );
                 describe(&add_btn, "Add item to folder");
@@ -4121,7 +4451,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             cell,
                             Id::new("lib-folder-create-tile"),
                             icon::FOLDER_SIMPLE_PLUS,
-                            ACCENT,
+                            theme().accent,
                             "New folder",
                             "Create a sidebar group",
                         )
@@ -4151,7 +4481,8 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.set_width(360.0);
             let width = ui.available_width();
             let (head, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), TEXT);
+            ui.painter()
+                .text(head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme().text);
             let close_slot = Rect::from_center_size(pos2(head.right() - 14.0, head.center().y), Vec2::splat(30.0));
             let closed = icon_button(ui, close_slot, Id::new("folder-close"), icon::X, glyph(15.0), MUTED, "Close").clicked();
             ui.add_space(16.0);
@@ -4172,7 +4503,7 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                                 .margin(Margin::ZERO)
                                 .desired_width(input_rect.width())
                                 .font(sans(14.0))
-                                .text_color(TEXT)
+                                .text_color(theme().text)
                                 .hint_text(RichText::new("Folder name (e.g. Chill, Workout)").color(FAINT)),
                         )
                     },
@@ -4251,7 +4582,8 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.set_width(380.0);
             let width = ui.available_width();
             let (head, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Tags", bold(20.0), TEXT);
+            ui.painter()
+                .text(head.left_center(), Align2::LEFT_CENTER, "Tags", bold(20.0), theme().text);
             let close_slot = Rect::from_center_size(pos2(head.right() - 14.0, head.center().y), Vec2::splat(30.0));
             let closed = icon_button(ui, close_slot, Id::new("tag-close"), icon::X, glyph(15.0), MUTED, "Close").clicked();
             paragraph(ui, &title, sans(13.5), MUTED, 1);
@@ -4274,7 +4606,7 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                                 .margin(Margin::ZERO)
                                 .desired_width(input_rect.width())
                                 .font(sans(13.5))
-                                .text_color(TEXT)
+                                .text_color(theme().text)
                                 .hint_text(RichText::new("Add a tag (e.g. focus, chill)").color(FAINT)),
                         )
                     },
@@ -4300,14 +4632,14 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             let add_btn = ui.interact(add_rect, Id::new("tag-add-btn"), Sense::click());
             let add_hover = hover_of(ui, &add_btn);
             ui.painter()
-                .rect_filled(add_rect, 10.0, ACCENT.lerp_to_gamma(Color32::WHITE, 0.12 * add_hover));
+                .rect_filled(add_rect, 10.0, theme().accent.lerp_to_gamma(Color32::WHITE, 0.12 * add_hover));
             label(
                 ui,
                 add_rect.center(),
                 Align2::CENTER_CENTER,
                 "Add",
                 bold(13.0),
-                ON_ACCENT,
+                theme().on_accent,
                 add_rect.width(),
             );
             describe(&add_btn, "Add tag");
@@ -4327,11 +4659,12 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for tag in &current_tags {
                         let text = format!("#{tag}  ×");
-                        let galley = fit(ui, &text, medium(12.5), ACCENT, 160.0, 1);
+                        let galley = fit(ui, &text, medium(12.5), theme().accent, 160.0, 1);
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 28.0), Sense::click());
                         let hover = hover_of(ui, &resp);
-                        ui.painter().rect_filled(rect, 14.0, ACCENT.gamma_multiply(0.16 + 0.08 * hover));
-                        centered_galley(ui, rect, galley, ACCENT);
+                        ui.painter()
+                            .rect_filled(rect, 14.0, theme().accent.gamma_multiply(0.16 + 0.08 * hover));
+                        centered_galley(ui, rect, galley, theme().accent);
                         describe(&resp, &format!("Remove tag {tag}"));
                         if resp.clicked() {
                             out.push(Action::RemoveTag(browse_id.clone(), tag.clone()));
@@ -4351,7 +4684,7 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 18.0, 26.0), Sense::click());
                         let hover = hover_of(ui, &resp);
                         ui.painter().rect_filled(rect, 13.0, veil(0.06 + 0.05 * hover));
-                        centered_galley(ui, rect, galley, MUTED.lerp_to_gamma(TEXT, hover));
+                        centered_galley(ui, rect, galley, MUTED.lerp_to_gamma(theme().text, hover));
                         describe(&resp, &format!("Add tag {tag}"));
                         if resp.clicked() {
                             out.push(Action::AddTag(browse_id.clone(), tag.clone()));
@@ -4372,7 +4705,8 @@ fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     ui.add_space(8.0);
     let (title, _) = ui.allocate_exact_size(vec2(full, 76.0), Sense::hover());
     let at = pos2(title.left() + (full - width) / 2.0, title.bottom() - 12.0);
-    label(ui, at, Align2::LEFT_BOTTOM, "Settings", display(56.0), TEXT, width);
+    label(ui, at, Align2::LEFT_BOTTOM, "Settings", display(56.0), theme().text, width);
+    style_section(ui, app, out);
     audio_section(ui, app, out);
     discord_section(ui, app, out);
     translation_section(ui, app, out);
@@ -4389,7 +4723,11 @@ fn nav_item(ui: &mut Ui, symbol: &str, text: &str, active: bool, trailing: &str)
     if !active {
         ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.045 * hover));
     }
-    let tone = if active { TEXT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+    let tone = if active {
+        theme().text
+    } else {
+        MUTED.lerp_to_gamma(theme().text, hover)
+    };
     let font = if active { solid(19.0) } else { glyph(19.0) };
     ui.painter()
         .text(pos2(rect.left() + 24.0, rect.center().y), Align2::CENTER_CENTER, symbol, font, tone);
@@ -4431,12 +4769,13 @@ fn mark(ui: &Ui, center: Pos2, radius: f32, shown: f32) {
                 center + vec2(x, wave(x, depth)) * radius
             })
             .collect();
-        painter.add(Shape::line(points, Stroke::new(radius * WAVE_WIDTH, PANEL)));
+        painter.add(Shape::line(points, Stroke::new(radius * WAVE_WIDTH, theme().panel)));
     }
 }
 
 fn folder_color(index: u8) -> Color32 {
-    FOLDER_PALETTE[(index as usize) % FOLDER_PALETTE.len()]
+    let palette: [Color32; FOLDER_COLORS] = [MUTED, theme().accent, rgb(0xE8B949), rgb(0x4EC286), rgb(0x5A9CF8), rgb(0xB383F5)];
+    palette[(index as usize) % palette.len()]
 }
 
 fn sidebar_drop_target(
@@ -4512,7 +4851,7 @@ fn panel_toggle(ui: &Ui, rect: Rect, id: Id, symbol: &str, hint: &str) -> Respon
     let response = ui.interact(rect, id, Sense::click());
     let hover = hover_of(ui, &response);
     ui.painter().rect_filled(rect, 10.0, veil(0.06 * hover));
-    let tone = MUTED.lerp_to_gamma(TEXT, hover);
+    let tone = MUTED.lerp_to_gamma(theme().text, hover);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, glyph(20.0), tone);
     focus_ring(ui, &response, rect, 10.0);
     describe(&response, hint);
@@ -4528,7 +4867,11 @@ fn nav_rail_item(ui: &mut Ui, symbol: &str, text: &str, active: bool) -> Respons
     } else {
         ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.06 * hover));
     }
-    let tone = if active { TEXT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+    let tone = if active {
+        theme().text
+    } else {
+        MUTED.lerp_to_gamma(theme().text, hover)
+    };
     let font = if active { solid(20.0) } else { glyph(20.0) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, font, tone);
     focus_ring(ui, &response, rect, ROW_RADIUS);
@@ -4548,7 +4891,7 @@ fn sidebar_item_menu(ui: &mut Ui, app: &App, item: &Item, slot: Option<&SidebarS
         Align2::LEFT_CENTER,
         &item.title,
         medium(13.5),
-        TEXT,
+        theme().text,
         width,
     );
     let kind = ItemKind::of(item).label();
@@ -4569,7 +4912,7 @@ fn sidebar_item_menu(ui: &mut Ui, app: &App, item: &Item, slot: Option<&SidebarS
     }
     let in_sidebar = app.saved.sidebar.shows_in_sidebar(&item.browse_id);
     let (pin_symbol, pin_tint, pin_text) = if in_sidebar {
-        (icon::PUSH_PIN_SLASH, ACCENT, "Remove from sidebar")
+        (icon::PUSH_PIN_SLASH, theme().accent, "Remove from sidebar")
     } else {
         (icon::PUSH_PIN, MUTED, "Add to sidebar")
     };
@@ -4595,7 +4938,7 @@ fn sidebar_item_menu(ui: &mut Ui, app: &App, item: &Item, slot: Option<&SidebarS
         for folder in &app.saved.sidebar.folders {
             let inside = current_folder == Some(folder.id.as_str());
             let symbol = if inside { icon::CHECK } else { icon::FOLDER_SIMPLE };
-            let tint = if inside { ACCENT } else { folder_color(folder.color) };
+            let tint = if inside { theme().accent } else { folder_color(folder.color) };
             let text = format!("Folder: {}", folder.name);
             if menu_row(ui, symbol, glyph(16.0), tint, &text).clicked() && !inside {
                 action = Some(Action::AddToFolder(folder.id.clone(), item.clone()));
@@ -4610,7 +4953,7 @@ fn sidebar_item_menu(ui: &mut Ui, app: &App, item: &Item, slot: Option<&SidebarS
         action = Some(Action::Share(item.clone()));
     }
     let saved_locally = app.saved.pinned.iter().any(|saved| saved.browse_id == item.browse_id);
-    if saved_locally && menu_row(ui, icon::BOOKMARK_SIMPLE, solid(16.0), ACCENT, "Remove from library").clicked() {
+    if saved_locally && menu_row(ui, icon::BOOKMARK_SIMPLE, solid(16.0), theme().accent, "Remove from library").clicked() {
         action = Some(Action::Pin(item.clone()));
     }
     if let Some(chosen) = action {
@@ -4631,7 +4974,7 @@ fn color_swatches(ui: &mut Ui, width: f32, active: u8, id: Id) -> Option<u8> {
         let hover = hover_of(ui, &response);
         let swatch = folder_color(index as u8);
         if active as usize == index {
-            ui.painter().circle_stroke(center, 10.5, Stroke::new(1.5, TEXT));
+            ui.painter().circle_stroke(center, 10.5, Stroke::new(1.5, theme().text));
         }
         ui.painter().circle_filled(center, 7.0 + 1.0 * hover, swatch);
         point_at(&response);
@@ -4670,7 +5013,7 @@ fn folder_menu(ui: &mut Ui, folder: &Folder, slot: Option<&SidebarSlot>, out: &m
         action = Some(Action::SetFolderColor(folder.id.clone(), color));
     }
     menu_divider(ui);
-    if menu_row(ui, icon::TRASH, glyph(16.0), ACCENT, "Delete folder").clicked() {
+    if menu_row(ui, icon::TRASH, glyph(16.0), theme().accent, "Delete folder").clicked() {
         action = Some(Action::DeleteFolder(folder.id.clone()));
     }
     if let Some(chosen) = action {
@@ -4723,7 +5066,7 @@ fn paint_sidebar_row(ui: &Ui, art: &Art, rect: Rect, item: &Item, style: Sidebar
             Align2::LEFT_CENTER,
             &item.title,
             medium(13.0),
-            TEXT,
+            theme().text,
             width,
         );
     } else {
@@ -4733,7 +5076,7 @@ fn paint_sidebar_row(ui: &Ui, art: &Art, rect: Rect, item: &Item, style: Sidebar
             Align2::LEFT_CENTER,
             &item.title,
             medium(13.5),
-            TEXT,
+            theme().text,
             width,
         );
         let subtitle = if item.is_artist {
@@ -4768,14 +5111,14 @@ fn paint_sidebar_folder(ui: &Ui, rect: Rect, folder: &Folder, hover: f32, drop_h
     let tint = folder_color(folder.color);
     if !ghost {
         let fill = if drop_highlight {
-            ACCENT.gamma_multiply(0.16)
+            theme().accent.gamma_multiply(0.16)
         } else {
             veil(0.05 * hover)
         };
         ui.painter().rect_filled(rect, ROW_RADIUS, fill);
         if drop_highlight {
             ui.painter()
-                .rect_stroke(rect, ROW_RADIUS, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                .rect_stroke(rect, ROW_RADIUS, Stroke::new(1.5, theme().accent), StrokeKind::Inside);
         }
     }
     let caret = if folder.open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
@@ -4784,7 +5127,7 @@ fn paint_sidebar_folder(ui: &Ui, rect: Rect, folder: &Folder, hover: f32, drop_h
         Align2::CENTER_CENTER,
         caret,
         glyph(12.0),
-        FAINT.lerp_to_gamma(TEXT, hover),
+        FAINT.lerp_to_gamma(theme().text, hover),
     );
     let icon_glyph = if folder.open { icon::FOLDER_OPEN } else { icon::FOLDER_SIMPLE };
     ui.painter().text(
@@ -4802,7 +5145,7 @@ fn paint_sidebar_folder(ui: &Ui, rect: Rect, folder: &Folder, hover: f32, drop_h
         Align2::LEFT_CENTER,
         &folder.name,
         medium(13.5),
-        TEXT,
+        theme().text,
         width,
     );
     if drop_highlight {
@@ -4812,7 +5155,7 @@ fn paint_sidebar_folder(ui: &Ui, rect: Rect, folder: &Folder, hover: f32, drop_h
             Align2::RIGHT_CENTER,
             "Drop in",
             bold(11.0),
-            ACCENT,
+            theme().accent,
             48.0,
         );
     } else if hover > 0.35 && !ghost {
@@ -4886,7 +5229,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
                     for channel in &app.accounts {
                         let chosen = channel.page == account.page;
                         let symbol = if chosen { icon::CHECK } else { "" };
-                        let row = menu_row(ui, symbol, glyph(15.0), ACCENT, &channel.name);
+                        let row = menu_row(ui, symbol, glyph(15.0), theme().accent, &channel.name);
                         row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, &channel.name));
                         if row.clicked() && !chosen {
                             out.push(Action::SwitchAccount(channel.clone()));
@@ -4918,7 +5261,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
         }
     }
     let settings_slot = Rect::from_center_size(pos2(foot.center().x, foot.bottom() - 26.0), Vec2::splat(36.0));
-    let settings_tone = if *app.route() == Route::Settings { ACCENT } else { MUTED };
+    let settings_tone = if *app.route() == Route::Settings { theme().accent } else { MUTED };
     if icon_button(
         ui,
         settings_slot,
@@ -4942,7 +5285,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
             Id::new("rail-update"),
             icon::ARROW_CIRCLE_UP,
             solid(20.0),
-            ACCENT,
+            theme().accent,
             &format!("Update to {version}"),
         )
         .clicked()
@@ -4989,7 +5332,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
                         let art = Rect::from_center_size(row.center(), Vec2::splat(38.0));
                         let radius = if item.is_artist { 19.0 } else { 7.0 };
                         if active || hover > 0.0 {
-                            let stroke = if active { ACCENT } else { veil(0.25 * hover) };
+                            let stroke = if active { theme().accent } else { veil(0.25 * hover) };
                             ui.painter()
                                 .rect_stroke(art.expand(2.5), radius + 2.0, Stroke::new(1.5, stroke), StrokeKind::Outside);
                         }
@@ -5037,21 +5380,26 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         out.push(Action::SidebarWidth(SIDEBAR_WIDTH_DEFAULT));
     }
     let line_color = if resizing {
-        ACCENT.gamma_multiply(0.75)
+        theme().accent.gamma_multiply(0.75)
     } else {
-        ACCENT.gamma_multiply(0.5 * resize_hover)
+        theme().accent.gamma_multiply(0.5 * resize_hover)
     };
     ui.painter().vline(
         area.right() - 0.5,
-        area.y_range().shrink(SURFACE_RADIUS),
+        area.y_range().shrink(theme().radius),
         Stroke::new(1.0, line_color),
     );
 
     let (brand, _) = ui.allocate_exact_size(vec2(area.width(), 78.0), Sense::hover());
     let center = pos2(brand.left() + 36.0, brand.top() + PANEL_TOGGLE_TOP);
     mark(ui, center, 14.0, 1.0);
-    ui.painter()
-        .text(pos2(center.x + 24.0, center.y), Align2::LEFT_CENTER, APP_NAME, display(29.0), TEXT);
+    ui.painter().text(
+        pos2(center.x + 24.0, center.y),
+        Align2::LEFT_CENTER,
+        APP_NAME,
+        display(29.0),
+        theme().text,
+    );
     let collapse_slot = Rect::from_center_size(pos2(brand.right() - PANEL_TOGGLE_INSET, center.y), Vec2::splat(PANEL_TOGGLE_SIDE));
     if panel_toggle(
         ui,
@@ -5113,7 +5461,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     );
     let title_resp = ui.interact(title_hit, Id::new("sidebar-section-link"), Sense::click());
     let title_hover = hover_of(ui, &title_resp);
-    let title_tone = MUTED.lerp_to_gamma(TEXT, title_hover);
+    let title_tone = MUTED.lerp_to_gamma(theme().text, title_hover);
     label(
         ui,
         pos2(header_row.left() + 24.0, header_row.center().y),
@@ -5149,7 +5497,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 ui,
                 if pinned_mode { icon::CHECK } else { "" },
                 glyph(15.0),
-                ACCENT,
+                theme().accent,
                 "Pinned only (whitelist)",
             )
             .clicked()
@@ -5161,7 +5509,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 ui,
                 if !pinned_mode { icon::CHECK } else { "" },
                 glyph(15.0),
-                ACCENT,
+                theme().accent,
                 "All library items",
             )
             .clicked()
@@ -5253,7 +5601,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         Id::new("sidebar-search-toggle"),
         icon::MAGNIFYING_GLASS,
         glyph(14.0),
-        if search_active { ACCENT } else { MUTED },
+        if search_active { theme().accent } else { MUTED },
         "Filter sidebar",
     )
     .clicked()
@@ -5284,7 +5632,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             .margin(Margin::ZERO)
                             .desired_width(input.width())
                             .font(sans(13.0))
-                            .text_color(TEXT)
+                            .text_color(theme().text)
                             .hint_text(RichText::new("Filter sidebar...").color(FAINT)),
                     )
                 },
@@ -5335,7 +5683,10 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             (Some(ItemKind::Album), "Albums"),
             (Some(ItemKind::Artist), "Artists"),
         ];
-        let galleys: Vec<_> = choices.iter().map(|(_, text)| fit(ui, text, medium(11.5), TEXT, 80.0, 1)).collect();
+        let galleys: Vec<_> = choices
+            .iter()
+            .map(|(_, text)| fit(ui, text, medium(11.5), theme().text, 80.0, 1))
+            .collect();
         let room = bar.width() - 2.0 * SIDEBAR_CHIP_INSET;
         let roomy =
             |pad: f32, gap: f32| galleys.iter().map(|galley| galley.size().x + 2.0 * pad).sum::<f32>() + gap * (galleys.len() - 1) as f32;
@@ -5352,11 +5703,15 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             let response = ui.interact(chip, Id::new(("sidebar-kind", text)), Sense::click());
             let hover = hover_of(ui, &response);
             let fill = if active {
-                ACCENT.gamma_multiply(0.2)
+                theme().accent.gamma_multiply(0.2)
             } else {
                 veil(0.05 + 0.04 * hover)
             };
-            let ink = if active { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+            let ink = if active {
+                theme().accent
+            } else {
+                MUTED.lerp_to_gamma(theme().text, hover)
+            };
             ui.painter().rect_filled(chip, 12.0, fill);
             centered_galley(ui, chip, galley, ink);
             describe(&response, text);
@@ -5514,8 +5869,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 if let Some((line_y, indented)) = line {
                     let left = slot_rect.left() + if indented { 28.0 } else { 14.0 };
                     let right = slot_rect.right() - 14.0;
-                    ui.painter().hline(left..=right, line_y, Stroke::new(2.0, ACCENT));
-                    ui.painter().circle_filled(pos2(left, line_y), 3.0, ACCENT);
+                    ui.painter().hline(left..=right, line_y, Stroke::new(2.0, theme().accent));
+                    ui.painter().circle_filled(pos2(left, line_y), 3.0, theme().accent);
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 let lifted = slot_rect
@@ -5530,7 +5885,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     color: shade(0.55),
                 };
                 ghost.painter().add(shadow.as_shape(lifted, ROW_RADIUS));
-                ghost.painter().rect_filled(lifted, ROW_RADIUS, FLOATING);
+                ghost.painter().rect_filled(lifted, ROW_RADIUS, theme().floating);
                 ghost
                     .painter()
                     .rect_stroke(lifted, ROW_RADIUS, Stroke::new(1.0, veil(0.12)), StrokeKind::Inside);
@@ -5586,13 +5941,13 @@ fn empty_shelf(app: &App, ui: &mut Ui, filtering: bool, has_items: bool, out: &m
         pos2(row.left() + 8.0 + SHELF_SLEEVE / 2.0, row.center().y),
         Vec2::splat(SHELF_SLEEVE),
     );
-    ui.painter().rect_filled(sleeve, ART_RADIUS, RAISED);
+    ui.painter().rect_filled(sleeve, ART_RADIUS, theme().raised);
     ui.painter().text(
         sleeve.center(),
         Align2::CENTER_CENTER,
         icon::PUSH_PIN,
         glyph(17.0),
-        MUTED.lerp_to_gamma(ACCENT, hover),
+        MUTED.lerp_to_gamma(theme().accent, hover),
     );
     let left = sleeve.right() + 12.0;
     let width = row.right() - left - 6.0;
@@ -5603,7 +5958,7 @@ fn empty_shelf(app: &App, ui: &mut Ui, filtering: bool, has_items: bool, out: &m
         Align2::LEFT_CENTER,
         "Pin a favourite",
         medium(13.5),
-        TEXT,
+        theme().text,
         width,
     );
     label(
@@ -5630,7 +5985,7 @@ fn empty_shelf(app: &App, ui: &mut Ui, filtering: bool, has_items: bool, out: &m
             Align2::LEFT_CENTER,
             "Show all saved",
             sans(12.0),
-            FAINT.lerp_to_gamma(TEXT, hover),
+            FAINT.lerp_to_gamma(theme().text, hover),
             width,
         );
         focus_ring(ui, &response, slot.shrink2(vec2(12.0, 1.0)), ROW_RADIUS);
@@ -5647,15 +6002,15 @@ fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
     let response = ui.interact(row, Id::new("update-offer"), Sense::click());
     let hover = hover_of(ui, &response);
     ui.painter()
-        .rect_filled(row, ROW_RADIUS, ACCENT.gamma_multiply(0.14 + 0.08 * hover));
+        .rect_filled(row, ROW_RADIUS, theme().accent.gamma_multiply(0.14 + 0.08 * hover));
     let mark = pos2(row.left() + 24.0, row.center().y);
     if app.updating {
         egui::Spinner::new()
-            .color(ACCENT)
+            .color(theme().accent)
             .paint_at(ui, Rect::from_center_size(mark, Vec2::splat(16.0)));
     } else {
         ui.painter()
-            .text(mark, Align2::CENTER_CENTER, icon::ARROW_CIRCLE_UP, solid(19.0), ACCENT);
+            .text(mark, Align2::CENTER_CENTER, icon::ARROW_CIRCLE_UP, solid(19.0), theme().accent);
     }
     let text = if app.updating {
         "Updating".to_owned()
@@ -5668,7 +6023,7 @@ fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
         Align2::LEFT_CENTER,
         &text,
         medium(13.5),
-        TEXT,
+        theme().text,
         row.width() - 60.0,
     );
     describe(&response, &text);
@@ -5682,7 +6037,7 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
     ui.painter().hline(rule, foot.top(), Stroke::new(1.0, veil(0.07)));
     let mut row = foot.shrink2(vec2(12.0, 8.0));
     let slot = Rect::from_center_size(pos2(foot.right() - PANEL_TOGGLE_INSET, row.center().y), Vec2::splat(34.0));
-    let tone = if *app.route() == Route::Settings { ACCENT } else { MUTED };
+    let tone = if *app.route() == Route::Settings { theme().accent } else { MUTED };
     if icon_button(ui, slot, Id::new("settings"), icon::GEAR_SIX, glyph(17.0), tone, "Settings").clicked() {
         out.push(Action::Go(Route::Settings));
     }
@@ -5704,7 +6059,7 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
                     for channel in &app.accounts {
                         let chosen = channel.page == account.page;
                         let symbol = if chosen { icon::CHECK } else { "" };
-                        let row = menu_row(ui, symbol, glyph(15.0), ACCENT, &channel.name);
+                        let row = menu_row(ui, symbol, glyph(15.0), theme().accent, &channel.name);
                         row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, &channel.name));
                         if row.clicked() && !chosen {
                             out.push(Action::SwitchAccount(channel.clone()));
@@ -5719,7 +6074,7 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
                 Align2::LEFT_CENTER,
                 &account.name,
                 medium(13.5),
-                TEXT,
+                theme().text,
                 width,
             );
             label(
@@ -5748,10 +6103,18 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
                 Align2::CENTER_CENTER,
                 icon::USER,
                 solid(17.0),
-                MUTED.lerp_to_gamma(TEXT, hover),
+                MUTED.lerp_to_gamma(theme().text, hover),
             );
             focus_ring(ui, &response, row, ROW_RADIUS);
-            label(ui, pos2(left, mid - 9.0), Align2::LEFT_CENTER, "Sign in", medium(13.5), TEXT, width);
+            label(
+                ui,
+                pos2(left, mid - 9.0),
+                Align2::LEFT_CENTER,
+                "Sign in",
+                medium(13.5),
+                theme().text,
+                width,
+            );
             label(
                 ui,
                 pos2(left, mid + 9.0),
@@ -5784,7 +6147,7 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             let width = ui.available_width();
             let (head, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
             ui.painter()
-                .text(head.left_center(), Align2::LEFT_CENTER, "Sign in", display(38.0), TEXT);
+                .text(head.left_center(), Align2::LEFT_CENTER, "Sign in", display(38.0), theme().text);
             let slot = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), Vec2::splat(34.0));
             let closed = icon_button(ui, slot, Id::new("sign-in-close"), icon::X, glyph(16.0), MUTED, "Close").clicked();
             ui.add_space(8.0);
@@ -5824,7 +6187,7 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                     .desired_width(f32::INFINITY)
                     .desired_rows(3)
                     .font(FontId::monospace(11.5))
-                    .text_color(TEXT)
+                    .text_color(theme().text)
                     .hint_text(RichText::new("SID=...; SAPISID=...; LOGIN_INFO=...").color(FAINT));
                 ui.add(edit);
             });
@@ -5851,14 +6214,14 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             if !sign_in.status.is_empty() {
                 ui.add_space(18.0);
                 let indent = if sign_in.busy { 26.0 } else { 0.0 };
-                let status = fit(ui, &sign_in.status, medium(13.0), TEXT, width - indent, 3);
+                let status = fit(ui, &sign_in.status, medium(13.0), theme().text, width - indent, 3);
                 let (row, _) = ui.allocate_exact_size(vec2(width, status.size().y.max(18.0)), Sense::hover());
                 if sign_in.busy {
                     egui::Spinner::new()
-                        .color(ACCENT)
+                        .color(theme().accent)
                         .paint_at(ui, Rect::from_min_size(row.min + vec2(0.0, 1.0), Vec2::splat(16.0)));
                 }
-                ui.painter().galley(row.min + vec2(indent, 0.0), status, TEXT);
+                ui.painter().galley(row.min + vec2(indent, 0.0), status, theme().text);
             }
             ui.add_space(20.0);
             paragraph(ui, crate::auth::SESSION_KEPT, sans(12.0), FAINT, 2);
@@ -5886,8 +6249,13 @@ fn browser_picker(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.set_width(340.0);
             let width = ui.available_width();
             let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-            ui.painter()
-                .text(head.left_center(), Align2::LEFT_CENTER, "Choose a browser", display(30.0), TEXT);
+            ui.painter().text(
+                head.left_center(),
+                Align2::LEFT_CENTER,
+                "Choose a browser",
+                display(30.0),
+                theme().text,
+            );
             let slot = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), Vec2::splat(34.0));
             let closed = icon_button(ui, slot, Id::new("browser-picker-close"), icon::X, glyph(16.0), MUTED, "Close").clicked();
             ui.add_space(16.0);
@@ -5917,14 +6285,14 @@ fn browser_tile(ui: &Ui, at: Pos2, width: f32, name: &str, last_used: bool) -> R
     };
     ui.painter().rect_filled(body, 14.0, veil(0.06 + 0.06 * hover));
     let logo = Rect::from_center_size(pos2(rect.left() + 32.0, rect.center().y), Vec2::splat(28.0));
-    browser_logo(ui, name, logo, TEXT);
+    browser_logo(ui, name, logo, theme().text);
     label(
         ui,
         pos2(rect.left() + 62.0, rect.center().y),
         Align2::LEFT_CENTER,
         name,
         medium(14.5),
-        TEXT,
+        theme().text,
         width - 170.0,
     );
     if last_used {
@@ -5995,7 +6363,7 @@ fn queue_panel(app: &App, ui: &mut Ui, resizable: bool, out: &mut Vec<Action>) {
             out.push(Action::QueueWidth(QUEUE_WIDTH_DEFAULT));
         }
     }
-    queue_contents(app, ui, if resizable { PANEL } else { BASE }, out);
+    queue_contents(app, ui, if resizable { theme().panel } else { theme().base }, out);
     let collapse_slot = panel_toggle_slot(area.top(), area.right());
     if panel_toggle(
         ui,
@@ -6021,13 +6389,14 @@ fn queue_contents(app: &App, ui: &mut Ui, floor: Color32, out: &mut Vec<Action>)
         "queue-glow",
         tint,
         floor,
-        if floor == BASE { AMBIENT_LUMINANCE } else { SIDE_LUMINANCE },
+        if floor == theme().base { AMBIENT_LUMINANCE } else { SIDE_LUMINANCE },
     );
     let haze = Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height())));
-    if floor == BASE {
-        canopy(ui.painter(), haze, glow);
+    if floor != theme().base || theme().finish == Finish::Glass {
+        let top = glow.lerp_to_gamma(floor, theme().calm);
+        pane(ui.painter(), area, |at| top.lerp_to_gamma(floor, at.y));
     } else {
-        surface(ui, glow.lerp_to_gamma(floor, PANEL_TINT_REST), floor);
+        canopy(ui.painter(), haze, glow);
     }
     let Some(item) = app.now_playing() else {
         Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
@@ -6060,17 +6429,17 @@ fn queue_contents(app: &App, ui: &mut Ui, floor: Color32, out: &mut Vec<Action>)
             Align2::CENTER_CENTER,
             icon::ARROWS_OUT_SIMPLE,
             glyph(22.0),
-            TEXT.gamma_multiply(lift),
+            theme().text.gamma_multiply(lift),
         );
         describe(&cover, "Now playing");
         if cover.clicked() {
             out.push(Action::Expand(true));
         }
         let left = art.right() + 16.0;
-        let title = fit(ui, &item.title, display(25.0), TEXT, head.right() - left, 2);
+        let title = fit(ui, &item.title, display(25.0), theme().text, head.right() - left, 2);
         let top = head.center().y - (title.size().y + 22.0) / 2.0;
         let below = pos2(left, top + title.size().y + 12.0);
-        ui.painter().galley(pos2(left, top), title, TEXT);
+        ui.painter().galley(pos2(left, top), title, theme().text);
         byline(ui, out, item, Id::new("queue-artist"), below, sans(13.0), head.right() - left);
     });
     ui.add_space(26.0);
@@ -6092,16 +6461,20 @@ fn queue_contents(app: &App, ui: &mut Ui, floor: Color32, out: &mut Vec<Action>)
 }
 
 fn tab(ui: &Ui, at: Pos2, text: &str, active: bool) -> Response {
-    let galley = fit(ui, text, display(23.0), TEXT, 160.0, 1);
+    let galley = fit(ui, text, display(23.0), theme().text, 160.0, 1);
     let rect = Rect::from_min_size(at, vec2(galley.size().x + 24.0, 36.0));
     let response = ui.interact(rect, Id::new(("tab", text)), Sense::click());
     let hover = hover_of(ui, &response);
     ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.06 * hover));
-    let ink = if active { TEXT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+    let ink = if active {
+        theme().text
+    } else {
+        MUTED.lerp_to_gamma(theme().text, hover)
+    };
     centered_galley(ui, rect, galley, ink);
     if active {
         let line = Rect::from_min_max(rect.left_bottom() + vec2(12.0, -2.0), rect.right_bottom() - vec2(12.0, 0.0));
-        ui.painter().rect_filled(line, 1.0, ACCENT);
+        ui.painter().rect_filled(line, 1.0, theme().accent);
     }
     describe(&response, text);
     response
@@ -6207,17 +6580,17 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             continue;
         }
         let layout = |ui: &Ui| {
-            let galley = fit(ui, line, bold(LYRIC_SIZE), TEXT, width, 4);
+            let galley = fit(ui, line, bold(LYRIC_SIZE), theme().text, width, 4);
             let reading = lyrics
                 .romanized
                 .get(index)
                 .and_then(Option::as_deref)
                 .filter(|_| romanized)
-                .map(|reading| fit(ui, reading, sans(15.0), TEXT, width, 3));
+                .map(|reading| fit(ui, reading, sans(15.0), theme().text, width, 3));
             let meaning = translations
                 .and_then(|lines| lines.get(index))
                 .and_then(Option::as_deref)
-                .map(|meaning| fit(ui, meaning, sans(15.0), TEXT, width, 3));
+                .map(|meaning| fit(ui, meaning, sans(15.0), theme().text, width, 3));
             let height = galley.size().y
                 + reading.as_ref().map_or(0.0, |reading| reading.size().y + 2.0)
                 + meaning.as_ref().map_or(0.0, |meaning| meaning.size().y + 2.0)
@@ -6251,7 +6624,9 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             .animate_bool_with_time(response.id.with("lit"), current || !lyrics.synced, 0.25);
         let hover = hover_of(ui, &response);
         let edge = ((rect.center().y - view.top()) / LYRIC_FADE).min((view.bottom() - rect.center().y) / LYRIC_FADE);
-        let ink = TEXT.gamma_multiply((LYRIC_DIM + (1.0 - LYRIC_DIM) * lit.max(0.5 * hover)) * edge.clamp(0.0, 1.0));
+        let ink = theme()
+            .text
+            .gamma_multiply((LYRIC_DIM + (1.0 - LYRIC_DIM) * lit.max(0.5 * hover)) * edge.clamp(0.0, 1.0));
         ui.painter().galley_with_override_text_color(rect.min + vec2(0.0, 7.0), galley, ink);
         if let Some(reading) = reading {
             let tone = ink.gamma_multiply(0.7);
@@ -6290,21 +6665,21 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             }
             .as_shape(pill, 18.0),
         );
-        painter.rect_filled(pill, 18.0, FLOATING.lerp_to_gamma(Color32::WHITE, 0.06 * hover));
+        painter.rect_filled(pill, 18.0, theme().floating.lerp_to_gamma(Color32::WHITE, 0.06 * hover));
         painter.rect_stroke(pill, 18.0, Stroke::new(1.0, veil(0.12)), StrokeKind::Inside);
         painter.text(
             pill.center() + vec2(8.0, 0.0),
             Align2::CENTER_CENTER,
             "Follow lyrics",
             medium(13.5),
-            TEXT,
+            theme().text,
         );
         painter.text(
             pill.left_center() + vec2(18.0, 0.0),
             Align2::CENTER_CENTER,
             icon::CARET_DOWN,
             glyph(14.0),
-            ACCENT,
+            theme().accent,
         );
         point_at(&response);
         describe(&response, "Follow lyrics");
@@ -6432,10 +6807,13 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
             row.set_opacity(0.55);
         }
         if is_current {
-            ui.painter()
-                .rect_filled(slot.expand2(vec2(8.0, 0.0)), ROW_RADIUS, ACCENT.gamma_multiply(0.14 + 0.08 * hover));
+            ui.painter().rect_filled(
+                slot.expand2(vec2(8.0, 0.0)),
+                ROW_RADIUS,
+                theme().accent.gamma_multiply(0.14 + 0.08 * hover),
+            );
         }
-        let ink = if is_current { playing_ink() } else { TEXT };
+        let ink = if is_current { playing_ink() } else { theme().text };
         let (below, width) = queue_row(&row, &app.art, app.saved.covers.of(item), &item.title, slot, hover, ink);
         if is_current {
             ui.painter().rect_filled(queue_cover(slot), 5.0, shade(0.6));
@@ -6489,16 +6867,16 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
         color: shade(0.5),
     };
     ghost.painter().add(shadow.as_shape(plate, ROW_RADIUS));
-    ghost.painter().rect_filled(plate, ROW_RADIUS, FLOATING);
+    ghost.painter().rect_filled(plate, ROW_RADIUS, theme().floating);
     let item = &queue[from];
-    let (below, width) = queue_row(&ghost, &app.art, app.saved.covers.of(item), &item.title, lifted, 0.0, TEXT);
+    let (below, width) = queue_row(&ghost, &app.art, app.saved.covers.of(item), &item.title, lifted, 0.0, theme().text);
     label(&ghost, below, Align2::LEFT_CENTER, &item.subtitle, sans(12.5), MUTED, width);
     true
 }
 
 fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     let area = ui.max_rect();
-    let Some(item) = app.now_playing() else { return PANEL };
+    let Some(item) = app.now_playing() else { return theme().panel };
     let shown = entrance(ui, Id::new("now-playing"));
     ui.set_opacity(shown);
     let cover = app.saved.covers.of(item);
@@ -6507,9 +6885,11 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     let side = (stage.width() - 96.0).min(stage.height() - 230.0).clamp(120.0, STAGE_ART);
     let tint = |size: f32| app.art.get(ui.ctx(), cover, size).map(|picture| picture.tint);
     let stage_tint = tint(side).or_else(|| tint(BAR_ART));
-    let glow = mood(ui, "stage", stage_tint, PANEL, STAGE_LUMINANCE);
-    let halo = mood(ui, "stage-halo", stage_tint, PANEL, WASH_LUMINANCE);
-    wash(ui.painter(), area, glow, PANEL);
+    let glow = mood(ui, "stage", stage_tint, theme().panel, STAGE_LUMINANCE);
+    let halo = mood(ui, "stage-halo", stage_tint, theme().panel, WASH_LUMINANCE);
+    if theme().finish != Finish::Glass {
+        wash(ui.painter(), area, glow, theme().panel);
+    }
 
     let close = Rect::from_center_size(area.min + vec2(44.0, 42.0), Vec2::splat(38.0));
     if icon_button(ui, close, Id::new("stage-close"), icon::CARET_DOWN, glyph(19.0), MUTED, "Collapse").clicked() {
@@ -6531,7 +6911,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     let artist = centered(&item.subtitle, sans(16.0), MUTED, 1);
     let room = stage.height() - side - artist.size().y - 110.0;
     let title = headline(ui, &item.title, text_width, room, |size| {
-        centered(&item.title, display(size), TEXT, 2)
+        centered(&item.title, display(size), theme().text, 2)
     });
     let block = side + 30.0 + title.size().y + 8.0 + artist.size().y;
     let top = (stage.center().y - block / 2.0).max(stage.top() + 56.0);
@@ -6553,7 +6933,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     artwork(ui, &app.art, cover, art, 24.0);
     let below = art.bottom() + 30.0;
     let lower = below + title.size().y + 8.0;
-    ui.painter().galley(pos2(stage.center().x, below), title, TEXT);
+    ui.painter().galley(pos2(stage.center().x, below), title, theme().text);
     let origin = pos2(stage.center().x, lower);
     ui.painter().galley(origin, artist.clone(), MUTED);
     artist_links(ui, out, item, Id::new("stage-artist"), origin, &artist, &item.subtitle);
@@ -6562,7 +6942,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
         pos2(stage.right(), area.top() + 24.0),
         pos2(area.right() - 24.0, area.bottom() - 12.0),
     );
-    ui.painter().rect_filled(card, SPREAD_RADIUS, shade(0.28));
+    pane(ui.painter(), card, |_| shade(0.28));
     let lyrics = app.saved.lyrics_open;
     let mut at = card.min + vec2(14.0, 14.0);
     for (text, shows_lyrics) in [("Queue", false), ("Lyrics", true)] {
@@ -6595,7 +6975,10 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
                 }
             });
         });
-    PANEL.lerp_to_gamma(glow, shown)
+    if theme().finish == Finish::Glass {
+        return theme().base;
+    }
+    theme().panel.lerp_to_gamma(glow, shown)
 }
 
 fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
@@ -6607,12 +6990,8 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     let tint = cover
         .and_then(|cover| app.art.get(ui.ctx(), cover, BAR_ART))
         .map(|picture| picture.tint);
-    let near = mood(ui, "bar-cover", tint, BAR_SURFACE, WASH_LUMINANCE).lerp_to_gamma(BAR_SURFACE, PANEL_TINT_REST);
-    rounded(ui.painter(), bar, [SURFACE_RADIUS; 4], |at| {
-        near.lerp_to_gamma(BAR_SURFACE, (at.x * 1.8).min(1.0))
-    });
-    ui.painter()
-        .rect_stroke(bar, SURFACE_RADIUS, Stroke::new(1.0, veil(0.08)), StrokeKind::Inside);
+    let near = mood(ui, "bar-cover", tint, theme().bar, WASH_LUMINANCE).lerp_to_gamma(theme().bar, theme().calm);
+    pane(ui.painter(), bar, |at| near.lerp_to_gamma(theme().bar, (at.x * 1.8).min(1.0)));
     let backdrop = ui.interact(bar, Id::new("bar-backdrop"), Sense::CLICK);
     if backdrop.clicked() && item.is_some() {
         out.push(Action::Expand(!app.expanded));
@@ -6665,7 +7044,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
                 Align2::LEFT_CENTER,
                 &item.title,
                 display(20.0),
-                TEXT,
+                theme().text,
                 width,
             );
             let reach = left + fit(ui, &item.subtitle, sans(12.5), MUTED, width, 1).size().x;
@@ -6674,8 +7053,13 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
             let lift = hover_of(ui, &open);
             let symbol = if app.expanded { icon::CARET_DOWN } else { icon::CARET_UP };
             ui.painter().rect_filled(art, ART_RADIUS, shade(0.55 * lift));
-            ui.painter()
-                .text(art.center(), Align2::CENTER_CENTER, symbol, glyph(20.0), TEXT.gamma_multiply(lift));
+            ui.painter().text(
+                art.center(),
+                Align2::CENTER_CENTER,
+                symbol,
+                glyph(20.0),
+                theme().text.gamma_multiply(lift),
+            );
             focus_ring(ui, &open, art, ART_RADIUS);
             describe(&open, "Now playing");
             if open.clicked() {
@@ -6686,7 +7070,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
             let liked = app.saved.liked.iter().any(|liked| liked.video_id == item.video_id);
             let slot = Rect::from_center_size(pos2(title.right().max(artist.right()) + 26.0, mid), Vec2::splat(34.0));
             let (font, color, hint) = if liked {
-                (solid(17.0), ACCENT, "Remove from Liked songs")
+                (solid(17.0), theme().accent, "Remove from Liked songs")
             } else {
                 (glyph(17.0), MUTED, "Add to Liked songs")
             };
@@ -6770,7 +7154,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     }
     if busy {
         egui::Spinner::new()
-            .color(ON_ACCENT)
+            .color(theme().on_accent)
             .paint_at(ui, Rect::from_center_size(center, Vec2::splat(18.0)));
     }
     let name = if failed {
@@ -6804,11 +7188,11 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
                 FAINT.gamma_multiply(0.75),
             );
             response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, false, hint));
-        } else if icon_button(ui, slot, Id::new(id), symbol, solid(18.0), TEXT, hint).clicked() {
+        } else if icon_button(ui, slot, Id::new(id), symbol, solid(18.0), theme().text, hint).clicked() {
             out.push(action);
         }
     }
-    let shuffle = if app.saved.shuffle { ACCENT } else { MUTED };
+    let shuffle = if app.saved.shuffle { theme().accent } else { MUTED };
     if icon_button(
         ui,
         around(-104.0, 34.0),
@@ -6825,8 +7209,8 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     engaged(ui, around(-104.0, 34.0), app.saved.shuffle);
     let (symbol, repeat, hint) = match app.saved.repeat {
         Repeat::Off => (icon::REPEAT, MUTED, "Repeat"),
-        Repeat::All => (icon::REPEAT, ACCENT, "Repeat one"),
-        Repeat::One => (icon::REPEAT_ONCE, ACCENT, "Stop repeating"),
+        Repeat::All => (icon::REPEAT, theme().accent, "Repeat one"),
+        Repeat::One => (icon::REPEAT_ONCE, theme().accent, "Stop repeating"),
     };
     if icon_button(ui, around(104.0, 34.0), Id::new("bar-repeat"), symbol, glyph(17.0), repeat, hint).clicked() {
         out.push(Action::CycleRepeat);
@@ -6858,8 +7242,8 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     let line = Rect::from_center_size(track.center(), vec2(track.width(), 3.0 + grip));
     let level = Rect::from_min_size(line.min, vec2(line.width() * volume, line.height()));
     ui.painter().rect_filled(line, 2.0, veil(0.14));
-    ui.painter().rect_filled(level, 2.0, MUTED.lerp_to_gamma(ACCENT, grip));
-    playhead(ui.painter(), pos2(level.right(), mid), grip, TEXT);
+    ui.painter().rect_filled(level, 2.0, MUTED.lerp_to_gamma(theme().accent, grip));
+    playhead(ui.painter(), pos2(level.right(), mid), grip, theme().text);
     let percent = format!("{:.0}%", volume * 100.0);
     let tip = pos2(level.right(), mid - 16.0);
     value_bubble(ui.ctx(), Id::new("volume-level"), tip, percent, grip);
@@ -6891,7 +7275,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     }
     right -= 38.0;
     let queue_open = app.queue_shown() && !queue_dismissed(ui.ctx());
-    let queue = if queue_open { ACCENT } else { MUTED };
+    let queue = if queue_open { theme().accent } else { MUTED };
     if icon_button(
         ui,
         Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0)),
@@ -6914,7 +7298,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
         Id::new("bar-lyrics"),
         icon::SUBTITLES,
         glyph(18.0),
-        if singing { ACCENT } else { MUTED },
+        if singing { theme().accent } else { MUTED },
         "Lyrics",
     )
     .clicked()
@@ -6926,11 +7310,12 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     right = sleep_button(app, ui, right - 21.0, mid, out) - 13.0;
     if duration > 0 {
         let total = ui.painter().layout_no_wrap(format!("  /  {}", clock(duration)), sans(12.5), MUTED);
-        let elapsed = ui.painter().layout_no_wrap(clock(position), medium(12.5), TEXT);
+        let elapsed = ui.painter().layout_no_wrap(clock(position), medium(12.5), theme().text);
         let start = right - total.size().x - elapsed.size().x;
         if start > center.x + BAR_CENTER_CLEARANCE {
             let split = right - total.size().x;
-            ui.painter().galley(pos2(start, mid - elapsed.size().y / 2.0), elapsed, TEXT);
+            ui.painter()
+                .galley(pos2(start, mid - elapsed.size().y / 2.0), elapsed, theme().text);
             ui.painter().galley(pos2(split, mid - total.size().y / 2.0), total, MUTED);
         }
     }
@@ -6939,26 +7324,31 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
 
 fn engaged(ui: &Ui, slot: Rect, on: bool) {
     if on {
-        ui.painter().circle_filled(slot.center_bottom() - vec2(0.0, 3.5), 1.5, ACCENT);
+        ui.painter()
+            .circle_filled(slot.center_bottom() - vec2(0.0, 3.5), 1.5, theme().accent);
     }
 }
 
 fn sleep_button(app: &App, ui: &mut Ui, edge: f32, mid: f32, out: &mut Vec<Action>) -> f32 {
     let minutes = app.sleep.minutes_left(Instant::now());
     let armed = app.sleep != Sleep::Off;
-    let badge = minutes.map(|minutes| ui.painter().layout_no_wrap(minutes.to_string(), medium(12.5), ACCENT));
+    let badge = minutes.map(|minutes| ui.painter().layout_no_wrap(minutes.to_string(), medium(12.5), theme().accent));
     let width = 34.0 + badge.as_ref().map_or(0.0, |badge| badge.size().x + 2.0);
     let slot = Rect::from_min_size(pos2(edge - width, mid - 17.0), vec2(width, 34.0));
     let response = ui.interact(slot, Id::new("bar-sleep"), Sense::click());
     let hover = hover_of(ui, &response);
     let squeeze = press(ui, &response);
     ui.painter().rect_filled(scaled(slot, squeeze), 17.0, veil(0.09 * hover));
-    let tint = if armed { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+    let tint = if armed {
+        theme().accent
+    } else {
+        MUTED.lerp_to_gamma(theme().text, hover)
+    };
     let symbol = if armed { icon::MOON_STARS } else { icon::MOON };
     pressed_symbol(ui, pos2(slot.left() + 17.0, mid), symbol, glyph(18.0), tint, squeeze);
     if let Some(badge) = badge {
         ui.painter()
-            .galley(pos2(slot.left() + 31.0, mid - badge.size().y / 2.0), badge, ACCENT);
+            .galley(pos2(slot.left() + 31.0, mid - badge.size().y / 2.0), badge, theme().accent);
     }
     focus_ring(ui, &response, slot, 17.0);
     describe(&response, "Sleep timer");
@@ -6973,7 +7363,15 @@ fn sleep_button(app: &App, ui: &mut Ui, edge: f32, mid: f32, out: &mut Vec<Actio
         }
         let at_end = app.sleep == Sleep::EndOfSong;
         let symbol = if at_end { icon::CHECK } else { icon::MUSIC_NOTE };
-        if menu_row(ui, symbol, glyph(16.0), if at_end { ACCENT } else { MUTED }, "End of this song").clicked() {
+        if menu_row(
+            ui,
+            symbol,
+            glyph(16.0),
+            if at_end { theme().accent } else { MUTED },
+            "End of this song",
+        )
+        .clicked()
+        {
             choice = Some(SleepChoice::EndOfSong);
         }
         if armed {
@@ -7005,8 +7403,8 @@ fn paint_scrubber(ctx: &egui::Context, scrub: &Scrub) {
             pos2(across(to), scrub.bar.top() + height / 2.0),
         )
     };
-    painter.rect_filled(span(0.0, 1.0), height / 2.0, TRACK);
-    painter.rect_filled(span(0.0, scrub.buffered), height / 2.0, TRACK_BUFFERED);
+    painter.rect_filled(span(0.0, 1.0), height / 2.0, theme().track);
+    painter.rect_filled(span(0.0, scrub.buffered), height / 2.0, theme().track_buffered);
     if let Some((aim, _)) = scrub.aim.filter(|(aim, _)| *aim > scrub.played) {
         painter.rect_filled(span(scrub.played, aim), height / 2.0, veil(0.18 * scrub.hover));
     }
@@ -7015,7 +7413,12 @@ fn paint_scrubber(ctx: &egui::Context, scrub: &Scrub) {
         rounded(&painter, played, [height / 2.0; 4], |at| tide(at.x));
     }
     let room = scrub.bar.x_range().shrink(PLAYHEAD_HELD / 2.0);
-    playhead(&painter, pos2(room.clamp(across(scrub.played)), scrub.bar.top()), scrub.hover, TEXT);
+    playhead(
+        &painter,
+        pos2(room.clamp(across(scrub.played)), scrub.bar.top()),
+        scrub.hover,
+        theme().text,
+    );
 
     let Some((fraction, ms)) = scrub.aim else { return };
     let tip = pos2(across(fraction), scrub.bar.top() - 14.0);
@@ -7029,14 +7432,20 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -(BAR_HEIGHT + 22.0)))
         .interactable(notice.action.is_some())
         .show(ctx, |ui| {
-            let text = fit(ui, &notice.text, medium(13.5), PANEL, 420.0, 2);
-            let button = notice.action.as_ref().map(|(name, _)| fit(ui, name, bold(13.0), TEXT, 160.0, 1));
+            let text = fit(ui, &notice.text, medium(13.5), theme().panel, 420.0, 2);
+            let button = notice
+                .action
+                .as_ref()
+                .map(|(name, _)| fit(ui, name, bold(13.0), theme().text, 160.0, 1));
             let button_width = button.as_ref().map_or(0.0, |name| name.size().x + 28.0 + 14.0);
             let height = (text.size().y + 24.0).max(44.0);
             let (toast, _) = ui.allocate_exact_size(vec2(20.0 + text.size().x + button_width + 20.0, height), Sense::hover());
-            ui.painter().rect_filled(toast, 22.0, TEXT);
-            ui.painter()
-                .galley(pos2(toast.left() + 20.0, toast.center().y - text.size().y / 2.0), text, PANEL);
+            ui.painter().rect_filled(toast, 22.0, theme().text);
+            ui.painter().galley(
+                pos2(toast.left() + 20.0, toast.center().y - text.size().y / 2.0),
+                text,
+                theme().panel,
+            );
             let (Some(name), Some((hint, action))) = (button, &notice.action) else {
                 return;
             };
@@ -7046,8 +7455,9 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             );
             let response = ui.interact(slot, Id::new("notice-action"), Sense::click());
             let hover = hover_of(ui, &response);
-            ui.painter().rect_filled(slot, 15.0, PANEL.lerp_to_gamma(ACCENT, hover));
-            let ink = TEXT.lerp_to_gamma(ON_ACCENT, hover);
+            ui.painter()
+                .rect_filled(slot, 15.0, theme().panel.lerp_to_gamma(theme().accent, hover));
+            let ink = theme().text.lerp_to_gamma(theme().on_accent, hover);
             ui.painter()
                 .galley_with_override_text_color(slot.center() - name.size() / 2.0, name, ink);
             describe(&response, hint);
@@ -7066,7 +7476,7 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         .anchor(Align2::LEFT_BOTTOM, vec2(12.0, -(BAR_HEIGHT + ACCOUNT_HEIGHT + 8.0)))
         .show(ctx, |ui| {
             Frame::new()
-                .fill(FLOATING)
+                .fill(theme().floating)
                 .stroke(Stroke::new(1.0, veil(0.1)))
                 .corner_radius(12)
                 .inner_margin(Margin::same(16))
@@ -7080,7 +7490,7 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
                         Align2::LEFT_CENTER,
                         &title,
                         bold(14.0),
-                        TEXT,
+                        theme().text,
                         NOTES_WIDTH - 32.0,
                     );
                     let slot = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), Vec2::splat(28.0));
@@ -7285,11 +7695,23 @@ mod tests {
     fn keeps_the_now_playing_tint_dark_enough_for_white_text() {
         let contrast = |ink: Color32, paper: Color32| (luminance(ink) + 0.05) / (luminance(paper) + 0.05);
         let pale = rgb(0x86917F);
-        assert!(contrast(TEXT, pale) < 3.0);
+        assert!(contrast(theme().text, pale) < 3.0);
         let tint = dimmed(pale, STAGE_LUMINANCE);
-        assert!(contrast(TEXT, tint) > 4.5);
+        assert!(contrast(theme().text, tint) > 4.5);
         assert!(tint.g() > tint.r() && tint.r() > tint.b());
-        assert_eq!(dimmed(PANEL, STAGE_LUMINANCE), PANEL);
+        assert_eq!(dimmed(theme().panel, STAGE_LUMINANCE), theme().panel);
+    }
+
+    #[test]
+    fn glass_keeps_text_readable_over_a_white_cover() {
+        let look = &THEMES[0];
+        let over = |back: Color32, front: Color32, share: f32| back.lerp_to_gamma(front, share);
+        for corner in look.corners {
+            let cover = over(corner, Color32::WHITE, GLASS_COVER);
+            let paper = over(over(cover, look.base, 0.42), Color32::WHITE, 0.11);
+            let contrast = (luminance(look.text) + 0.05) / (luminance(paper) + 0.05);
+            assert!(contrast >= 4.5, "{contrast}");
+        }
     }
 
     #[test]
@@ -7314,19 +7736,21 @@ mod tests {
             Some(rgb(0xE6AA28)),
             Some(rgb(0x141518)),
         ];
-        for tint in tints {
-            for (floor, brightness) in [
-                (BASE, AMBIENT_LUMINANCE),
-                (PANEL, SIDE_LUMINANCE),
-                (PANEL, WASH_LUMINANCE),
-                (BAR_SURFACE, SIDE_LUMINANCE),
-                (BAR_SURFACE, WASH_LUMINANCE),
-                (RAISED, WASH_LUMINANCE),
-            ] {
-                let paper = mood_target(tint, floor, brightness);
-                assert!(contrast(TEXT, paper) >= 7.0, "{tint:?} text");
-                assert!(contrast(over(MUTED, paper), paper) >= 4.5, "{tint:?} muted");
-                assert!(contrast(ACCENT, paper) >= 3.0, "{tint:?} accent");
+        for look in &THEMES {
+            for tint in tints {
+                for (floor, brightness) in [
+                    (look.base, AMBIENT_LUMINANCE),
+                    (look.panel, SIDE_LUMINANCE),
+                    (look.panel, WASH_LUMINANCE),
+                    (look.bar, SIDE_LUMINANCE),
+                    (look.bar, WASH_LUMINANCE),
+                    (look.raised, WASH_LUMINANCE),
+                ] {
+                    let paper = mood_target(tint, floor, brightness);
+                    assert!(contrast(look.text, paper) >= 7.0, "{tint:?} text");
+                    assert!(contrast(over(MUTED, paper), paper) >= 4.5, "{tint:?} muted");
+                    assert!(contrast(look.accent, paper) >= 3.0, "{tint:?} accent");
+                }
             }
         }
     }
@@ -7349,12 +7773,12 @@ mod tests {
 
     #[test]
     fn lead_text_stays_readable_over_a_white_cover() {
-        let paper = mood_target(Some(Color32::WHITE), RAISED, WASH_LUMINANCE);
+        let paper = mood_target(Some(Color32::WHITE), theme().raised, WASH_LUMINANCE);
         let behind = |overlap: f32| Color32::WHITE.lerp_to_gamma(paper, 1.0 - overlap / SPREAD_FADE);
         let contrast = |ink: Color32, paper: Color32| (luminance(ink) + 0.05) / (luminance(paper) + 0.05);
         let line = behind(SPREAD_LINE_OVERLAP);
         let muted = line.lerp_to_gamma(Color32::WHITE, MUTED.a() as f32 / 255.0);
-        assert!(contrast(TEXT, behind(SPREAD_TITLE_OVERLAP)) >= 3.0);
+        assert!(contrast(theme().text, behind(SPREAD_TITLE_OVERLAP)) >= 3.0);
         assert!(contrast(muted, line) >= 4.5);
     }
 
@@ -7379,7 +7803,7 @@ mod tests {
                 .chars()
                 .filter(|c| ctx.fonts_mut(|fonts| fonts.has_glyph(&sans(16.0), *c)))
                 .collect();
-            let galley = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.clone(), sans(16.0), TEXT));
+            let galley = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.clone(), sans(16.0), theme().text));
             let blank = galley
                 .rows
                 .iter()
