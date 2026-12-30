@@ -1,4 +1,2 @@
-- A whole new look: Rain room, Night harbour and Afterglow are painted scenes with gentle movement
-- New moon logo and a friendlier font
-- In Rain room, the song you are playing looks like a printed photo
-- Midnight is still here as the plain style. Change styles in Settings
+- New plugin: Nightcore plays songs faster and higher, and you choose how fast
+- The wave button in the player bar now goes from Slowed + reverb to Nightcore and back to normal

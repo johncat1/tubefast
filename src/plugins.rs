@@ -4,6 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CROSSFADE_LONGEST: f32 = 10.0;
 const CROSSFADE_SHORTEST: f32 = 1.0;
+const NIGHTCORE_SLOWEST: f32 = 1.1;
+const NIGHTCORE_FASTEST: f32 = 1.4;
 pub const DISLIKES_KEPT: usize = 5000;
 
 static SPENT: AtomicU64 = AtomicU64::new(0);
@@ -33,6 +35,8 @@ pub fn be_frugal(on: bool) -> bool {
 #[serde(default)]
 pub struct Plugins {
     pub slowed: bool,
+    pub nightcore: bool,
+    pub nightcore_level: f32,
     pub reverb: bool,
     pub reverb_amount: f32,
     pub auto_sound: bool,
@@ -56,6 +60,8 @@ impl Default for Plugins {
     fn default() -> Self {
         Self {
             slowed: false,
+            nightcore: false,
+            nightcore_level: 0.5,
             reverb: false,
             reverb_amount: 0.3,
             auto_sound: false,
@@ -84,6 +90,8 @@ impl Plugins {
         self.rain = sound(self.rain, usual.rain);
         self.waves = sound(self.waves, usual.waves);
         self.reverb_amount = sound(self.reverb_amount, usual.reverb_amount);
+        self.nightcore_level = sound(self.nightcore_level, usual.nightcore_level);
+        self.nightcore &= !self.slowed;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);
         self.game_level = sound(self.game_level, usual.game_level);
         self.crossfade_seconds = if self.crossfade_seconds.is_finite() {
@@ -92,6 +100,18 @@ impl Plugins {
             usual.crossfade_seconds
         };
         self
+    }
+
+    pub fn nightcore_speed(&self) -> f32 {
+        NIGHTCORE_SLOWEST + (NIGHTCORE_FASTEST - NIGHTCORE_SLOWEST) * self.nightcore_level
+    }
+
+    pub fn next_speed(&self) -> Self {
+        Self {
+            slowed: !self.slowed && !self.nightcore,
+            nightcore: self.slowed,
+            ..self.clone()
+        }
     }
 
     pub fn crossfade_length(&self) -> Duration {
@@ -140,6 +160,14 @@ impl DataUsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_speed_button_goes_slowed_then_nightcore_then_normal() {
+        let states = std::iter::successors(Some(Plugins::default()), |plugins| Some(plugins.next_speed().sanitized()));
+        let seen: Vec<_> = states.take(4).map(|plugins| (plugins.slowed, plugins.nightcore)).collect();
+        assert_eq!(seen, [(false, false), (true, false), (false, true), (false, false)]);
+        assert!((Plugins::default().nightcore_speed() - 1.25).abs() < 1e-6);
+    }
 
     #[test]
     fn odd_saved_values_become_usable_ones() {

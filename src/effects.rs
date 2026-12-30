@@ -6,6 +6,7 @@ use std::time::Duration;
 
 pub const BANDS: usize = 28;
 const SLOWED_SPEED: f32 = 0.85;
+const USUAL_SPEED: u32 = 1000;
 const FULL: u32 = 1000;
 const BLOCK: usize = 512;
 const WINDOW: usize = 1024;
@@ -36,6 +37,7 @@ const QUIETEST_DB: f32 = -62.0;
 
 pub struct Controls {
     slowed: AtomicBool,
+    nightcore: AtomicU32,
     reverb: AtomicU32,
     polish: AtomicU32,
     rain: AtomicU32,
@@ -50,6 +52,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             slowed: AtomicBool::new(false),
+            nightcore: AtomicU32::new(USUAL_SPEED),
             reverb: AtomicU32::new(0),
             polish: AtomicU32::new(0),
             rain: AtomicU32::new(0),
@@ -69,6 +72,19 @@ fn thousandths(level: f32) -> u32 {
 impl Controls {
     pub fn set_slowed(&self, slowed: bool) {
         self.slowed.store(slowed, Relaxed);
+    }
+
+    pub fn set_nightcore(&self, speed: Option<f32>) {
+        let speed = speed.map_or(USUAL_SPEED, |speed| (speed * USUAL_SPEED as f32).round() as u32);
+        self.nightcore.store(speed, Relaxed);
+    }
+
+    fn speed(&self) -> f32 {
+        if self.slowed.load(Relaxed) {
+            SLOWED_SPEED
+        } else {
+            self.nightcore.load(Relaxed) as f32 / USUAL_SPEED as f32
+        }
     }
 
     pub fn set_reverb(&self, amount: f32) {
@@ -614,12 +630,7 @@ impl<S: Source> Source for Effects<S> {
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        let rate = self.inner.sample_rate();
-        if self.controls.slowed.load(Relaxed) {
-            (rate as f32 * SLOWED_SPEED) as u32
-        } else {
-            rate
-        }
+        (self.inner.sample_rate() as f32 * self.controls.speed()) as u32
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -671,6 +682,19 @@ mod tests {
         assert_eq!(heard.len(), song.len());
         assert!(loudness(&heard[50_000..56_000]) > 0.001);
         assert!(heard.iter().all(|sample| sample.is_finite() && sample.abs() < 1.5));
+    }
+
+    #[test]
+    fn nightcore_plays_faster_and_higher_without_touching_the_song() {
+        let controls = Arc::new(Controls::default());
+        controls.set_nightcore(Some(1.25));
+        let song = tone(440.0, 24_000);
+        let effects = Effects::new(SamplesBuffer::new(2, RATE, song.clone()), controls.clone());
+        assert_eq!(effects.sample_rate(), 60_000);
+        controls.set_nightcore(None);
+        assert_eq!(effects.sample_rate(), RATE);
+        controls.set_nightcore(Some(1.25));
+        assert_eq!(effects.collect::<Vec<f32>>(), song);
     }
 
     #[test]

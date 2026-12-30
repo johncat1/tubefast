@@ -13,7 +13,7 @@ use crate::library::{
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
-use crate::plugins::{self, CROSSFADE_LONGEST, Plugins};
+use crate::plugins::{self, CROSSFADE_LONGEST};
 use crate::scale;
 use crate::scene::{self, Scene};
 use crate::translate;
@@ -4947,6 +4947,22 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         rows: 0,
     };
     slowed.show(ui, &mut next.slowed, |_, _| {});
+    let nightcore = Plug {
+        title: "Nightcore",
+        symbol: icon::LIGHTNING,
+        text: "Faster and higher, for more energy",
+        rows: 1,
+    };
+    let speed = format!("{:.2}x", next.nightcore_speed());
+    let level = &mut next.nightcore_level;
+    nightcore.show(ui, &mut next.nightcore, |ui, size| {
+        if let Some(moved) = amount_row(ui, size, icon::GAUGE, "Speed", (*level, &speed), true) {
+            *level = moved;
+        }
+    });
+    if next.slowed && next.nightcore {
+        (next.slowed, next.nightcore) = (!now.slowed, !now.nightcore);
+    }
     let reverb = Plug {
         title: "Reverb",
         symbol: icon::SPEAKER_HIFI,
@@ -7770,16 +7786,18 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     }
     engaged(ui, Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0)), singing);
     right -= 38.0;
-    let slowed = app.saved.plugins.slowed;
+    let plugins = &app.saved.plugins;
+    let (symbol, changed, tip) = match (plugins.slowed, plugins.nightcore) {
+        (true, _) => (icon::WAVES, true, "Slowed + reverb (click for Nightcore)"),
+        (_, true) => (icon::LIGHTNING, true, "Nightcore (click for normal speed)"),
+        _ => (icon::WAVES, false, "Slowed + reverb"),
+    };
     let slot = Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0));
-    let tone = if slowed { theme().accent } else { MUTED };
-    if icon_button(ui, slot, Id::new("bar-slowed"), icon::WAVES, glyph(18.0), tone, "Slowed + reverb").clicked() {
-        out.push(Action::Plugins(Plugins {
-            slowed: !slowed,
-            ..app.saved.plugins.clone()
-        }));
+    let tone = if changed { theme().accent } else { MUTED };
+    if icon_button(ui, slot, Id::new("bar-slowed"), symbol, glyph(18.0), tone, tip).clicked() {
+        out.push(Action::Plugins(plugins.next_speed()));
     }
-    engaged(ui, slot, slowed);
+    engaged(ui, slot, changed);
     right = sleep_button(app, ui, right - 21.0, mid, out) - 13.0;
     if duration > 0 {
         let total = ui.painter().layout_no_wrap(format!("  /  {}", clock(duration)), sans(12.5), MUTED);

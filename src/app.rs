@@ -1615,6 +1615,7 @@ impl App {
     fn tune_with(&mut self, playback: &mut Playback) {
         let plugins = &self.saved.plugins;
         self.effects.set_slowed(plugins.slowed);
+        self.effects.set_nightcore(plugins.nightcore.then(|| plugins.nightcore_speed()));
         self.effects.set_reverb(if plugins.reverb { plugins.reverb_amount } else { 0.0 });
         self.effects
             .set_polish(if plugins.auto_sound { plugins.auto_strength } else { 0.0 });
