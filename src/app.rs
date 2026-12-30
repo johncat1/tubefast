@@ -3,7 +3,7 @@ use crate::auth;
 use crate::cache::Store;
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
-use crate::game::Watch;
+use crate::game::{Watch, Wishes};
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
 use crate::library::{
     self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
@@ -1626,10 +1626,15 @@ impl App {
         }
         let disliked = if plugins.skip_disliked { &self.saved.disliked[..] } else { &[] };
         playback.avoid(disliked.iter().cloned().collect());
-        match (&self.game, plugins.game_mode) {
-            (Some(game), true) => game.set_level(plugins.game_level),
-            (None, true) => self.game = Some(Watch::start(self.effects.clone(), plugins.game_level)),
-            (_, false) => self.game = None,
+        let wishes = Wishes {
+            calm_in_games: plugins.game_mode,
+            quiet_for_others: plugins.smart_volume,
+            level: plugins.game_level,
+        };
+        match &self.game {
+            _ if !wishes.any() => self.game = None,
+            Some(game) => game.wish(wishes),
+            None => self.game = Some(Watch::start(self.effects.clone(), playback.player.status(), wishes)),
         }
         match (&self.remote, plugins.abyss) {
             (None, true) => {

@@ -1,5 +1,2 @@
-- Everything keeps moving whenever you can see Drift, even while you use another window
-- Drift stops drawing when a game or another window covers it completely, or when the screen turns off
-- Pausing lets the audio part of Drift sleep completely
-- Your library is saved only when it changes, not every 30 seconds
-- Long song lists are faster
+- New plugin, Smart volume: your music gets quieter while a video, game or call has sound, then comes back
+- Quick notification sounds and muted apps leave your music alone

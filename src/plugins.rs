@@ -47,6 +47,7 @@ pub struct Plugins {
     pub skip_disliked: bool,
     pub game_mode: bool,
     pub game_level: f32,
+    pub smart_volume: bool,
     pub hotspot_saver: bool,
     pub abyss: bool,
 }
@@ -69,6 +70,7 @@ impl Default for Plugins {
             skip_disliked: true,
             game_mode: false,
             game_level: 0.35,
+            smart_volume: true,
             hotspot_saver: false,
             abyss: true,
         }

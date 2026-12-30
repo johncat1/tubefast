@@ -5007,6 +5007,16 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             *seconds = (1.0 + fraction * steps).round();
         }
     });
+    let smart = Plug {
+        title: "Smart volume",
+        symbol: icon::SPEAKER_LOW,
+        text: "Turns the music down while a video, game or call has sound",
+        rows: 1,
+    };
+    let level = &mut next.game_level;
+    smart.show(ui, &mut next.smart_volume, |ui, size| {
+        level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
+    });
     let weather = Plug {
         title: "Rain mixer",
         symbol: icon::CLOUD_RAIN,
@@ -5028,7 +5038,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let motion = Plug {
         title: "Moving background",
         symbol: icon::WIND,
-        text: "Flows while music plays, and rests when you switch away",
+        text: "Flows while music plays, and rests when you can't see it",
         rows: 0,
     };
     motion.show(ui, &mut next.motion, |_, _| {});
@@ -5047,13 +5057,10 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let game = Plug {
         title: "Game mode",
         symbol: icon::GAME_CONTROLLER,
-        text: "Quieter while Roblox makes sound, and no animations",
-        rows: 1,
+        text: "No animations while Roblox is in front",
+        rows: 0,
     };
-    let level = &mut next.game_level;
-    game.show(ui, &mut next.game_mode, |ui, size| {
-        level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
-    });
+    game.show(ui, &mut next.game_mode, |_, _| {});
     let saver = Plug {
         title: "Hotspot saver",
         symbol: icon::CELL_TOWER,
