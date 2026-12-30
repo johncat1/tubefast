@@ -57,4 +57,4 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 
 1. Bump `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` updates, add new features to the README table, check `RELEASE_NOTES.md`.
 2. PR titled `Tubefast X.Y.Z`, merge.
-3. Push tag `vX.Y.Z` on `master`. `.github/workflows/release.yml` builds all platforms, writes `SHA256SUMS.txt`, publishes the release. The in-app updater picks it up from `releases/latest`.
+3. Push tag `vX.Y.Z` on `master`. `.github/workflows/release.yml` builds Windows x64 and ARM64, writes `SHA256SUMS.txt`, publishes the release. The in-app updater picks it up from `releases/latest`.
