@@ -3203,6 +3203,69 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_looks_the_same_with_and_without_its_hidden_rows() {
+        let pictures = |every_row: bool| {
+            ui::EVERY_ROW.set(every_row);
+            let song = |at: usize| Item {
+                subtitle: format!("Artist {}", at % 7),
+                ..named(&format!("Song {at}"))
+            };
+            let saved = Saved {
+                liked: (0..300).map(song).collect(),
+                plugins: Plugins {
+                    motion: false,
+                    ..Plugins::default()
+                },
+                ..Saved::default()
+            };
+            let mut app = App::offline(saved, None);
+            app.go(Route::Liked);
+            let ctx = egui::Context::default();
+            ui::install(&ctx);
+            let mut pictures = Vec::new();
+            for frame in 0..150 {
+                let turned = match frame {
+                    10..60 => -97.0,
+                    60..90 => -900.0,
+                    100..120 => 333.0,
+                    _ => 0.0,
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))),
+                    time: Some(f64::from(frame) * 0.02),
+                    events: vec![
+                        egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, turned),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..egui::RawInput::default()
+                };
+                let drawn = ctx.run(input, |ctx| drop(ui::draw(&mut app, ctx)));
+                let mut corners = Vec::new();
+                for shape in ctx.tessellate(drawn.shapes, 1.5) {
+                    if let egui::epaint::Primitive::Mesh(mesh) = shape.primitive {
+                        corners.extend(mesh.indices.iter().map(|index| {
+                            let corner = mesh.vertices[*index as usize];
+                            (corner.pos.x.to_bits(), corner.pos.y.to_bits(), corner.color)
+                        }));
+                    }
+                }
+                pictures.push(corners);
+            }
+            pictures
+        };
+        let (whole, trimmed) = (pictures(true), pictures(false));
+        let moved = whole.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(moved > 60, "the list only moved {moved} times");
+        for (frame, (whole, trimmed)) in whole.iter().zip(&trimmed).enumerate() {
+            assert!(whole == trimmed, "frame {frame} differs");
+        }
+    }
+
+    #[test]
     fn an_unreadable_save_is_reported_as_unreadable_instead_of_empty() {
         let storage = stored("(volume: not_a_number");
         assert!(eframe::get_value::<Saved>(&storage, eframe::APP_KEY).is_none());

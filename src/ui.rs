@@ -84,6 +84,7 @@ const NAV_GLIDE: f32 = 0.14;
 const SHELF_SLOT: f32 = 60.0;
 const SHELF_SLEEVE: f32 = 40.0;
 const ROW_HEIGHT: f32 = 56.0;
+const ROWS_BEYOND_VIEW: usize = 4;
 const ROW_RADIUS: f32 = 12.0;
 const ART_RADIUS: f32 = 10.0;
 const HEADLINE_MIN: f32 = 30.0;
@@ -1692,6 +1693,49 @@ fn song_menu(response: &Response, cx: &mut Cx, item: &Item) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static EVERY_ROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn every_row_is_needed(ui: &Ui) -> bool {
+    #[cfg(test)]
+    if EVERY_ROW.get() {
+        return true;
+    }
+    let read_aloud = ui.ctx().accesskit_node_builder(ui.unique_id(), |_| {}).is_some();
+    read_aloud || ui.memory(|memory| memory.focused().is_some())
+}
+
+fn rows_in_view(top: f32, pitch: f32, count: usize, view: egui::Rangef) -> std::ops::Range<usize> {
+    let row_at = |y: f32| ((y - top) / pitch).clamp(0.0, count as f32);
+    let first = (row_at(view.min).floor() as usize).saturating_sub(ROWS_BEYOND_VIEW);
+    let last = (row_at(view.max).ceil() as usize + ROWS_BEYOND_VIEW).min(count);
+    first.min(last)..last
+}
+
+fn skip_rows(ui: &mut Ui, count: usize) {
+    if count > 0 {
+        let gaps = (count - 1) as f32 * ui.spacing().item_spacing.y;
+        ui.skip_ahead_auto_ids(count - 1);
+        ui.allocate_space(vec2(ui.available_width(), count as f32 * ROW_HEIGHT + gaps));
+    }
+}
+
+fn track_rows(ui: &mut Ui, indices: std::ops::Range<usize>, mut row: impl FnMut(&mut Ui, usize)) {
+    let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
+    let drawn = if every_row_is_needed(ui) {
+        0..indices.len()
+    } else {
+        rows_in_view(ui.cursor().top(), pitch, indices.len(), ui.clip_rect().y_range())
+    };
+    skip_rows(ui, drawn.start);
+    for at in drawn.clone() {
+        row(ui, indices.start + at);
+    }
+    skip_rows(ui, indices.len() - drawn.end);
+}
+
 fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Option<usize>) {
     let item = &items[index];
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -2091,17 +2135,15 @@ fn section_view(ui: &mut Ui, cx: &mut Cx, section: &Section, id: Id, state: Sect
             });
         }
         Layout::Tracks => {
-            for index in skip..skip + shown {
+            track_rows(ui, skip..skip + shown, |ui, index| {
                 track_row(ui, cx, items, index, numbered.then_some(index + 1));
-            }
+            });
         }
         Layout::Top => {
             let height = top_result_height(width);
             spread(ui, cx, items, id.with("top"), height);
             ui.add_space(8.0);
-            for index in 1..shown {
-                track_row(ui, cx, items, index, None);
-            }
+            track_rows(ui, 1..shown, |ui, index| track_row(ui, cx, items, index, None));
         }
     }
     remote && open
@@ -2408,9 +2450,7 @@ fn local(ui: &mut Ui, cx: &mut Cx, title: &str, symbol: &str, items: &[Item], em
     if items.is_empty() {
         message(ui, symbol, empty[0], empty[1]);
     }
-    for index in 0..items.len() {
-        track_row(ui, cx, items, index, None);
-    }
+    track_rows(ui, 0..items.len(), |ui, index| track_row(ui, cx, items, index, None));
 }
 
 fn page(ui: &mut Ui, cx: &mut Cx, load: Option<&Load>, pinned: &[Item], sidebar: &crate::library::SidebarLayout, query: Option<&str>) {
@@ -4443,9 +4483,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     loading_sections: Vec::new(),
                     out,
                 };
-                for index in 0..songs.len() {
-                    track_row(ui, &mut cx, &songs, index, None);
-                }
+                track_rows(ui, 0..songs.len(), |ui, index| track_row(ui, &mut cx, &songs, index, None));
             }
         }
         LibraryTab::Folders => {
@@ -8289,5 +8327,15 @@ mod tests {
         assert_eq!(target, DropTarget::Root(1));
         assert_eq!(line, Some((90.0, false)));
         assert_eq!(hit, None);
+    }
+
+    #[test]
+    fn only_rows_near_the_view_are_drawn() {
+        let view = egui::Rangef::new(100.0, 700.0);
+        assert_eq!(rows_in_view(100.0, 60.0, 500, view), 0..14);
+        assert_eq!(rows_in_view(-5_900.0, 60.0, 500, view), 96..114);
+        assert_eq!(rows_in_view(-29_900.0, 60.0, 500, view), 496..500);
+        assert_eq!(rows_in_view(5_000.0, 60.0, 500, view), 0..4);
+        assert_eq!(rows_in_view(100.0, 60.0, 0, view), 0..0);
     }
 }
