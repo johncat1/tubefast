@@ -180,7 +180,7 @@ impl Stream {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lyrics {
     pub lines: Vec<(u64, String)>,
     pub romanized: Vec<Option<String>>,
@@ -189,7 +189,7 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
-    fn new(lines: Vec<(u64, String)>, synced: bool, source: String) -> Self {
+    pub fn new(lines: Vec<(u64, String)>, synced: bool, source: String) -> Self {
         let romanized = lines.iter().map(|(_, line)| romanize::romanize_line(line)).collect();
         Self {
             lines,
@@ -525,17 +525,20 @@ impl Client {
         self.music("browse", json!({ "continuation": token }), &params)
     }
 
-    pub fn liked(&self) -> Result<Vec<Item>, String> {
+    pub fn liked(&self, known: &[String]) -> Result<Likes, String> {
         let mut response = self.music("browse", json!({ "browseId": LIKED_SONGS }), &[])?;
         let mut token = tracks_continuation(&response);
-        let mut songs = parse_page(&response).songs();
+        let mut newest = parse_page(&response).songs();
+        let mut familiar = same_run(known, &newest);
         for _ in 1..TRACK_PAGES {
-            let Some(next) = token else { break };
+            let Some(next) = token.filter(|_| !familiar) else { break };
             response = self.more(&next)?;
-            songs.extend(parse_page(&response).songs());
+            let page = parse_page(&response).songs();
+            familiar = same_run(known, &page);
+            newest.extend(page);
             token = continuation(&response);
         }
-        Ok(songs)
+        Ok(Likes { newest, whole: !familiar })
     }
 
     pub fn rate(&self, video_id: &str, liked: bool) -> Result<(), String> {
@@ -1023,6 +1026,34 @@ fn continuation(response: &Value) -> Option<String> {
     let classic = find(response, "nextContinuationData").map(|data| &data["continuation"]);
     let token = classic.or_else(|| find(response, "continuationCommand").map(|command| &command["token"]))?;
     token.as_str().map(str::to_owned)
+}
+
+pub struct Likes {
+    pub newest: Vec<Item>,
+    pub whole: bool,
+}
+
+impl Likes {
+    pub fn onto(self, known: &[Item]) -> Vec<Item> {
+        let mut songs = self.newest;
+        if self.whole {
+            return songs;
+        }
+        let place = |song: &Item| known.iter().position(|old| old.video_id == song.video_id);
+        let after = songs.iter().rev().find_map(place).map_or(0, |at| at + 1);
+        let fresh: HashSet<String> = songs.iter().map(|song| song.video_id.clone()).collect();
+        songs.extend(known[after..].iter().filter(|song| !fresh.contains(&song.video_id)).cloned());
+        songs
+    }
+}
+
+fn same_run(known: &[String], page: &[Item]) -> bool {
+    let Some(first) = page.first() else { return false };
+    let Some(at) = known.iter().position(|id| *id == first.video_id) else {
+        return false;
+    };
+    let run = &known[at..];
+    run.len() >= page.len() && run.iter().zip(page).all(|(id, song)| *id == song.video_id)
 }
 
 fn tracks_continuation(playlist: &Value) -> Option<String> {
@@ -2341,5 +2372,39 @@ mod tests {
         let config = json!({ "playerConfig": { "audioConfig": { "loudnessDb": 20.0 } } });
         assert!((loudness_gain(&config, &none) - 0.1).abs() < 0.001);
         assert!((loudness_gain(&config, &format(json!(6.0))) - 0.501).abs() < 0.001);
+    }
+
+    fn liked_songs(ids: &str) -> Vec<Item> {
+        let song = |id: char| Item {
+            video_id: id.to_string(),
+            ..Item::default()
+        };
+        ids.chars().map(song).collect()
+    }
+
+    #[test]
+    fn new_likes_join_the_known_ones_without_reading_the_whole_list_again() {
+        let known: Vec<String> = "abcdefgh".chars().map(String::from).collect();
+        for (page, familiar) in [
+            ("abcd", true),
+            ("cdef", true),
+            ("xabc", false),
+            ("abd", false),
+            ("fghz", false),
+            ("", false),
+        ] {
+            assert_eq!(same_run(&known, &liked_songs(page)), familiar, "{page}");
+        }
+        let joined = |newest: &str, whole: bool, now: &str| -> String {
+            let likes = Likes {
+                newest: liked_songs(newest),
+                whole,
+            };
+            likes.onto(&liked_songs(now)).into_iter().map(|song| song.video_id).collect()
+        };
+        assert_eq!(joined("abcd", false, "abcdefgh"), "abcdefgh");
+        assert_eq!(joined("xycabdef", false, "abcdefgh"), "xycabdefgh");
+        assert_eq!(joined("abcd", false, "abcefgh"), "abcdefgh");
+        assert_eq!(joined("ab", true, "abcdefgh"), "ab");
     }
 }
