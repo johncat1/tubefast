@@ -44,6 +44,7 @@ const RECENT_LIMIT: usize = 100;
 const CACHED_PAGES: usize = 24;
 const PAGES_KEPT_ON_TRIM: usize = 8;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
+const FRUGAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(700);
 const TRANSLATIONS_KEPT: usize = 30;
 const NOTICE_TIME: Duration = Duration::from_secs(6);
 const FRESH: Duration = Duration::from_secs(30 * 60);
@@ -997,15 +998,9 @@ impl App {
     }
 
     fn look_up_covers(&mut self) {
-        for video_id in self.saved.covers.wanted.take() {
-            if self.cover_tried.insert(video_id.clone()) {
-                self.cover_queue.push(video_id);
-            }
-        }
-        if self.cover_queue.len() > QUEUED_COVERS {
-            let skipped = self.cover_queue.remove(0);
-            self.cover_tried.remove(&skipped);
-        }
+        let wanted = self.saved.covers.wanted.take();
+        let only = crate::plugins::frugal().then(|| self.now_playing().map_or("", |song| &song.video_id).to_owned());
+        self.queue_covers(wanted, only.as_deref());
         while self.cover_lookups < COVER_LOOKUPS {
             let Some(video_id) = self.cover_queue.pop() else { break };
             self.cover_lookups += 1;
@@ -1013,6 +1008,22 @@ impl App {
                 let cover = yt.cover(&video_id).ok();
                 Some(Event::Cover(video_id, cover))
             });
+        }
+    }
+
+    fn queue_covers(&mut self, wanted: Vec<String>, only: Option<&str>) {
+        let allowed = |video_id: &String| only.is_none_or(|only| only == video_id);
+        for postponed in self.cover_queue.extract_if(.., |video_id| !allowed(video_id)) {
+            self.cover_tried.remove(&postponed);
+        }
+        for video_id in wanted.into_iter().filter(allowed) {
+            if self.cover_tried.insert(video_id.clone()) {
+                self.cover_queue.push(video_id);
+            }
+        }
+        if self.cover_queue.len() > QUEUED_COVERS {
+            let skipped = self.cover_queue.remove(0);
+            self.cover_tried.remove(&skipped);
         }
     }
 
@@ -1793,7 +1804,7 @@ impl App {
         }
         let mut repaint_after = None;
         if let Some(typed) = self.typed {
-            match requests::typing_state(Some(typed), Instant::now(), SEARCH_DEBOUNCE) {
+            match requests::typing_state(Some(typed), Instant::now(), search_debounce(crate::plugins::frugal())) {
                 Typing::Search => {
                     self.typed = None;
                     let query = self.query.trim().to_owned();
@@ -2934,6 +2945,10 @@ enum HomeWants {
     OnlyFresh,
 }
 
+fn search_debounce(frugal: bool) -> Duration {
+    if frugal { FRUGAL_SEARCH_DEBOUNCE } else { SEARCH_DEBOUNCE }
+}
+
 fn library_needs(kept: &cache::Library, everything: bool, frugal: bool) -> (bool, bool, bool) {
     let (patience, whole) = if frugal {
         (FRUGAL_FRESH, FRUGAL_LIKED_WHOLE)
@@ -3433,6 +3448,31 @@ mod tests {
         assert_eq!(library_needs(&kept(1, 1, 30), false, true), (false, false, false));
         assert_eq!(library_needs(&kept(0, 0, 30), false, false), (false, true, true));
         assert_eq!(library_needs(&kept(0, 0, 0), true, true), (true, true, true));
+    }
+
+    #[test]
+    fn the_saver_looks_up_only_the_playing_songs_cover_and_the_rest_once_it_is_off() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let mut app = App::offline(Saved::default(), None);
+        app.queue_covers(ids(&["a", "b"]), None);
+        assert_eq!(app.cover_queue, ["a", "b"]);
+        app.queue_covers(ids(&["c", "b", "d"]), Some("b"));
+        assert_eq!(app.cover_queue, ["b"]);
+        app.queue_covers(ids(&["c", "d"]), Some(""));
+        assert!(app.cover_queue.is_empty());
+        app.queue_covers(ids(&["a", "b", "c", "d"]), None);
+        assert_eq!(app.cover_queue, ["a", "b", "c", "d"]);
+        app.queue_covers(ids(&["a", "b", "c", "d"]), None);
+        assert_eq!(app.cover_queue.len(), 4);
+    }
+
+    #[test]
+    fn the_saver_waits_longer_before_it_searches_while_typing() {
+        let typed = Instant::now();
+        let after = |ms, frugal| requests::typing_state(Some(typed), typed + Duration::from_millis(ms), search_debounce(frugal));
+        assert!(matches!(after(250, false), Typing::Search));
+        assert!(matches!(after(250, true), Typing::Wait(left) if left == Duration::from_millis(450)));
+        assert!(matches!(after(700, true), Typing::Search));
     }
 
     #[test]

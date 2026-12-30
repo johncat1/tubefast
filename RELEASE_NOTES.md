@@ -1,4 +1,5 @@
-- Drift now updates itself: new versions download quietly and are ready the next time you open it
-- Restart now to update right away, and your song carries on where it was
-- Update downloads are about half the size
-- Settings has a Check now button. With Hotspot saver on, nothing downloads until you click
+- Drift uses much less data: songs load only a little ahead, so skipping wastes far less
+- Songs you play all the way through are kept on your laptop, so replays use no data. Choose how much space in Settings
+- Hotspot saver is now Data Saver and sounds better. Extreme uses even less data, with lower quality
+- Home, your library and lyrics open straight away and refresh quietly
+- Music keeps playing through short signal drops, and the data counter now shows what Drift really used
