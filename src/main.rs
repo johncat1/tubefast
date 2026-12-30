@@ -40,6 +40,7 @@ mod ytm;
 use eframe::egui;
 use std::io::Write;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -53,6 +54,7 @@ const CRASH_LOG: &str = "crash.log";
 const CRASH_LOG_BYTES: u64 = 64 * 1024;
 const PROFILE_FLAG: &str = "--profile";
 const PREVIOUS_VERSION_EXIT: Duration = Duration::from_millis(800);
+static RESUME: AtomicBool = AtomicBool::new(false);
 static PROFILE: OnceLock<String> = OnceLock::new();
 #[cfg(feature = "capture")]
 static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
@@ -86,9 +88,13 @@ pub fn profile_arguments() -> Vec<String> {
     name.map(|name| vec![PROFILE_FLAG.to_owned(), name.to_owned()]).unwrap_or_default()
 }
 
-fn take_updated(arguments: &mut Vec<String>) -> bool {
+pub fn resuming() -> bool {
+    RESUME.load(Relaxed)
+}
+
+fn take_flag(arguments: &mut Vec<String>, flag: &str) -> bool {
     let before = arguments.len();
-    arguments.retain(|argument| argument != update::UPDATED_FLAG);
+    arguments.retain(|argument| argument != flag);
     arguments.len() < before
 }
 
@@ -128,7 +134,8 @@ fn main() -> eframe::Result {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     take_profile(&mut arguments);
     log_crashes();
-    let updated = take_updated(&mut arguments);
+    let updated = take_flag(&mut arguments, update::UPDATED_FLAG);
+    RESUME.store(take_flag(&mut arguments, update::RESUME_FLAG), Relaxed);
     if updated {
         std::thread::sleep(PREVIOUS_VERSION_EXIT);
     }

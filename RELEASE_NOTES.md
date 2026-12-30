@@ -1,3 +1,4 @@
-- New plugin: Song pop-up shows the cover and title for a moment over Roblox when the song changes. Clicks go straight through it
-- New plugin: Smart shuffle spreads artists out and saves songs you just heard for later
-- Both are on. Pick the pop-up corner or turn them off in Plugins
+- Drift now updates itself: new versions download quietly and are ready the next time you open it
+- Restart now to update right away, and your song carries on where it was
+- Update downloads are about half the size
+- Settings has a Check now button. With Hotspot saver on, nothing downloads until you click

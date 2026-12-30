@@ -3579,14 +3579,54 @@ fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
     None
 }
 
+fn update_status(app: &App, ui: &mut Ui, size: Vec2, out: &mut Vec<Action>) {
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = row.center().y;
+    let ready = app.staged.is_some();
+    let (text, button) = match &app.update {
+        _ if app.updating => ("Downloading the new version".to_owned(), None),
+        Some(version) if ready => (format!("Version {version} is ready"), Some(("Restart now", Action::GetUpdate))),
+        Some(version) => (format!("Version {version} is out"), Some(("Update now", Action::GetUpdate))),
+        None if app.checking => ("Looking for a new version".to_owned(), None),
+        None if app.check_failed => (
+            "Couldn't check for a new version".to_owned(),
+            Some(("Try again", Action::CheckForUpdate)),
+        ),
+        None => (
+            format!("You're on {VERSION}, the newest version"),
+            Some(("Check now", Action::CheckForUpdate)),
+        ),
+    };
+    ui.painter().text(
+        pos2(row.left() + 22.0, middle),
+        Align2::CENTER_CENTER,
+        icon::ARROW_CLOCKWISE,
+        glyph(17.0),
+        MUTED,
+    );
+    let at = pos2(row.left() + 46.0, middle);
+    label(ui, at, Align2::LEFT_CENTER, &text, medium(13.5), theme().text, row.width() - 170.0);
+    if let Some((name, action)) = button
+        && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("update-status"), name).clicked()
+    {
+        out.push(action);
+    }
+}
+
 fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     if !app.beta_supported {
         return;
     }
     let choice = if app.beta_choice() { SETTING_ROW } else { 0.0 };
-    let card = section(ui, "Updates", 2.0 * CARD_PAD + SETTING_ROW + choice, |ui| {
+    let betas = !crate::update::is_beta(VERSION) || !app.saved.auto_update;
+    let rows = if betas { 3.0 } else { 2.0 };
+    let card = section(ui, "Updates", 2.0 * CARD_PAD + rows * SETTING_ROW + choice, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
-        if switch_row(ui, size, icon::FLASK, "Beta updates", app.saved.beta_updates) {
+        if switch_row(ui, size, icon::ARROW_CIRCLE_UP, "Automatic updates", app.saved.auto_update) {
+            out.push(Action::AutoUpdate(!app.saved.auto_update));
+        }
+        update_status(app, ui, size, out);
+        if betas && switch_row(ui, size, icon::FLASK, "Beta updates", app.saved.beta_updates) {
             out.push(Action::BetaUpdates(!app.saved.beta_updates));
         }
         if app.beta_choice() {
@@ -3614,8 +3654,12 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     });
     let text = if app.beta_choice() {
         "Staying waits for the next stable release. Going back installs the latest stable now, after backing up your data.".to_owned()
+    } else if app.saved.auto_update && app.saved.plugins.hotspot_saver {
+        "Hotspot saver is on, so new versions wait for your click before they download.".to_owned()
+    } else if app.saved.auto_update {
+        "New versions download quietly and open the next time you start Drift.".to_owned()
     } else {
-        format!("Also offers early builds of every change, which can be rough. You are on {VERSION}.")
+        "Drift only looks for new versions when it starts, and downloads them when you ask.".to_owned()
     };
     let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
     label(ui, at, Align2::LEFT_CENTER, &text, sans(12.0), FAINT, card.width());
@@ -5765,7 +5809,11 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
             icon::ARROW_CIRCLE_UP,
             solid(20.0),
             theme().accent,
-            &format!("Update to {version}"),
+            &if app.staged.is_some() {
+                "Restart to update".to_owned()
+            } else {
+                format!("Update to {version}")
+            },
         )
         .clicked()
         {
@@ -6493,7 +6541,14 @@ fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
             .text(mark, Align2::CENTER_CENTER, icon::ARROW_CIRCLE_UP, solid(19.0), theme().accent);
     }
     let text = if app.updating {
-        "Updating".to_owned()
+        if app.restart_when_staged {
+            "Updating"
+        } else {
+            "Downloading update"
+        }
+        .to_owned()
+    } else if app.staged.is_some() {
+        "Restart to update".to_owned()
     } else {
         format!("Update to {version}")
     };

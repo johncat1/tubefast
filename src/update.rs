@@ -1,8 +1,10 @@
+use flate2::read::GzDecoder;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const UPDATED_FLAG: &str = "--updated";
+pub const RESUME_FLAG: &str = "--resume";
 pub const LATEST_RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download");
 const BETA_TAG: &str = "beta";
@@ -25,6 +27,7 @@ const LINUX_APPIMAGE: &str = "Tubefast-x86_64.AppImage";
 const MACOS_ARCHIVE: &str = "tubefast-macos-universal.zip";
 const MACOS_BUNDLE: &str = "Tubefast.app";
 const WRITE_PROBE: &str = ".tubefast-write-probe";
+const SQUEEZED: &str = ".gz";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const PROGRAM_BYTES: u64 = 64 * 1024 * 1024;
 const SCOOP_FOLDER: &str = "\\scoop\\apps\\";
@@ -73,9 +76,23 @@ fn beta_version(agent: &ureq::Agent) -> Option<String> {
     (is_beta(&version) && parse_version(&version).is_some()).then_some(version)
 }
 
-pub fn latest(agent: &ureq::Agent, beta: bool, current: &str) -> Option<String> {
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    Newer(String),
+    Nothing,
+    Unreachable,
+}
+
+fn weigh(current: &str, stable: Option<String>, beta: Option<String>) -> Found {
+    if stable.is_none() && beta.is_none() {
+        return Found::Unreachable;
+    }
+    newest_offer(current, stable, beta).map_or(Found::Nothing, Found::Newer)
+}
+
+pub fn latest(agent: &ureq::Agent, beta: bool, current: &str) -> Found {
     let stable = stable_version(agent);
-    newest_offer(current, stable, beta.then(|| beta_version(agent)).flatten())
+    weigh(current, stable, beta.then(|| beta_version(agent)).flatten())
 }
 
 fn release_folder(version: &str) -> String {
@@ -166,13 +183,30 @@ fn listed_checksum<'a>(checksums: &'a str, file: &str) -> Option<&'a str> {
     })
 }
 
+struct Counted<R>(R);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(into)?;
+        crate::plugins::spend(read);
+        Ok(read)
+    }
+}
+
 fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Result<(), String> {
     let failed = |error: ureq::Error| format!("the download failed ({error})");
     let checksums = agent.get(&format!("{release}/{CHECKSUMS}")).call().map_err(failed)?;
     let checksums = checksums.into_string().map_err(|e| e.to_string())?;
     let expected = listed_checksum(&checksums, asset).ok_or("the release lists no checksum for the program")?;
-    let response = agent.get(&format!("{release}/{asset}")).call().map_err(failed)?;
-    let mut body = response.into_reader().take(PROGRAM_BYTES);
+    let squeezed = agent.get(&format!("{release}/{asset}{SQUEEZED}")).call();
+    let mut body: Box<dyn Read> = match squeezed {
+        Ok(response) => Box::new(GzDecoder::new(Counted(response.into_reader())).take(PROGRAM_BYTES)),
+        Err(ureq::Error::Status(404, _)) => {
+            let response = agent.get(&format!("{release}/{asset}")).call().map_err(failed)?;
+            Box::new(Counted(response.into_reader()).take(PROGRAM_BYTES))
+        }
+        Err(error) => return Err(failed(error)),
+    };
     let mut file = std::fs::File::create(into).map_err(|e| format!("this folder cannot be written to ({e})"))?;
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut block = [0u8; 64 * 1024];
@@ -227,6 +261,9 @@ fn unpack(archive: &Path, folder: &Path) -> Result<PathBuf, String> {
 fn swap(program: &Path, fresh: &Path) -> Result<(), String> {
     let previous = program.with_extension("old");
     remove_path(&previous);
+    if previous.exists() {
+        return std::fs::rename(fresh, program).map_err(|error| format!("the new program could not be put in place ({error})"));
+    }
     std::fs::rename(program, &previous).map_err(|e| format!("the running program could not be moved aside ({e})"))?;
     std::fs::rename(fresh, program).map_err(|error| {
         let _ = std::fs::rename(&previous, program);
@@ -391,7 +428,7 @@ mod tests {
     const NEW_PROGRAM: &[u8] = b"the next version of the program";
     const WRONG_CHECKSUM: &str = "0b8c9e6c1f1b6f0d3c0f2a3a4b5c6d7e8f90123456789abcdef0123456789abc";
 
-    fn serve(checksum: String) -> String {
+    fn serve(checksum: String, squeezed: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -400,7 +437,17 @@ mod tests {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 reader.read_line(&mut request).unwrap();
                 while reader.read_line(&mut String::new()).unwrap() > 2 {}
-                let body = if request.contains(CHECKSUMS) {
+                if request.contains(SQUEEZED) && !squeezed {
+                    stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    continue;
+                }
+                let body = if request.contains(SQUEEZED) {
+                    let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+                    packer.write_all(NEW_PROGRAM).unwrap();
+                    packer.finish().unwrap()
+                } else if request.contains(CHECKSUMS) {
                     format!("{}  other.zip\n{checksum}  {PROGRAM}\n", "a".repeat(64)).into_bytes()
                 } else {
                     NEW_PROGRAM.to_vec()
@@ -446,17 +493,43 @@ mod tests {
         std::fs::write(&program, b"the running version").unwrap();
         let agent = ureq::agent();
 
-        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned()), PROGRAM, &fresh);
+        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), false), PROGRAM, &fresh);
         assert!(tampered.unwrap_err().contains("checksum"));
         assert!(!fresh.exists());
         assert_eq!(std::fs::read(&program).unwrap(), b"the running version");
 
-        download(&agent, &serve(sha256(NEW_PROGRAM)), PROGRAM, &fresh).unwrap();
+        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), true), PROGRAM, &fresh);
+        assert!(tampered.is_err() && !fresh.exists());
+
+        download(&agent, &serve(sha256(NEW_PROGRAM), true), PROGRAM, &fresh).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), NEW_PROGRAM);
+        download(&agent, &serve(sha256(NEW_PROGRAM), false), PROGRAM, &fresh).unwrap();
         swap(&program, &fresh).unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), NEW_PROGRAM);
         assert_eq!(std::fs::read(folder.join("Tubefast.old")).unwrap(), b"the running version");
         assert!(!fresh.exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_is_running_can_be_updated_twice_without_closing() {
+        let folder = std::env::temp_dir().join(format!("tubefast-running-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (program, fresh) = (folder.join("Drift.exe"), folder.join("Drift.new"));
+        let system = std::env::var("SystemRoot").unwrap();
+        std::fs::copy(Path::new(&system).join("System32").join("ping.exe"), &program).unwrap();
+        let mut running = Command::new(&program).args(["-n", "30", "127.0.0.1"]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for version in ["second", "third"] {
+            std::fs::write(&fresh, version).unwrap();
+            swap(&program, &fresh).unwrap();
+            assert_eq!(std::fs::read_to_string(&program).unwrap(), version);
+            assert!(running.try_wait().unwrap().is_none() && !fresh.exists());
+        }
+        running.kill().unwrap();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     fn some(version: &str) -> Option<String> {
@@ -512,6 +585,16 @@ mod tests {
         assert_eq!(newest_offer("0.12.0-beta.7", some("0.12.1"), None).as_deref(), Some("0.12.1"));
         assert_eq!(newest_offer("0.11.0", some("garbage"), None), None);
         assert_eq!(newest_offer("0.11.0", None, None), None);
+    }
+
+    #[test]
+    fn a_failed_check_is_not_mistaken_for_being_up_to_date() {
+        assert_eq!(weigh("0.12.0-beta.7", None, None), Found::Unreachable);
+        assert_eq!(weigh("0.12.0-beta.7", None, some("0.12.0-beta.7")), Found::Nothing);
+        assert_eq!(
+            weigh("0.12.0-beta.7", None, some("0.12.0-beta.8")),
+            Found::Newer("0.12.0-beta.8".to_owned())
+        );
     }
 
     #[test]

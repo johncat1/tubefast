@@ -22,7 +22,7 @@ use crate::scene::Scenery;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
 use crate::ui;
-use crate::update::{self, LATEST_RELEASE, Plan};
+use crate::update::{self, Found, LATEST_RELEASE, Plan};
 use crate::wake;
 use crate::ytm::{
     Account, Client, FIRST_PUBLIC_ORDER, Item, Layout, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target,
@@ -45,6 +45,8 @@ const PAGES_KEPT_ON_TRIM: usize = 8;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 const TRANSLATIONS_KEPT: usize = 30;
 const NOTICE_TIME: Duration = Duration::from_secs(6);
+const CHECK_ON_RETURN: Duration = Duration::from_secs(3 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(45 * 60);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
@@ -135,6 +137,7 @@ pub struct Saved {
     pub browser: String,
     pub beta_updates: bool,
     pub beta_stay: bool,
+    pub auto_update: bool,
     pub ui_scale: Option<f32>,
     pub style: u8,
     pub plugins: Plugins,
@@ -248,6 +251,7 @@ impl Default for Saved {
             browser: String::new(),
             beta_updates: false,
             beta_stay: false,
+            auto_update: true,
             ui_scale: None,
             style: 0,
             plugins: Plugins::default(),
@@ -366,6 +370,8 @@ pub enum Action {
     SwitchAccount(Account),
     Undo,
     GetUpdate,
+    CheckForUpdate,
+    AutoUpdate(bool),
     BetaUpdates(bool),
     StayOnBeta,
     Style(u8),
@@ -423,8 +429,9 @@ enum Event {
     Liked(Ticket, Vec<Item>),
     LikeRejected(u64, Item, String),
     Cover(String, Option<String>),
-    Release(String),
+    Release(Found),
     Updated(Result<PathBuf, String>),
+    Staged(String, Result<PathBuf, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
     Translation(String, String, Result<Vec<Option<String>>, Failure>),
     Discord(bool),
@@ -525,6 +532,13 @@ pub struct App {
     pub notice: Option<Notice>,
     pub update: Option<String>,
     pub updating: bool,
+    pub staged: Option<(String, PathBuf)>,
+    pub checking: bool,
+    pub checked: Option<Instant>,
+    pub check_failed: bool,
+    in_use: bool,
+    pub restart_when_staged: bool,
+    resume_after_restart: bool,
     pub beta_supported: bool,
     pub discord_linked: Option<bool>,
     pub hotkey_taken: Vec<Command>,
@@ -701,6 +715,13 @@ impl App {
             notice: None,
             update: None,
             updating: false,
+            staged: None,
+            checking: false,
+            checked: None,
+            check_failed: false,
+            in_use: false,
+            restart_when_staged: false,
+            resume_after_restart: false,
             beta_supported: matches!(update::plan(), Plan::InPlace),
             discord_linked: None,
             hotkey_taken: Vec::new(),
@@ -739,22 +760,59 @@ impl App {
         auth::remove_leftover_sign_in_profiles();
         app.restore_account();
         app.check_for_update(true);
+        if crate::resuming() {
+            app.playback.clone().lock().unwrap().press(Action::Toggle);
+        }
         #[cfg(feature = "capture")]
         crate::phase("App::new end");
         app
     }
 
     pub fn beta_choice(&self) -> bool {
-        self.beta_supported && update::is_beta(VERSION) && !self.saved.beta_updates && !self.saved.beta_stay
+        self.beta_supported && update::is_beta(VERSION) && !self.follows_betas() && !self.saved.beta_stay
     }
 
-    fn check_for_update(&self, refresh_clients: bool) {
-        let beta = self.saved.beta_updates && self.beta_supported;
+    pub fn follows_betas(&self) -> bool {
+        self.saved.beta_updates || self.saved.auto_update && update::is_beta(VERSION)
+    }
+
+    fn restart_arguments(&self) -> Vec<String> {
+        let resume = self.resume_after_restart.then(|| update::RESUME_FLAG.to_owned());
+        crate::profile_arguments().into_iter().chain(resume).collect()
+    }
+
+    fn check_when_due(&mut self, in_use: bool) {
+        let just_opened = in_use && !std::mem::replace(&mut self.in_use, in_use);
+        let since = self.checked.map_or(Duration::ZERO, |checked| checked.elapsed());
+        if self.saved.auto_update && !self.checking && !self.updating && check_due(since, just_opened, self.saved.plugins.hotspot_saver) {
+            self.check_for_update(false);
+        }
+    }
+
+    fn stage(&mut self, version: String) {
+        self.updating = true;
+        self.background(move |yt| Some(Event::Staged(version.clone(), update::install(&yt.agent, &version))));
+    }
+
+    fn restart_into(&mut self, program: PathBuf) {
+        self.restart = Some(program);
+        tray::begin_quit();
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn check_for_update(&mut self, refresh_clients: bool) {
+        if self.staged.is_some() && !cfg!(windows) {
+            return;
+        }
+        self.checking = true;
+        self.checked = Some(Instant::now());
+        let beta = self.follows_betas() && self.beta_supported;
+        let current = self.staged.as_ref().map_or(VERSION, |(version, _)| version).to_owned();
         self.background(move |yt| {
             if refresh_clients {
                 yt.refresh_clients();
             }
-            update::latest(&yt.agent, beta, VERSION).map(Event::Release)
+            Some(Event::Release(update::latest(&yt.agent, beta, &current)))
         });
     }
 
@@ -1507,8 +1565,19 @@ impl App {
                         self.translation = Some((video_id, target, state));
                     }
                 }
-                Event::Release(version) if update::is_beta(&version) && !self.saved.beta_updates => {}
-                Event::Release(version) => {
+                Event::Release(found) => {
+                    self.checking = false;
+                    self.check_failed = found == Found::Unreachable;
+                    let Found::Newer(version) = found else { continue };
+                    if update::is_beta(&version) && !self.follows_betas() {
+                        continue;
+                    }
+                    let by_itself = self.saved.auto_update && !self.saved.plugins.hotspot_saver && matches!(update::plan(), Plan::InPlace);
+                    if by_itself && !self.updating {
+                        self.update = Some(version.clone());
+                        self.stage(version);
+                        continue;
+                    }
                     self.offer(
                         format!("{APP_NAME} {version} is out"),
                         Some(("Update", Action::GetUpdate)),
@@ -1516,11 +1585,30 @@ impl App {
                     );
                     self.update = Some(version);
                 }
-                Event::Updated(Ok(program)) => {
-                    self.restart = Some(program);
-                    tray::begin_quit();
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                Event::Staged(version, Ok(program)) => {
+                    self.updating = false;
+                    let wanted = std::mem::take(&mut self.restart_when_staged);
+                    if wanted {
+                        self.resume_after_restart = self.playing();
+                        self.restart_into(program);
+                        continue;
+                    }
+                    self.offer(
+                        format!("{APP_NAME} {version} is ready. It opens next time, or restart now."),
+                        Some(("Restart", Action::GetUpdate)),
+                        UPDATE_NOTICE_TIME,
+                    );
+                    self.update = Some(version.clone());
+                    self.staged = Some((version, program));
                 }
+                Event::Staged(_, Err(reason)) => {
+                    self.updating = false;
+                    if std::mem::take(&mut self.restart_when_staged) {
+                        let page = Some(("Download page", Action::OpenRelease));
+                        self.offer(format!("The update did not install: {reason}"), page, UPDATE_NOTICE_TIME);
+                    }
+                }
+                Event::Updated(Ok(program)) => self.restart_into(program),
                 Event::Updated(Err(reason)) => {
                     self.updating = false;
                     let page = Some(("Download page", Action::OpenRelease));
@@ -2164,18 +2252,25 @@ impl App {
                 }
             }
             Action::GetUpdate => {
-                let Some(version) = self.update.clone().filter(|_| !self.updating) else {
+                let Some(version) = self.update.clone() else { return };
+                if self.updating {
+                    self.restart_when_staged = true;
                     return;
-                };
+                }
+                if let Some((_, program)) = self.staged.clone().filter(|(staged, _)| *staged == version) {
+                    self.resume_after_restart = !playback.player.paused() && playback.current().is_some();
+                    self.restart_into(program);
+                    return;
+                }
                 match update::plan() {
                     Plan::InPlace => {
-                        self.updating = true;
                         self.offer(
                             format!("Downloading {APP_NAME} {version}. It restarts by itself."),
                             None,
                             UPDATE_NOTICE_TIME,
                         );
-                        self.background(move |yt| Some(Event::Updated(update::install(&yt.agent, &version))));
+                        self.restart_when_staged = true;
+                        self.stage(version);
                     }
                     Plan::PackageManager(command) => {
                         self.offer(
@@ -2185,6 +2280,18 @@ impl App {
                         );
                     }
                     Plan::DownloadPage => self.apply(Action::OpenRelease, playback),
+                }
+            }
+            Action::CheckForUpdate => {
+                if !self.checking && !self.updating {
+                    self.check_for_update(false);
+                }
+            }
+            Action::AutoUpdate(enabled) => {
+                self.saved.auto_update = enabled;
+                self.saved.beta_stay = false;
+                if enabled {
+                    self.check_for_update(false);
                 }
             }
             Action::BetaUpdates(enabled) => {
@@ -2335,7 +2442,7 @@ impl App {
         self.keep_state();
         self.saver.finish();
         if let Some(program) = &self.restart {
-            update::restart(program, &crate::profile_arguments());
+            update::restart(program, &self.restart_arguments());
         }
     }
 }
@@ -2427,6 +2534,7 @@ impl eframe::App for App {
             self.keep_window_on_screen(ctx, size, monitor, minimized, resizable);
         }
         let unseen = minimized || tray::hidden();
+        self.check_when_due(!unseen && ctx.input(|input| input.focused));
         self.note_unseen(ctx, unseen);
         self.art.begin_frame(ctx, self.resting);
         let playback = self.playback.clone();
@@ -2497,7 +2605,7 @@ impl eframe::App for App {
             self.let_go_of_the_window();
         }
         if let Some(program) = &self.restart {
-            update::restart(program, &crate::profile_arguments());
+            update::restart(program, &self.restart_arguments());
         }
     }
 
@@ -2557,6 +2665,11 @@ fn link_discord(sender: &Sender<Event>) -> Discord {
         let _ = sender.send(Event::Discord(linked));
         wake::wake();
     })
+}
+
+fn check_due(since: Duration, just_opened: bool, saving_data: bool) -> bool {
+    let patience = if just_opened { CHECK_ON_RETURN } else { CHECK_EVERY };
+    since >= if saving_data { patience * 4 } else { patience }
 }
 
 fn overlay_after_toggle(enabled: bool, open: bool) -> bool {
@@ -2752,6 +2865,13 @@ impl App {
             notice: None,
             update: None,
             updating: false,
+            staged: None,
+            checking: false,
+            checked: None,
+            check_failed: false,
+            in_use: false,
+            restart_when_staged: false,
+            resume_after_restart: false,
             beta_supported: false,
             discord_linked: None,
             hotkey_taken: Vec::new(),
@@ -3167,6 +3287,14 @@ mod tests {
         assert_eq!(usable_queue_width(f32::NAN), QUEUE_WIDTH_DEFAULT);
         assert_eq!(usable_queue_width(10.0), QUEUE_WIDTH_MIN);
         assert_eq!(usable_queue_width(9000.0), QUEUE_WIDTH_MAX);
+    }
+
+    #[test]
+    fn updates_are_looked_for_on_return_and_now_and_then() {
+        let minutes = |count: u64| Duration::from_secs(count * 60);
+        assert!(check_due(minutes(3), true, false) && !check_due(minutes(2), true, false));
+        assert!(check_due(minutes(45), false, false) && !check_due(minutes(30), false, false));
+        assert!(!check_due(minutes(10), true, true) && check_due(minutes(180), false, true));
     }
 
     #[test]
