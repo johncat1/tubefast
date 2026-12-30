@@ -4,6 +4,7 @@ use crate::app::{
 };
 use crate::art::Art;
 use crate::discord::Headline;
+use crate::effects::BANDS;
 use crate::hotkeys::{self, Command};
 use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH,
@@ -12,6 +13,7 @@ use crate::library::{
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
+use crate::plugins::{self, CROSSFADE_LONGEST, Plugins};
 use crate::scale;
 use crate::translate;
 use crate::ytm::{Item, Layout, Section};
@@ -26,7 +28,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -141,6 +143,7 @@ const OVERLAY_ROW: f32 = 48.0;
 const OVERLAY_PAD: f32 = 14.0;
 const OVERLAY_ART: f32 = 56.0;
 const SLIDER_WIDTH: f32 = 160.0;
+const VISUALIZER_STEP: f32 = 12.0;
 const CARD_PAD: f32 = 6.0;
 const CARD_RADIUS: f32 = 12.0;
 
@@ -255,6 +258,7 @@ const THEMES: [Theme; 4] = [
     },
 ];
 
+static STILL: AtomicBool = AtomicBool::new(false);
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
 fn theme() -> &'static Theme {
@@ -624,6 +628,7 @@ struct Cx<'a> {
     playing: &'a str,
     paused: bool,
     liked: &'a [Item],
+    disliked: &'a [String],
     single: bool,
     loading_sections: Vec<usize>,
     out: &'a mut Vec<Action>,
@@ -728,6 +733,7 @@ fn toggle_queue(ctx: &egui::Context, out: &mut Vec<Action>) {
 
 pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     wear(ctx, app.saved.style);
+    STILL.store(app.gaming(), Ordering::Relaxed);
     let mut out = Vec::new();
     let staged = app.expanded && app.now_playing().is_some();
     let bar = backdrop(app, ctx, staged);
@@ -1531,6 +1537,7 @@ fn artwork(ui: &Ui, art: &Art, url: &str, rect: Rect, radius: impl Into<CornerRa
 }
 
 fn bars(ui: &Ui, center: Pos2, moving: bool) {
+    let moving = moving && !STILL.load(Ordering::Relaxed);
     let time = if moving { ui.input(|input| input.time) } else { 0.9 };
     for bar in 0..3 {
         let wave = (time * (5.2 + bar as f64 * 1.9) + bar as f64 * 2.1).sin() as f32;
@@ -1640,6 +1647,14 @@ fn song_actions(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     };
     if menu_row(ui, icon::HEART, font, tint, text).clicked() {
         choice = Some(Action::Like(item.clone()));
+    }
+    let (font, tint, text) = if cx.disliked.contains(&item.video_id) {
+        (solid(17.0), theme().accent, "Remove dislike")
+    } else {
+        (glyph(17.0), MUTED, "Dislike")
+    };
+    if menu_row(ui, icon::THUMBS_DOWN, font, tint, text).clicked() {
+        choice = Some(Action::Dislike(item.clone()));
     }
     if menu_row(ui, icon::SHARE_NETWORK, glyph(17.0), MUTED, "Share").clicked() {
         choice = Some(Action::Share(item.clone()));
@@ -2886,6 +2901,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 playing: app.now_playing().map_or("", |item| item.video_id.as_str()),
                 paused: app.player.paused(),
                 liked: &app.saved.liked,
+                disliked: &app.saved.disliked,
                 single: matches!(route, Route::Search(_) | Route::Home),
                 loading_sections: app
                     .fetching_all
@@ -2914,6 +2930,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     );
                 }
                 Route::Settings => settings(ui, app, cx.out),
+                Route::Plugins => plugins_page(ui, app, cx.out),
                 Route::Search(_) if dimmed.is_some() => {
                     let earlier = dimmed.as_ref().unwrap_or(&route);
                     let query = match earlier {
@@ -3429,6 +3446,12 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 }
 
 fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, enabled: bool) -> Option<f32> {
+    let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
+    let percent = format!("{}%", (value * 100.0).round());
+    amount_row(ui, size, symbol, text, (fraction, &percent), enabled).map(|fraction| egui::lerp(OVERLAY_OPACITY_MIN..=1.0, fraction))
+}
+
+fn amount_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, (fraction, shown): (f32, &str), enabled: bool) -> Option<f32> {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let middle = rect.center().y;
     ui.painter()
@@ -3444,21 +3467,19 @@ fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, ena
         theme().text,
         name_width,
     );
-    let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
     let reach = pos2(track.left() + track.width() * fraction, middle);
     ui.painter().rect_filled(track, 2.0, veil(0.16));
     ui.painter()
         .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme().accent);
     ui.painter().circle_filled(reach, 7.0, theme().text);
-    let percent = format!("{}%", (value * 100.0).round());
     label(
         ui,
         pos2(track.left() - 14.0, middle),
         Align2::RIGHT_CENTER,
-        &percent,
+        shown,
         sans(12.5),
         MUTED,
-        60.0,
+        80.0,
     );
     if !enabled {
         return None;
@@ -3466,8 +3487,7 @@ fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, ena
     let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("slider", text)), Sense::click_and_drag());
     describe(&grab, text);
     let pointer = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked())?;
-    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
-    Some(egui::lerp(OVERLAY_OPACITY_MIN..=1.0, fraction))
+    Some(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
 }
 
 fn overlay_unavailable() -> Option<&'static str> {
@@ -4270,6 +4290,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     playing: app.now_playing().map_or("", |item| item.video_id.as_str()),
                     paused: app.player.paused(),
                     liked: &app.saved.liked,
+                    disliked: &app.saved.disliked,
                     single: false,
                     loading_sections: Vec::new(),
                     out,
@@ -4719,6 +4740,168 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
         });
     if modal.inner || modal.should_close() {
         out.push(Action::CloseTagEditor);
+    }
+}
+
+struct Plug<'a> {
+    title: &'a str,
+    symbol: &'a str,
+    text: &'a str,
+    rows: usize,
+}
+
+impl Plug<'_> {
+    fn show(self, ui: &mut Ui, on: &mut bool, more: impl FnOnce(&mut Ui, Vec2)) {
+        section(ui, self.title, 2.0 * CARD_PAD + (1 + self.rows) as f32 * SETTING_ROW, |ui| {
+            let size = vec2(ui.available_width(), SETTING_ROW);
+            *on ^= switch_row(ui, size, self.symbol, self.text, *on);
+            more(ui, size);
+        });
+    }
+}
+
+fn level_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, level: &mut f32) {
+    let percent = format!("{}%", (*level * 100.0).round());
+    if let Some(moved) = amount_row(ui, size, symbol, text, (*level, &percent), true) {
+        *level = moved;
+    }
+}
+
+fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    let full = ui.available_width();
+    let width = full.min(SETTINGS_WIDTH);
+    ui.add_space(8.0);
+    let (title, _) = ui.allocate_exact_size(vec2(full, 76.0), Sense::hover());
+    let at = pos2(title.left() + (full - width) / 2.0, title.bottom() - 12.0);
+    label(ui, at, Align2::LEFT_BOTTOM, "Plugins", display(56.0), theme().text, width);
+
+    let now = &app.saved.plugins;
+    let mut next = now.clone();
+    let slowed = Plug {
+        title: "Slowed + reverb",
+        symbol: icon::WAVES,
+        text: "Slower and deeper, with an echo",
+        rows: 0,
+    };
+    slowed.show(ui, &mut next.slowed, |_, _| {});
+    let crossfade = Plug {
+        title: "Crossfade",
+        symbol: icon::INTERSECT,
+        text: "Blend the end of a song into the next",
+        rows: 1,
+    };
+    let seconds = &mut next.crossfade_seconds;
+    crossfade.show(ui, &mut next.crossfade, |ui, size| {
+        let steps = CROSSFADE_LONGEST - 1.0;
+        let shown = format!("{seconds:.0} sec");
+        if let Some(fraction) = amount_row(ui, size, icon::TIMER, "Length", ((*seconds - 1.0) / steps, &shown), true) {
+            *seconds = (1.0 + fraction * steps).round();
+        }
+    });
+    let weather = Plug {
+        title: "Rain mixer",
+        symbol: icon::CLOUD_RAIN,
+        text: "Rain and waves under your music",
+        rows: 2,
+    };
+    let (rain, waves) = (&mut next.rain, &mut next.waves);
+    weather.show(ui, &mut next.weather, |ui, size| {
+        level_row(ui, size, icon::DROP, "Rain", rain);
+        level_row(ui, size, icon::BOAT, "Waves", waves);
+    });
+    let visualizer = Plug {
+        title: "Visualizer",
+        symbol: icon::CHART_BAR,
+        text: "Bars that move with the music",
+        rows: 0,
+    };
+    visualizer.show(ui, &mut next.visualizer, |_, _| {});
+    let skipped = match app.saved.disliked.len() {
+        0 => "Thumbs-down a song and it won't come up again".to_owned(),
+        1 => "1 disliked song won't come up again".to_owned(),
+        count => format!("{count} disliked songs won't come up again"),
+    };
+    let dislikes = Plug {
+        title: "Skip disliked songs",
+        symbol: icon::THUMBS_DOWN,
+        text: &skipped,
+        rows: 0,
+    };
+    dislikes.show(ui, &mut next.skip_disliked, |_, _| {});
+    let game = Plug {
+        title: "Game mode",
+        symbol: icon::GAME_CONTROLLER,
+        text: "Quieter while Roblox makes sound, and no animations",
+        rows: 1,
+    };
+    let level = &mut next.game_level;
+    game.show(ui, &mut next.game_mode, |ui, size| {
+        level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
+    });
+    let saver = Plug {
+        title: "Hotspot saver",
+        symbol: icon::CELL_TOWER,
+        text: "Smaller audio and covers, from the next song",
+        rows: 1,
+    };
+    saver.show(ui, &mut next.hotspot_saver, |ui, size| {
+        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mid = row.center().y;
+        ui.painter()
+            .text(pos2(row.left() + 22.0, mid), Align2::CENTER_CENTER, icon::GAUGE, glyph(17.0), MUTED);
+        let used = app.saved.data_used.describe(plugins::spent());
+        let at = pos2(row.left() + 46.0, mid);
+        label(ui, at, Align2::LEFT_CENTER, &used, medium(13.5), theme().text, row.width() - 140.0);
+        if text_button(ui, pos2(row.right() - 10.0, mid), Id::new("data-reset"), "Reset").clicked() {
+            out.push(Action::ResetData);
+        }
+    });
+    let abyss = Plug {
+        title: "Abyss controls",
+        symbol: icon::PUZZLE_PIECE,
+        text: "Play, pause and skip from Abyss",
+        rows: 0,
+    };
+    abyss.show(ui, &mut next.abyss, |_, _| {});
+    if next != *now {
+        out.push(Action::Plugins(next));
+    }
+}
+
+fn visualizer(app: &App, ui: &Ui, rect: Rect, strength: f32) {
+    if !app.saved.plugins.visualizer || STILL.load(Ordering::Relaxed) {
+        return;
+    }
+    let memory = Id::new("visualizer");
+    let mut shown = ui.data(|data| data.get_temp::<[f32; BANDS]>(memory)).unwrap_or([0.0; BANDS]);
+    let playing = app.playing() && !app.player.loading();
+    let heard = if playing { app.effects.bands() } else { [0.0; BANDS] };
+    let elapsed = ui.input(|input| input.stable_dt).min(0.1);
+    for (level, target) in shown.iter_mut().zip(heard) {
+        let speed = if target > *level { 22.0 } else { 7.0 };
+        *level += (target - *level) * (1.0 - (-speed * elapsed).exp());
+    }
+    let count = ((rect.width() / VISUALIZER_STEP) as usize).max(BANDS);
+    let step = rect.width() / count as f32;
+    let bar = (step * 0.42).max(2.0);
+    for index in 0..count {
+        let across = index as f32 / (count - 1) as f32;
+        let place = across * (BANDS - 1) as f32;
+        let (band, share) = (place as usize, place.fract());
+        let level = egui::lerp(shown[band]..=shown[(band + 1).min(BANDS - 1)], share);
+        let height = (rect.height() * level * level).max(bar);
+        let middle = rect.left() + (index as f32 + 0.5) * step;
+        let body = Rect::from_min_max(
+            pos2(middle - bar / 2.0, rect.bottom() - height),
+            pos2(middle + bar / 2.0, rect.bottom()),
+        );
+        ui.painter().rect_filled(body, bar / 2.0, tide(across).gamma_multiply(strength));
+    }
+    let moving = playing || shown.iter().any(|level| *level > 0.01);
+    ui.data_mut(|data| data.insert_temp(memory, shown));
+    if moving && ui.input(|input| input.viewport().minimized != Some(true)) {
+        let wait = if ui.input(|input| input.focused) { 33 } else { 66 };
+        ui.ctx().request_repaint_after(Duration::from_millis(wait));
     }
 }
 
@@ -5217,6 +5400,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
     if app.saved.sidebar.show_recent {
         links.push((icon::CLOCK_COUNTER_CLOCKWISE, "Recently played", Route::Recent));
     }
+    links.push((icon::PUZZLE_PIECE, "Plugins", Route::Plugins));
     for (symbol, text, route) in links {
         if nav_rail_item(ui, symbol, text, *app.route() == route).clicked() {
             out.push(Action::Go(route));
@@ -5452,6 +5636,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             count(app.saved.recent.len()),
         ));
     }
+    links.push((icon::PUZZLE_PIECE, "Plugins", Route::Plugins, String::new()));
     let plate = ui.painter().add(Shape::Noop);
     for (index, (symbol, text, route, trailing)) in links.into_iter().enumerate() {
         if index == NAV_GROUP {
@@ -6915,6 +7100,12 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
         wash(ui.painter(), area, glow, theme().panel);
     }
 
+    let strip = Rect::from_min_max(
+        pos2(stage.left() + 36.0, stage.bottom() - (stage.height() * 0.45).min(300.0)),
+        pos2(stage.right() - 12.0, stage.bottom() - 8.0),
+    );
+    visualizer(app, ui, strip, 0.4);
+
     let close = Rect::from_center_size(area.min + vec2(44.0, 42.0), Vec2::splat(38.0));
     if icon_button(ui, close, Id::new("stage-close"), icon::CARET_DOWN, glyph(19.0), MUTED, "Collapse").clicked() {
         out.push(Action::Expand(false));
@@ -7016,6 +7207,13 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
         .map(|picture| picture.tint);
     let near = mood(ui, "bar-cover", tint, theme().bar, WASH_LUMINANCE).lerp_to_gamma(theme().bar, theme().calm);
     pane(ui.painter(), bar, |at| near.lerp_to_gamma(theme().bar, (at.x * 1.8).min(1.0)));
+    if !app.expanded {
+        let strip = Rect::from_min_max(
+            pos2(bar.left() + 24.0, bar.top() + 26.0),
+            pos2(bar.right() - 24.0, bar.bottom() - 6.0),
+        );
+        visualizer(app, ui, strip, 0.2);
+    }
     let backdrop = ui.interact(bar, Id::new("bar-backdrop"), Sense::CLICK);
     if backdrop.clicked() && item.is_some() {
         out.push(Action::Expand(!app.expanded));
@@ -7061,7 +7259,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
             let art = Rect::from_min_size(pos2(bar.left() + BAR_MARGIN, mid - BAR_ART / 2.0), Vec2::splat(BAR_ART));
             artwork(ui, &app.art, app.saved.covers.of(item), art, ART_RADIUS);
             let left = art.right() + 16.0;
-            let width = (bar.center().x - 142.0 - left - 78.0).max(60.0);
+            let width = (bar.center().x - 142.0 - left - 112.0).max(60.0);
             let title = label(
                 ui,
                 pos2(left, mid - 11.0),
@@ -7101,7 +7299,16 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
             if icon_button(ui, slot, Id::new("bar-like"), icon::HEART, font, color, hint).clicked() {
                 out.push(Action::Like(item.clone()));
             }
-            let share = Rect::from_center_size(pos2(slot.center().x + 34.0, mid), Vec2::splat(34.0));
+            let down = Rect::from_center_size(pos2(slot.center().x + 34.0, mid), Vec2::splat(34.0));
+            let (font, color, hint) = if app.is_disliked(item) {
+                (solid(17.0), theme().accent, "Remove dislike")
+            } else {
+                (glyph(17.0), MUTED, "Dislike")
+            };
+            if icon_button(ui, down, Id::new("bar-dislike"), icon::THUMBS_DOWN, font, color, hint).clicked() {
+                out.push(Action::Dislike(item.clone()));
+            }
+            let share = Rect::from_center_size(pos2(down.center().x + 34.0, mid), Vec2::splat(34.0));
             if icon_button(
                 ui,
                 share,
@@ -7331,6 +7538,17 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
         out.push(Action::Expand(!singing));
     }
     engaged(ui, Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0)), singing);
+    right -= 38.0;
+    let slowed = app.saved.plugins.slowed;
+    let slot = Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0));
+    let tone = if slowed { theme().accent } else { MUTED };
+    if icon_button(ui, slot, Id::new("bar-slowed"), icon::WAVES, glyph(18.0), tone, "Slowed + reverb").clicked() {
+        out.push(Action::Plugins(Plugins {
+            slowed: !slowed,
+            ..app.saved.plugins.clone()
+        }));
+    }
+    engaged(ui, slot, slowed);
     right = sleep_button(app, ui, right - 21.0, mid, out) - 13.0;
     if duration > 0 {
         let total = ui.painter().layout_no_wrap(format!("  /  {}", clock(duration)), sans(12.5), MUTED);

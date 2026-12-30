@@ -1,1 +1,9 @@
-- The bar at the top of the window now matches your style and the song playing
+- New Plugins page in the sidebar
+- Slowed + reverb, with its own button in the player bar
+- Crossfade between songs
+- Rain and waves under your music
+- A visualizer that matches your style
+- Dislike a song and Drift skips it from then on
+- Game mode turns the music down while Roblox makes sound
+- Hotspot saver uses less data and counts what you've used
+- Play, pause and skip from Abyss

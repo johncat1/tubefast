@@ -42,6 +42,7 @@ const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const LYRICS_PAUSE: &str = "♪";
 const AAC_ITAG: u64 = 140;
 const OPUS_ITAG: u64 = 251;
+const SMALL_OPUS_ITAGS: [u64; 2] = [249, 250];
 const RELATED_ITEMS: usize = 18;
 const EXPLORE_ORDER: usize = 100;
 pub const FIRST_PUBLIC_ORDER: usize = EXPLORE_ORDER;
@@ -541,6 +542,11 @@ impl Client {
         self.music(endpoint, json!({ "target": { "videoId": video_id } }), &[]).map(drop)
     }
 
+    pub fn dislike(&self, video_id: &str, disliked: bool) -> Result<(), String> {
+        let endpoint = if disliked { "like/dislike" } else { "like/removelike" };
+        self.music(endpoint, json!({ "target": { "videoId": video_id } }), &[]).map(drop)
+    }
+
     pub fn home(&self, seeds: &[Item], emit: &(dyn Fn(usize, Vec<Section>) + Sync)) -> Result<(), String> {
         let (explore_order, home_order, pages) = if self.signed_in() {
             (HOME_ORDER, EXPLORE_ORDER, PERSONAL_PAGES)
@@ -734,10 +740,11 @@ impl Client {
         if !current() {
             return Ok(None);
         }
+        let frugal = crate::plugins::frugal();
         let Some(mut response) = self.player(video_id, &current)? else {
             return Ok(None);
         };
-        if audio(&response).is_none() {
+        if audio(&response, frugal).is_none() {
             if !current() {
                 return Ok(None);
             }
@@ -747,7 +754,7 @@ impl Client {
             };
             response = retried;
         }
-        if audio(&response).is_none() && current() && self.refresh_clients() {
+        if audio(&response, frugal).is_none() && current() && self.refresh_clients() {
             if !current() {
                 return Ok(None);
             }
@@ -759,7 +766,7 @@ impl Client {
         if !current() {
             return Ok(None);
         }
-        audio(&response)
+        audio(&response, frugal)
             .map(|stream| Some(stream.issued_to(self.visitor())))
             .ok_or_else(|| stream_error(&response))
     }
@@ -911,8 +918,18 @@ fn send(request: ureq::Request, body: Value) -> Result<Value, String> {
     read(request.send_json(body).map_err(describe)?)
 }
 
+struct Counted<R>(R);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(out)?;
+        crate::plugins::spend(read);
+        Ok(read)
+    }
+}
+
 fn read(response: ureq::Response) -> Result<Value, String> {
-    let reader = BufReader::new(response.into_reader());
+    let reader = BufReader::new(Counted(response.into_reader()));
     Lean.deserialize(&mut serde_json::Deserializer::from_reader(reader))
         .map_err(|e| e.to_string())
 }
@@ -1103,14 +1120,19 @@ fn audio_content(format: &Value) -> Option<String> {
     decoded.split(':').find_map(|tag| tag.strip_prefix("acont=")).map(str::to_owned)
 }
 
-fn audio(response: &Value) -> Option<Stream> {
+fn audio(response: &Value, frugal: bool) -> Option<Stream> {
     let formats = response["streamingData"]["adaptiveFormats"]
         .as_array()
         .filter(|_| playable(response))?;
     let has_length = |format: &Value| declared_length(format) > 0;
     let preferred = formats
         .iter()
-        .filter(|format| matches!(format["itag"].as_u64(), Some(OPUS_ITAG | AAC_ITAG)) && format["url"].is_string())
+        .filter(|format| {
+            let wanted = format["itag"]
+                .as_u64()
+                .is_some_and(|itag| matches!(itag, OPUS_ITAG | AAC_ITAG) || (frugal && SMALL_OPUS_ITAGS.contains(&itag)));
+            wanted && format["url"].is_string()
+        })
         .max_by_key(|format| {
             let track = &format["audioTrack"];
             let content = audio_content(format);
@@ -1133,13 +1155,17 @@ fn audio(response: &Value) -> Option<Stream> {
             itag,
             len: declared_length(format),
             duration_ms: format["approxDurationMs"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
-            opus: itag == OPUS_ITAG,
+            opus: itag != AAC_ITAG,
             gain: loudness_gain(response, format),
             visitor: String::new(),
             fallback: None,
         })
     };
-    choose_stream(find(OPUS_ITAG), find(AAC_ITAG))
+    let small = SMALL_OPUS_ITAGS
+        .into_iter()
+        .filter(|_| frugal)
+        .find_map(|itag| find(itag).filter(|stream| stream.len > 0));
+    choose_stream(small.or_else(|| find(OPUS_ITAG)), find(AAC_ITAG))
 }
 
 fn loudness_gain(response: &Value, format: &Value) -> f32 {
@@ -1619,13 +1645,13 @@ mod tests {
                 } },
             ] },
         });
-        let selected = audio(&response).unwrap();
+        let selected = audio(&response, false).unwrap();
         assert_eq!(selected.url, "original-opus");
         assert_eq!(selected.fallback.unwrap().url, "original-aac");
 
         let mut aac_only = response;
         aac_only["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().remove(2);
-        let selected = audio(&aac_only).unwrap();
+        let selected = audio(&aac_only, false).unwrap();
         assert_eq!(selected.url, "original-aac");
         assert!(!selected.opus);
         assert!(selected.fallback.is_none());
@@ -1650,7 +1676,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "https://host/g?xtags=drc%3D1", "mimeType": "audio/webm" },
             ] },
         });
-        let selected = audio(&response).unwrap();
+        let selected = audio(&response, false).unwrap();
         assert_eq!(selected.url, "https://host/e?xtags=acont%3Doriginal%3Alang%3Den");
         assert_eq!(selected.fallback.unwrap().url, "https://host/f?xtags=acont%3Doriginal%3Alang%3Den");
     }
@@ -1665,7 +1691,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "https://host/opus?xtags=drc%3D1" },
             ] },
         });
-        let selected = audio(&response).unwrap();
+        let selected = audio(&response, false).unwrap();
         assert_eq!(selected.url, "https://host/opus");
         assert_eq!(selected.fallback.unwrap().url, "https://host/aac");
     }
@@ -1681,7 +1707,7 @@ mod tests {
                 } },
             ] },
         });
-        let selected = audio(&response).unwrap();
+        let selected = audio(&response, false).unwrap();
         assert_eq!(selected.url, "original-opus");
         assert!(selected.fallback.is_none());
     }
@@ -1695,7 +1721,7 @@ mod tests {
                 { "itag": OPUS_ITAG, "url": "default", "audioTrack": { "id": "en.1", "audioIsDefault": true } },
             ] },
         });
-        assert_eq!(audio(&response).unwrap().url, "default");
+        assert_eq!(audio(&response, false).unwrap().url, "default");
     }
 
     #[test]
@@ -1780,21 +1806,36 @@ mod tests {
     }
 
     #[test]
+    fn the_hotspot_saver_takes_the_smallest_stream_and_nothing_else_does() {
+        let format = |itag: u64| json!({ "itag": itag, "url": format!("https://x/{itag}"), "contentLength": "10" });
+        let response = |itags: &[u64]| {
+            json!({ "playabilityStatus": { "status": "OK" },
+                "streamingData": { "adaptiveFormats": itags.iter().map(|i| format(*i)).collect::<Vec<_>>() } })
+        };
+        let all = response(&[140, 249, 250, 251]);
+        assert_eq!(audio(&all, false).unwrap().itag, OPUS_ITAG);
+        let small = audio(&all, true).unwrap();
+        assert!(small.itag == 249 && small.opus && small.fallback.is_some_and(|aac| aac.itag == AAC_ITAG));
+        assert_eq!(audio(&response(&[140, 250, 251]), true).unwrap().itag, 250);
+        assert_eq!(audio(&response(&[140, 251]), true).unwrap().itag, OPUS_ITAG);
+    }
+
+    #[test]
     fn prefers_opus_and_falls_back_to_aac() {
         let format = |itag: u64| json!({ "itag": itag, "url": format!("https://x/{itag}"), "contentLength": "10" });
         let response = |itags: &[u64]| {
             json!({ "playabilityStatus": { "status": "OK" },
                 "streamingData": { "adaptiveFormats": itags.iter().map(|i| format(*i)).collect::<Vec<_>>() } })
         };
-        let both = audio(&response(&[140, 251])).unwrap();
+        let both = audio(&response(&[140, 251]), false).unwrap();
         assert!(both.opus && both.url.ends_with("/251"));
         assert!(both.fallback.is_some_and(|aac| !aac.opus && aac.url.ends_with("/140")));
-        let aac = audio(&response(&[140])).unwrap();
+        let aac = audio(&response(&[140]), false).unwrap();
         assert!(!aac.opus && aac.url.ends_with("/140") && aac.fallback.is_none());
-        assert!(audio(&response(&[18])).is_none());
+        assert!(audio(&response(&[18]), false).is_none());
         let ciphered = json!({ "playabilityStatus": { "status": "OK" },
             "streamingData": { "adaptiveFormats": [{ "itag": 251, "signatureCipher": "s=1" }, format(140)] } });
-        let ciphered = audio(&ciphered).unwrap();
+        let ciphered = audio(&ciphered, false).unwrap();
         assert!(!ciphered.opus && ciphered.fallback.is_none());
     }
 
@@ -2266,13 +2307,13 @@ mod tests {
         };
         let response =
             |formats: Vec<Value>| json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": formats } });
-        let missing_opus = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, Some("10"))])).unwrap();
+        let missing_opus = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, Some("10"))]), false).unwrap();
         assert!(!missing_opus.opus && missing_opus.len == 10 && missing_opus.fallback.is_none());
-        let zero_aac = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("0"))])).unwrap();
+        let zero_aac = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("0"))]), false).unwrap();
         assert!(zero_aac.opus && zero_aac.len == 20 && zero_aac.fallback.is_none());
-        let both = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("10"))])).unwrap();
+        let both = audio(&response(vec![format(OPUS_ITAG, Some("20")), format(AAC_ITAG, Some("10"))]), false).unwrap();
         assert!(both.opus && both.fallback.is_some_and(|aac| aac.len == 10));
-        let neither = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, None)])).unwrap();
+        let neither = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, None)]), false).unwrap();
         assert!(neither.opus && neither.fallback.is_some());
     }
 

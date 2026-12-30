@@ -1,0 +1,553 @@
+use rodio::Source;
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
+
+pub const BANDS: usize = 28;
+const SLOWED_SPEED: f32 = 0.85;
+const FULL: u32 = 1000;
+const BLOCK: usize = 512;
+const WINDOW: usize = 1024;
+const DUCK_DOWN_MS: f32 = 250.0;
+const DUCK_UP_MS: f32 = 900.0;
+const REVERB_DRY: f32 = 0.8;
+const REVERB_WET: f32 = 0.34;
+const REVERB_IN: f32 = 0.16;
+const REVERB_LOW_CUT_HZ: f32 = 260.0;
+const KNEE: f32 = 0.88;
+const COMBS: [usize; 4] = [1557, 1617, 1491, 1422];
+const ALLPASSES: [usize; 2] = [225, 556];
+const REVERB_RATE: f32 = 44_100.0;
+const SPREAD: usize = 23;
+const FEEDBACK: f32 = 0.82;
+const DAMPING: f32 = 0.35;
+const WEATHER_RATE: f32 = 32_000.0;
+const LOWEST_HZ: f32 = 45.0;
+const HIGHEST_HZ: f32 = 13_000.0;
+const QUIETEST_DB: f32 = -62.0;
+
+pub struct Controls {
+    slowed: AtomicBool,
+    rain: AtomicU32,
+    waves: AtomicU32,
+    duck: AtomicU32,
+    fade_ms: AtomicU32,
+    watched: AtomicBool,
+    bands: [AtomicU32; BANDS],
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            slowed: AtomicBool::new(false),
+            rain: AtomicU32::new(0),
+            waves: AtomicU32::new(0),
+            duck: AtomicU32::new(FULL),
+            fade_ms: AtomicU32::new(0),
+            watched: AtomicBool::new(false),
+            bands: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+}
+
+fn thousandths(level: f32) -> u32 {
+    (level.clamp(0.0, 1.0) * FULL as f32) as u32
+}
+
+impl Controls {
+    pub fn set_slowed(&self, slowed: bool) {
+        self.slowed.store(slowed, Relaxed);
+    }
+
+    pub fn set_weather(&self, rain: f32, waves: f32) {
+        self.rain.store(thousandths(rain), Relaxed);
+        self.waves.store(thousandths(waves), Relaxed);
+    }
+
+    pub fn set_duck(&self, level: f32) {
+        self.duck.store(thousandths(level), Relaxed);
+    }
+
+    pub fn fade_weather(&self, over: Option<Duration>) {
+        self.fade_ms.store(over.map_or(0, |over| over.as_millis().max(1) as u32), Relaxed);
+    }
+
+    pub fn watch(&self, watched: bool) {
+        self.watched.store(watched, Relaxed);
+    }
+
+    pub fn bands(&self) -> [f32; BANDS] {
+        std::array::from_fn(|band| f32::from_bits(self.bands[band].load(Relaxed)))
+    }
+
+    fn busy(&self) -> bool {
+        self.slowed.load(Relaxed)
+            || self.watched.load(Relaxed)
+            || self.rain.load(Relaxed) > 0
+            || self.waves.load(Relaxed) > 0
+            || self.duck.load(Relaxed) < FULL
+    }
+}
+
+struct Delay {
+    line: Vec<f32>,
+    at: usize,
+    held: f32,
+}
+
+impl Delay {
+    fn new(length: usize) -> Self {
+        Self {
+            line: vec![0.0; length.max(1)],
+            at: 0,
+            held: 0.0,
+        }
+    }
+
+    fn step(&mut self, input: f32) -> f32 {
+        let out = std::mem::replace(&mut self.line[self.at], input);
+        self.at = (self.at + 1) % self.line.len();
+        out
+    }
+
+    fn comb(&mut self, input: f32) -> f32 {
+        let out = self.line[self.at];
+        self.held = out * (1.0 - DAMPING) + self.held * DAMPING;
+        self.step(input + self.held * FEEDBACK)
+    }
+
+    fn allpass(&mut self, input: f32) -> f32 {
+        let out = self.line[self.at];
+        self.step(input + out * 0.5);
+        out - input
+    }
+}
+
+struct Reverb {
+    combs: [Delay; 4],
+    allpasses: [Delay; 2],
+    bass: f32,
+    bass_share: f32,
+}
+
+impl Reverb {
+    fn new(rate: u32, side: usize) -> Self {
+        let sized = |length: usize| Delay::new(((length + side * SPREAD) as f32 * rate as f32 / REVERB_RATE) as usize);
+        Self {
+            combs: COMBS.map(sized),
+            allpasses: ALLPASSES.map(sized),
+            bass: 0.0,
+            bass_share: 1.0 - (-TAU * REVERB_LOW_CUT_HZ / rate.max(1) as f32).exp(),
+        }
+    }
+
+    fn step(&mut self, input: f32) -> f32 {
+        self.bass += self.bass_share * (input - self.bass);
+        let send = (input - self.bass) * REVERB_IN;
+        let gathered: f32 = self.combs.iter_mut().map(|comb| comb.comb(send)).sum();
+        let wet = self.allpasses.iter_mut().fold(gathered, |sound, allpass| allpass.allpass(sound));
+        input * REVERB_DRY + wet * REVERB_WET
+    }
+}
+
+fn soften(sound: f32) -> f32 {
+    let over = sound.abs() - KNEE;
+    if over <= 0.0 {
+        return sound;
+    }
+    let room = 1.0 - KNEE;
+    (KNEE + room * (over / room).tanh()).copysign(sound)
+}
+
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 as f32 / u32::MAX as f32
+    }
+
+    fn signed(&mut self) -> f32 {
+        self.next() * 2.0 - 1.0
+    }
+}
+
+struct Weather {
+    noise: Noise,
+    speed: f32,
+    rain: (f32, f32),
+    drop: (f32, f32, f32),
+    wave: (f32, f32),
+    swell: f32,
+}
+
+impl Weather {
+    fn new(rate: u32, side: usize) -> Self {
+        Self {
+            noise: Noise(0x9E37_79B9 ^ (side as u32 + 1).wrapping_mul(0x85EB_CA6B)),
+            speed: WEATHER_RATE / rate.max(1) as f32,
+            rain: (0.0, 0.0),
+            drop: (0.0, 0.0, 0.0),
+            wave: (0.0, 0.0),
+            swell: side as f32 * 0.35,
+        }
+    }
+
+    fn smooth(&self, share: f32) -> f32 {
+        1.0 - (1.0 - share).powf(self.speed)
+    }
+
+    fn step(&mut self, shares: &[f32; 4], rain: f32, waves: f32) -> f32 {
+        let mut sound = 0.0;
+        if rain > 0.0 {
+            self.rain.0 += shares[0] * (self.noise.signed() - self.rain.0);
+            self.rain.1 += shares[1] * (self.rain.0 - self.rain.1);
+            if self.noise.next() < 0.0011 * self.speed {
+                self.drop = (self.noise.next() * 0.34, 0.25 + self.noise.next() * 0.5, 0.0);
+            }
+            let (loud, pitch, age) = self.drop;
+            self.drop.2 += self.speed;
+            let tick = if age < 90.0 {
+                loud * (age * pitch).sin() * (-age / 18.0).exp()
+            } else {
+                0.0
+            };
+            sound += ((self.rain.0 - self.rain.1) * 0.3 + tick) * rain;
+        }
+        if waves > 0.0 {
+            self.swell = (self.swell + self.speed * TAU / (8.0 * WEATHER_RATE)) % TAU;
+            let crest = 0.5 + 0.5 * self.swell.sin();
+            let height = 0.3 + 0.7 * crest * crest;
+            self.wave.0 += shares[2] * (self.noise.signed() - self.wave.0);
+            self.wave.1 += shares[3] * (self.wave.0 - self.wave.1);
+            sound += (self.wave.1 * 3.1 + (self.wave.0 - self.wave.1) * 0.8 * height) * height * 0.8 * waves;
+        }
+        sound
+    }
+
+    fn shares(&self) -> [f32; 4] {
+        [0.42, 0.06, 0.035, 0.1].map(|share| self.smooth(share))
+    }
+}
+
+pub fn spectrum(samples: &[f32], rate: u32) -> [f32; BANDS] {
+    let mut real = [0.0f32; WINDOW];
+    let mut imaginary = [0.0f32; WINDOW];
+    let bits = WINDOW.trailing_zeros();
+    for (at, sample) in samples.iter().take(WINDOW).enumerate() {
+        let shape = 0.5 - 0.5 * (TAU * at as f32 / WINDOW as f32).cos();
+        real[(at as u32).reverse_bits() as usize >> (32 - bits)] = sample * shape;
+    }
+    let mut span = 2;
+    while span <= WINDOW {
+        let turn = -TAU / span as f32;
+        for offset in 0..span / 2 {
+            let (sin, cos) = (turn * offset as f32).sin_cos();
+            for low in (offset..WINDOW).step_by(span) {
+                let high = low + span / 2;
+                let (re, im) = (real[high] * cos - imaginary[high] * sin, real[high] * sin + imaginary[high] * cos);
+                (real[high], imaginary[high]) = (real[low] - re, imaginary[low] - im);
+                (real[low], imaginary[low]) = (real[low] + re, imaginary[low] + im);
+            }
+        }
+        span *= 2;
+    }
+    let edge = |band: usize| {
+        let hz = LOWEST_HZ * (HIGHEST_HZ / LOWEST_HZ).powf(band as f32 / BANDS as f32);
+        hz * WINDOW as f32 / rate.max(1) as f32
+    };
+    std::array::from_fn(|band| {
+        let from = (edge(band) as usize).clamp(1, WINDOW / 2 - 1);
+        let to = (edge(band + 1).ceil() as usize).clamp(from + 1, WINDOW / 2);
+        let peak = (from..to).map(|bin| real[bin].hypot(imaginary[bin])).fold(0.0, f32::max) * 4.0 / WINDOW as f32;
+        let tilt = 14.0 * band as f32 / BANDS as f32;
+        let db = 20.0 * peak.max(1e-6).log10() + tilt;
+        (1.0 - db / QUIETEST_DB).clamp(0.0, 1.0)
+    })
+}
+
+pub struct Effects<S> {
+    inner: S,
+    controls: Arc<Controls>,
+    left: usize,
+    active: bool,
+    channels: usize,
+    rate: u32,
+    channel: usize,
+    slowed: bool,
+    reverb: Vec<Reverb>,
+    weather: Vec<Weather>,
+    shares: [f32; 4],
+    rain: f32,
+    waves: f32,
+    weather_level: f32,
+    weather_step: f32,
+    duck: f32,
+    duck_target: f32,
+    duck_step: f32,
+    heard: Vec<f32>,
+    frame: f32,
+    watched: bool,
+}
+
+impl<S: Source> Effects<S> {
+    pub fn new(inner: S, controls: Arc<Controls>) -> Self {
+        Self {
+            inner,
+            controls,
+            left: 0,
+            active: false,
+            channels: 2,
+            rate: 0,
+            channel: 0,
+            slowed: false,
+            reverb: Vec::new(),
+            weather: Vec::new(),
+            shares: [0.0; 4],
+            rain: 0.0,
+            waves: 0.0,
+            weather_level: 1.0,
+            weather_step: 0.0,
+            duck: 1.0,
+            duck_target: 1.0,
+            duck_step: 0.0,
+            heard: Vec::new(),
+            frame: 0.0,
+            watched: false,
+        }
+    }
+
+    fn refresh(&mut self) {
+        let (channels, rate) = (self.inner.channels().max(1) as usize, self.inner.sample_rate());
+        if (channels, rate) != (self.channels, self.rate) {
+            (self.channels, self.rate, self.channel) = (channels, rate, 0);
+            self.reverb.clear();
+            self.weather.clear();
+        }
+        self.left = BLOCK * channels;
+        self.active = self.controls.busy() || self.duck < 1.0;
+        if !self.active {
+            self.reverb = Vec::new();
+            self.weather = Vec::new();
+            self.heard = Vec::new();
+            (self.slowed, self.watched) = (false, false);
+            return;
+        }
+        self.slowed = self.controls.slowed.load(Relaxed);
+        if self.slowed && self.reverb.is_empty() {
+            self.reverb = (0..channels).map(|side| Reverb::new(rate, side)).collect();
+        } else if !self.slowed {
+            self.reverb = Vec::new();
+        }
+        let loudness = |level: &AtomicU32| (level.load(Relaxed) as f32 / FULL as f32).powi(2) * 1.1;
+        (self.rain, self.waves) = (loudness(&self.controls.rain), loudness(&self.controls.waves));
+        if self.rain + self.waves > 0.0 && self.weather.is_empty() {
+            self.weather = (0..channels).map(|side| Weather::new(rate, side)).collect();
+            self.shares = self.weather[0].shares();
+        } else if self.rain + self.waves == 0.0 {
+            self.weather = Vec::new();
+        }
+        let per_ms = 1000.0 / rate.max(1) as f32;
+        self.weather_step = match self.controls.fade_ms.load(Relaxed) {
+            0 => per_ms / 400.0,
+            fade => -per_ms / fade as f32,
+        };
+        self.duck_target = self.controls.duck.load(Relaxed) as f32 / FULL as f32;
+        self.duck_step = if self.duck_target < self.duck {
+            -per_ms / DUCK_DOWN_MS
+        } else {
+            per_ms / DUCK_UP_MS
+        };
+        self.watched = self.controls.watched.load(Relaxed);
+        if self.watched {
+            self.heard.reserve(WINDOW);
+        } else {
+            self.heard = Vec::new();
+        }
+    }
+
+    fn finish_frame(&mut self) {
+        self.duck = if self.duck_step < 0.0 {
+            (self.duck + self.duck_step).max(self.duck_target)
+        } else {
+            (self.duck + self.duck_step).min(self.duck_target)
+        };
+        self.weather_level = (self.weather_level + self.weather_step).clamp(0.0, 1.0);
+        if self.watched {
+            self.heard.push(self.frame / self.channels as f32);
+            if self.heard.len() >= WINDOW {
+                let bands = spectrum(&self.heard, self.rate);
+                for (slot, level) in self.controls.bands.iter().zip(bands) {
+                    slot.store(level.to_bits(), Relaxed);
+                }
+                self.heard.clear();
+            }
+        }
+        self.frame = 0.0;
+    }
+}
+
+impl<S: Source> Iterator for Effects<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let mut sound = self.inner.next()?;
+        if self.left == 0 {
+            self.refresh();
+        }
+        self.left -= 1;
+        if !self.active {
+            return Some(sound);
+        }
+        let side = self.channel;
+        self.frame += sound;
+        if let Some(reverb) = self.reverb.get_mut(side) {
+            sound = soften(reverb.step(sound));
+        }
+        sound *= self.duck;
+        if let Some(weather) = self.weather.get_mut(side) {
+            let level = self.weather_level * self.duck;
+            sound = soften(sound + weather.step(&self.shares, self.rain, self.waves) * level);
+        }
+        self.channel = (side + 1) % self.channels;
+        if self.channel == 0 {
+            self.finish_frame();
+        }
+        Some(sound)
+    }
+}
+
+impl<S: Source> Source for Effects<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        let rate = self.inner.sample_rate();
+        if self.controls.slowed.load(Relaxed) {
+            (rate as f32 * SLOWED_SPEED) as u32
+        } else {
+            rate
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+}
+
+pub fn blend_levels(progress: f32) -> (f32, f32) {
+    let (rising, falling) = (progress.clamp(0.0, 1.0) * PI / 2.0).sin_cos();
+    (rising, falling)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+
+    const RATE: u32 = 48_000;
+
+    fn tone(hz: f32, frames: usize) -> Vec<f32> {
+        (0..frames * 2)
+            .map(|at| (TAU * hz * (at / 2) as f32 / RATE as f32).sin() * 0.5)
+            .collect()
+    }
+
+    fn through(samples: &[f32], controls: Arc<Controls>) -> Vec<f32> {
+        Effects::new(SamplesBuffer::new(2, RATE, samples.to_vec()), controls).collect()
+    }
+
+    fn loudness(samples: &[f32]) -> f32 {
+        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn nothing_changes_while_every_effect_is_off() {
+        let song = tone(440.0, 4000);
+        assert_eq!(through(&song, Arc::default()), song);
+    }
+
+    #[test]
+    fn slowed_plays_lower_and_leaves_an_echo() {
+        let controls = Arc::new(Controls::default());
+        controls.set_slowed(true);
+        let mut song = tone(440.0, 24_000);
+        song.extend(vec![0.0; 24_000]);
+        let effects = Effects::new(SamplesBuffer::new(2, RATE, song.clone()), controls);
+        assert_eq!(effects.sample_rate(), 40_800);
+        let heard: Vec<f32> = effects.collect();
+        assert_eq!(heard.len(), song.len());
+        assert!(loudness(&heard[50_000..56_000]) > 0.001);
+        assert!(heard.iter().all(|sample| sample.is_finite() && sample.abs() < 1.5));
+    }
+
+    #[test]
+    fn reverb_stays_about_as_loud_as_the_song_and_never_distorts_at_full_volume() {
+        for hz in [41.0, 55.0, 82.0, 110.0, 440.0, 1000.0, 3000.0] {
+            let controls = Arc::new(Controls::default());
+            controls.set_slowed(true);
+            let song: Vec<f32> = tone(hz, 48_000).into_iter().map(|sample| sample * 1.9).collect();
+            let heard = through(&song, controls);
+            let ratio = loudness(&heard[24_000..]) / loudness(&song[24_000..]);
+            assert!(heard.iter().all(|sample| sample.abs() <= 1.0), "{hz}");
+            assert!((0.55..1.2).contains(&ratio), "{hz} Hz {ratio}");
+        }
+    }
+
+    #[test]
+    fn rain_and_waves_are_heard_and_fade_with_the_sleep_timer() {
+        for (rain, waves) in [(0.6, 0.0), (0.0, 0.6)] {
+            let controls = Arc::new(Controls::default());
+            controls.set_weather(rain, waves);
+            let silence = vec![0.0; RATE as usize * 4];
+            let heard = through(&silence, controls.clone());
+            let level = loudness(&heard);
+            assert!((0.002..0.3).contains(&level), "{rain} {waves} {level}");
+            controls.fade_weather(Some(Duration::from_millis(200)));
+            let faded = through(&silence, controls);
+            assert_eq!(loudness(&faded[RATE as usize..]), 0.0);
+        }
+    }
+
+    #[test]
+    fn ducking_lowers_the_music_smoothly_and_brings_it_back() {
+        let controls = Arc::new(Controls::default());
+        controls.set_duck(0.3);
+        let song = vec![0.5; RATE as usize * 2];
+        let mut effects = Effects::new(SamplesBuffer::new(2, RATE, vec![0.5; RATE as usize * 8]), controls.clone());
+        let heard: Vec<f32> = effects.by_ref().take(song.len()).collect();
+        assert!((heard[song.len() - 1] - 0.15).abs() < 0.001);
+        assert!(heard.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.001));
+        controls.set_duck(1.0);
+        let back: Vec<f32> = effects.by_ref().take(RATE as usize * 3).collect();
+        assert_eq!(back[back.len() - 1], 0.5);
+    }
+
+    #[test]
+    fn the_spectrum_puts_a_low_note_left_of_a_high_one() {
+        let loudest = |hz: f32| {
+            let mono: Vec<f32> = tone(hz, WINDOW).into_iter().step_by(2).collect();
+            let bands = spectrum(&mono, RATE);
+            (0..BANDS).max_by(|a, b| bands[*a].total_cmp(&bands[*b])).unwrap()
+        };
+        assert!(loudest(100.0) < loudest(1000.0) && loudest(1000.0) < loudest(8000.0));
+        assert_eq!(spectrum(&[0.0; WINDOW], RATE), [0.0; BANDS]);
+    }
+
+    #[test]
+    fn a_crossfade_keeps_the_same_loudness_throughout() {
+        for step in 0..=10 {
+            let (rising, falling) = blend_levels(step as f32 / 10.0);
+            assert!((rising * rising + falling * falling - 1.0).abs() < 1e-5);
+        }
+        assert!(blend_levels(0.0).0 < 1e-6 && blend_levels(1.0).1 < 1e-6);
+    }
+}

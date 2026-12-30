@@ -2,6 +2,8 @@ use crate::art::Art;
 use crate::auth;
 use crate::cache::Store;
 use crate::discord::{Discord, Headline};
+use crate::effects::Controls;
+use crate::game::Watch;
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
 use crate::library::{
     self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
@@ -11,6 +13,8 @@ use crate::links::{self, Link};
 use crate::media::Media;
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
+use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
+use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
@@ -40,6 +44,7 @@ const NOTICE_TIME: Duration = Duration::from_secs(6);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
+const GAMING_TICK: Duration = Duration::from_secs(1);
 const HOME_SEEDS: usize = 3;
 const COVER_LOOKUPS: usize = 2;
 const QUEUED_COVERS: usize = 30;
@@ -62,6 +67,7 @@ pub enum Route {
     Liked,
     Recent,
     Settings,
+    Plugins,
 }
 
 pub enum Load {
@@ -121,6 +127,9 @@ pub struct Saved {
     pub beta_stay: bool,
     pub ui_scale: Option<f32>,
     pub style: u8,
+    pub plugins: Plugins,
+    pub disliked: Vec<String>,
+    pub data_used: DataUsed,
 }
 
 pub enum Words {
@@ -231,6 +240,9 @@ impl Default for Saved {
             beta_stay: false,
             ui_scale: None,
             style: 0,
+            plugins: Plugins::default(),
+            disliked: Vec::new(),
+            data_used: DataUsed::default(),
         }
     }
 }
@@ -347,6 +359,9 @@ pub enum Action {
     BetaUpdates(bool),
     StayOnBeta,
     Style(u8),
+    Plugins(Plugins),
+    Dislike(Item),
+    ResetData,
     LeaveBeta,
     OpenRelease,
     CloseNotes,
@@ -442,6 +457,9 @@ pub struct App {
     discord: Option<Discord>,
     hotkeys: Option<Hotkeys>,
     tray: Option<Tray>,
+    game: Option<Watch>,
+    remote: Option<Remote>,
+    pub effects: Arc<Controls>,
     window: isize,
     fitted: Option<egui::Vec2>,
     native_pixels: Option<f32>,
@@ -526,6 +544,10 @@ impl App {
         saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
         saved.queue_width = usable_queue_width(saved.queue_width);
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
+        saved.plugins = std::mem::take(&mut saved.plugins).sanitized();
+        if saved.data_used.since == 0 {
+            saved.data_used = DataUsed::fresh();
+        }
         let yt = Arc::new(Client::new(saved.visitor.clone()));
         yt.set_session(auth::load());
         #[cfg(feature = "capture")]
@@ -551,6 +573,7 @@ impl App {
         player.set_volume(saved.volume);
         player.use_system_output();
         let status = player.status();
+        let effects = player.effects.clone();
         let playback = Playback::new(player, yt.clone(), signals.clone(), &saved);
         let playback = playback::run(playback, signaled);
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -600,6 +623,9 @@ impl App {
             discord,
             hotkeys: None,
             tray: None,
+            game: None,
+            remote: None,
+            effects,
             window: tray::window_of(cc),
             fitted: None,
             native_pixels: None,
@@ -675,6 +701,7 @@ impl App {
         #[cfg(feature = "capture")]
         crate::phase("hotkeys done");
         app.restart_tray();
+        app.tune();
         #[cfg(feature = "capture")]
         crate::phase("tray done");
         app.load_library();
@@ -707,6 +734,7 @@ impl App {
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
         self.saved.position_ms = playback.position_ms();
+        self.saved.data_used.bytes += crate::plugins::collect_spent();
     }
 
     fn publish_presence(&mut self) {
@@ -717,6 +745,9 @@ impl App {
             #[cfg(all(unix, not(target_os = "macos")))]
             media.set_volume(self.saved.volume);
             media.show(item, playing, position_ms, duration_ms);
+        }
+        if let Some(remote) = &mut self.remote {
+            remote.show(item, playing);
         }
         if let Some(discord) = self.discord.as_mut().filter(|_| !self.player.loading()) {
             let track = item.filter(|_| playing).map(|item| (item, self.saved.covers.of(item)));
@@ -1041,7 +1072,12 @@ impl App {
     }
 
     fn ensure(&mut self, route: &Route) {
-        if self.pages.contains_key(route) || matches!(route, Route::Library | Route::Liked | Route::Recent | Route::Settings) {
+        if self.pages.contains_key(route)
+            || matches!(
+                route,
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins
+            )
+        {
             return;
         }
         if self.pages.len() >= CACHED_PAGES {
@@ -1128,7 +1164,7 @@ impl App {
                     let _ = sender.send(Event::Page(route.clone(), ticket, Ok(Box::new(page.clone()))));
                     wake::wake();
                 }),
-                Route::Library | Route::Liked | Route::Recent | Route::Settings => return,
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins => return,
             };
             let _ = sender.send(Event::Page(route, ticket, result.map(Box::new)));
             wake::wake();
@@ -1473,6 +1509,55 @@ impl App {
         self.tray = Tray::start(self.window, self.ctx.clone());
     }
 
+    fn tune(&mut self) {
+        let playback = self.playback.clone();
+        self.tune_with(&mut playback.lock().unwrap());
+    }
+
+    fn tune_with(&mut self, playback: &mut Playback) {
+        let plugins = &self.saved.plugins;
+        self.effects.set_slowed(plugins.slowed);
+        let (rain, waves) = if plugins.weather {
+            (plugins.rain, plugins.waves)
+        } else {
+            (0.0, 0.0)
+        };
+        self.effects.set_weather(rain, waves);
+        self.effects.watch(plugins.visualizer);
+        playback.player.set_crossfade(plugins.crossfade_length());
+        if crate::plugins::be_frugal(plugins.hotspot_saver) {
+            playback.player.forget_streams();
+        }
+        let disliked = if plugins.skip_disliked { &self.saved.disliked[..] } else { &[] };
+        playback.avoid(disliked.iter().cloned().collect());
+        match (&self.game, plugins.game_mode) {
+            (Some(game), true) => game.set_level(plugins.game_level),
+            (None, true) => self.game = Some(Watch::start(self.effects.clone(), plugins.game_level)),
+            (_, false) => self.game = None,
+        }
+        match (&self.remote, plugins.abyss) {
+            (None, true) => {
+                let playback = Arc::downgrade(&self.playback);
+                self.remote = Some(Remote::start(move |action| {
+                    if let Some(playback) = playback.upgrade() {
+                        playback.lock().unwrap().press(action);
+                        wake::wake();
+                    }
+                }));
+            }
+            (_, false) => self.remote = None,
+            _ => {}
+        }
+    }
+
+    pub fn gaming(&self) -> bool {
+        self.game.as_ref().is_some_and(Watch::in_front)
+    }
+
+    pub fn is_disliked(&self, item: &Item) -> bool {
+        item.is_song() && self.saved.disliked.contains(&item.video_id)
+    }
+
     fn set_recording(&mut self, command: Option<Command>) {
         if self.recording != command {
             self.recording = command;
@@ -1672,6 +1757,44 @@ impl App {
                 playback.player.set_even_volume(even);
             }
             Action::Sleep(choice) => playback.set_sleep(choice),
+            Action::Plugins(plugins) => {
+                self.saved.plugins = plugins.sanitized();
+                self.tune_with(playback);
+            }
+            Action::ResetData => {
+                crate::plugins::collect_spent();
+                self.saved.data_used = DataUsed::fresh();
+            }
+            Action::Dislike(item) => {
+                let disliked = !self.is_disliked(&item);
+                self.saved.disliked.retain(|known| *known != item.video_id);
+                if disliked {
+                    self.saved.disliked.push(item.video_id.clone());
+                    let extra = self.saved.disliked.len().saturating_sub(DISLIKES_KEPT);
+                    self.saved.disliked.drain(..extra);
+                    self.saved.liked.retain(|liked| liked.video_id != item.video_id);
+                }
+                self.tune_with(playback);
+                let playing = self.now_playing().is_some_and(|playing| playing.video_id == item.video_id);
+                if disliked && playing && self.saved.plugins.skip_disliked {
+                    playback.press(Action::Next);
+                }
+                if self.yt.signed_in() {
+                    let id = item.video_id.clone();
+                    self.background(move |yt| {
+                        let _ = yt.dislike(&id, disliked);
+                        None
+                    });
+                }
+                if disliked {
+                    let text = if self.saved.plugins.skip_disliked {
+                        "Disliked. Drift will skip this song"
+                    } else {
+                        "Disliked"
+                    };
+                    self.offer(text, Some(("Undo", Action::Dislike(item))), NOTICE_TIME);
+                }
+            }
             Action::Like(item) => {
                 let liked = !self.saved.liked.iter().any(|known| known.key() == item.key());
                 toggle(&mut self.saved.liked, item.clone());
@@ -2201,7 +2324,7 @@ impl eframe::App for App {
         self.look_up_lyrics();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
-            ctx.request_repaint_after(PROGRESS_TICK);
+            ctx.request_repaint_after(if self.gaming() { GAMING_TICK } else { PROGRESS_TICK });
         }
         if !minimized && let Some(after) = self.sleep.next_label_change(Instant::now()) {
             ctx.request_repaint_after(after);
@@ -2349,6 +2472,7 @@ impl App {
         let (signals, _) = mpsc::channel();
         let player = Player::new(yt.clone(), || {});
         let status = player.status();
+        let effects = player.effects.clone();
         let playback = Arc::new(Mutex::new(Playback::new(player, yt.clone(), signals, &saved)));
         let (sender, events) = mpsc::channel();
         let ctx = egui::Context::default();
@@ -2386,6 +2510,9 @@ impl App {
             discord: None,
             hotkeys: None,
             tray: None,
+            game: None,
+            remote: None,
+            effects,
             window: 0,
             fitted: None,
             native_pixels: None,

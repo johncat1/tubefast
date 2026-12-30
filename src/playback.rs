@@ -116,6 +116,7 @@ pub struct Playback {
     started: Vec<Item>,
     problem: Option<String>,
     unavailable: HashSet<String>,
+    disliked: HashSet<String>,
     backwards: bool,
     unshuffled_at: Option<usize>,
     version: u64,
@@ -172,6 +173,7 @@ impl Playback {
             started: Vec::new(),
             problem: None,
             unavailable: HashSet::new(),
+            disliked: HashSet::new(),
             backwards: false,
             unshuffled_at: None,
             version: 0,
@@ -180,6 +182,24 @@ impl Playback {
             radio: youtube_radio,
             yt,
             signals,
+        }
+    }
+
+    pub fn avoid(&mut self, disliked: HashSet<String>) {
+        if self.disliked != disliked {
+            self.settle();
+            self.disliked = disliked;
+            self.preload_next();
+        }
+    }
+
+    fn welcome(&self, next: usize) -> Option<usize> {
+        let current = self.current?;
+        let unwelcome = self.queue.get(next).is_some_and(|item| self.disliked.contains(&item.video_id));
+        if unwelcome && next != current {
+            next_available(&self.queue, current, self.repeat, &self.disliked, false)
+        } else {
+            Some(next)
         }
     }
 
@@ -481,7 +501,7 @@ impl Playback {
         let ran_out = std::mem::take(&mut self.awaiting_radio);
         self.withdraw_candidate();
         for item in items {
-            if !self.queue.iter().any(|queued| queued.video_id == item.video_id) {
+            if !self.disliked.contains(&item.video_id) && !self.queue.iter().any(|queued| queued.video_id == item.video_id) {
                 if !self.unshuffled.is_empty() {
                     self.unshuffled.push(item.clone());
                 }
@@ -496,19 +516,23 @@ impl Playback {
 
     fn successor(&self) -> Option<usize> {
         let current = self.current?;
-        if current + 1 < self.queue.len() {
+        let next = if current + 1 < self.queue.len() {
             Some(current + 1)
         } else {
             (self.repeat == Repeat::All && self.queue.len() > 1).then_some(0)
-        }
+        };
+        self.welcome(next?)
     }
 
     fn next(&mut self, automatic: bool) {
         let Some(current) = self.current else { return };
-        if current + 1 < self.queue.len() {
-            self.play_index(current + 1);
-        } else if self.repeat == Repeat::All {
-            self.play_index(0);
+        let next = if current + 1 < self.queue.len() {
+            Some(current + 1)
+        } else {
+            (self.repeat == Repeat::All).then_some(0)
+        };
+        if let Some(next) = next.and_then(|next| self.welcome(next)) {
+            self.play_index(next);
         } else if automatic {
             self.player.seek(0);
             self.player.set_paused(true);
@@ -654,7 +678,7 @@ impl Playback {
 
     fn preload_next(&self) {
         let successor = self.current.and_then(|current| {
-            let next = automatic_successor(self.queue.len(), current, self.repeat)?;
+            let next = self.welcome(automatic_successor(self.queue.len(), current, self.repeat)?)?;
             let item = self.queue.get(next)?;
             if next != current {
                 self.player.preload(&item.video_id);
@@ -1211,6 +1235,19 @@ mod tests {
         assert_eq!(next_available(&queue, 2, Repeat::All, &unavailable, false), Some(0));
         assert_eq!(next_available(&queue, 2, Repeat::Off, &unavailable, false), None);
         assert_eq!(next_available(&queue, 2, Repeat::One, &unavailable, false), None);
+    }
+
+    #[test]
+    fn disliked_songs_are_passed_over_when_they_come_up_but_play_when_chosen() {
+        let mut rig = rig("abcd", 0, Repeat::Off);
+        rig.playback.avoid(["b".to_owned(), "c".to_owned()].into());
+        assert_eq!(rig.listener.planned(), Some(3));
+        rig.playback.press(Action::Next);
+        assert_eq!(playing(&rig.playback), "d");
+        rig.playback.jump(1);
+        assert_eq!(playing(&rig.playback), "b");
+        rig.playback.avoid(HashSet::new());
+        assert_eq!(rig.listener.planned(), Some(rig.playback.current().unwrap() + 1));
     }
 
     #[test]

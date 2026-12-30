@@ -16,6 +16,7 @@ const BUDGET_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 // ponytail: the 8 px size is the blur, stretched with linear filtering
+const FRUGAL_SIZE: u32 = 256;
 const SIZES: [u32; 5] = [8, 64, 128, 256, 512];
 
 type Sized = (String, u32);
@@ -156,6 +157,7 @@ impl Art {
         }
         let wanted = (points * ctx.pixels_per_point()).ceil() as u32;
         let px = SIZES.into_iter().find(|size| *size >= wanted).unwrap_or(SIZES[SIZES.len() - 1]);
+        let px = if crate::plugins::frugal() { px.min(FRUGAL_SIZE) } else { px };
         let key = (ytm::sized(url, px), px);
         let mut cache = self.cache.borrow_mut();
         let frame = cache.frame;
@@ -258,6 +260,7 @@ fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         .take(MAX_DOWNLOAD_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
+    crate::plugins::spend(bytes.len());
     Some(bytes)
 }
 

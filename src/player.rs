@@ -1,4 +1,6 @@
+use crate::effects::{Controls, Effects, blend_levels};
 use crate::opus::OpusStream;
+use crate::plugins;
 use crate::ytm;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -83,6 +85,8 @@ struct Shared {
     even_volume: AtomicBool,
     fading_out: AtomicBool,
     fade_ms: AtomicU32,
+    crossfade_ms: AtomicU32,
+    tail: Mutex<Option<Tail>>,
     revision: AtomicU64,
     error: Mutex<Option<ytm::StreamError>>,
     carry: Mutex<Option<Carry>>,
@@ -111,6 +115,59 @@ impl Shared {
         }
         let mut transition = self.transition.lock().unwrap();
         (self.generation.load(Relaxed) == generation).then(|| publish(&mut transition))
+    }
+}
+
+struct Tail {
+    epoch: u64,
+    chunks: VecDeque<Chunk>,
+}
+
+struct Blend {
+    samples: Vec<f32>,
+    channels: usize,
+    rate: u32,
+    gain: f32,
+    frame: f64,
+    into_epoch: u64,
+}
+
+impl Blend {
+    fn new(tail: Tail, even: bool, into_epoch: u64) -> Option<Self> {
+        let first = tail.chunks.front()?;
+        let (channels, rate) = (first.channels.max(1) as usize, first.rate);
+        let gain = if even { first.gain } else { 1.0 };
+        let alike = tail
+            .chunks
+            .iter()
+            .filter(|chunk| (chunk.channels as usize, chunk.rate) == (channels, rate));
+        Some(Self {
+            samples: alike.flat_map(|chunk| chunk.samples.iter().copied()).collect(),
+            channels,
+            rate,
+            gain,
+            frame: 0.0,
+            into_epoch,
+        })
+    }
+
+    fn mix(&mut self, incoming: f32, channel: usize, channels: usize, rate: u32) -> Option<f32> {
+        let frames = self.samples.len() / self.channels;
+        let at = self.frame as usize;
+        if at + 1 >= frames {
+            return None;
+        }
+        let side = channel.min(self.channels - 1);
+        let between = self.frame.fract() as f32;
+        let (here, next) = (
+            self.samples[at * self.channels + side],
+            self.samples[(at + 1) * self.channels + side],
+        );
+        let (rising, falling) = blend_levels(at as f32 / frames as f32);
+        if channel + 1 >= channels {
+            self.frame += self.rate as f64 / rate.max(1) as f64;
+        }
+        Some(incoming * rising + (here + (next - here) * between) * self.gain * falling)
     }
 }
 
@@ -652,6 +709,7 @@ impl Fetch {
                         return true;
                     }
                     at += read as u64;
+                    plugins::spend(read);
                     self.state.buffered.store((at * 1000 / self.len) as u32, Relaxed);
                     self.window.lock().unwrap().bytes.extend(&block[..read]);
                     self.changed.notify_all();
@@ -993,6 +1051,7 @@ trait Streams: Send + Sync {
     fn cached(&self, video_id: &str) -> bool;
     fn warm(&self, video_id: &str, current: &dyn Fn() -> bool);
     fn forget(&self, video_id: &str);
+    fn forget_all(&self) {}
 }
 
 struct YouTube {
@@ -1025,6 +1084,10 @@ impl Streams for YouTube {
 
     fn forget(&self, video_id: &str) {
         self.urls.streams.lock().unwrap().remove(video_id);
+    }
+
+    fn forget_all(&self) {
+        self.urls.streams.lock().unwrap().clear();
     }
 }
 
@@ -1106,6 +1169,7 @@ struct PcmSource {
     level: f32,
     target: f32,
     step: f32,
+    blend: Option<Blend>,
     shared: Arc<Shared>,
     wake: Wake,
     #[cfg(test)]
@@ -1131,6 +1195,7 @@ impl PcmSource {
             level: 1.0,
             target: 1.0,
             step: 0.0,
+            blend: None,
             shared,
             wake,
             #[cfg(test)]
@@ -1176,12 +1241,20 @@ impl PcmSource {
         };
         drop(transition);
         self.ahead = prefix;
+        self.blend = self.take_tail(self.epoch).and_then(|tail| {
+            let even = self.shared.even_volume.load(Relaxed);
+            Blend::new(tail, even, self.shared.epoch.load(Relaxed))
+        });
         #[cfg(feature = "capture")]
         {
             self.meter.promoted = true;
         }
         (self.wake)();
         true
+    }
+
+    fn take_tail(&self, epoch: u64) -> Option<Tail> {
+        self.shared.tail.lock().unwrap().take().filter(|tail| tail.epoch == epoch)
     }
 
     fn look_ahead(&mut self) {
@@ -1229,12 +1302,19 @@ impl PcmSource {
 
     fn refill_samples(&mut self) {
         self.at = 0;
+        let epoch = self.shared.epoch.load(Relaxed);
+        self.blend.take_if(|blend| blend.into_epoch != epoch);
         while let Some(chunk) = self.ahead.pop_front().or_else(|| self.pull()) {
             if chunk.epoch != self.shared.epoch.load(Relaxed) {
                 continue;
             }
             if chunk.end {
                 if self.promote() {
+                    continue;
+                }
+                if let Some(tail) = self.take_tail(chunk.epoch) {
+                    self.ahead.extend(tail.chunks);
+                    self.ahead.push_back(chunk);
                     continue;
                 }
                 self.starved = None;
@@ -1315,7 +1395,15 @@ impl Iterator for PcmSource {
                 (self.level - self.step).max(self.target)
             };
         }
-        let heard = sample * self.level;
+        let mut heard = sample * self.level;
+        if let Some(blend) = &mut self.blend {
+            let channels = self.channels.max(1) as usize;
+            let fading = if self.target == 0.0 { self.level.min(1.0) } else { 1.0 };
+            match blend.mix(heard / fading.max(1e-3), (self.at - 1) % channels, channels, self.rate) {
+                Some(mixed) => heard = mixed * fading,
+                None => self.blend = None,
+            }
+        }
         if self.at >= self.samples.len() {
             self.look_ahead();
         }
@@ -1416,6 +1504,10 @@ fn decode_loop(
     let mut asked = None;
     let mut awaiting_handoff = false;
     let mut loading: Option<Arc<FirstLoad>> = None;
+    let mut tail = Tail {
+        epoch: 0,
+        chunks: VecDeque::new(),
+    };
     loop {
         if near_end && let Some(playing) = &track {
             let now = (epoch, shared.revision.load(Relaxed));
@@ -1627,8 +1719,23 @@ fn decode_loop(
                     }
                 }
                 recovery.played(chunk.start_ms);
-                near_end = playing.state.duration_ms.load(Relaxed).saturating_sub(chunk.start_ms) <= PREPARE_AHEAD_MS;
-                pending = Some(chunk);
+                let (duration, fade) = (playing.state.duration_ms.load(Relaxed), shared.crossfade_ms.load(Relaxed) as u64);
+                let left = duration.saturating_sub(chunk.start_ms);
+                near_end = left <= PREPARE_AHEAD_MS + fade;
+                if tail.epoch != epoch {
+                    tail.chunks.clear();
+                    tail.epoch = epoch;
+                }
+                let blending = fade > 0
+                    && left <= fade
+                    && duration >= 3 * fade
+                    && playing.state.buffered.load(Relaxed) >= 1000
+                    && shared.transition.lock().unwrap().plan.is_some();
+                if blending || !tail.chunks.is_empty() {
+                    tail.chunks.push_back(chunk);
+                } else {
+                    pending = Some(chunk);
+                }
             }
             Ok(None) => {
                 if let Some(load) = loading.take() {
@@ -1641,6 +1748,12 @@ fn decode_loop(
                 }
                 playing.finished = true;
                 near_end = true;
+                if tail.epoch == epoch && !tail.chunks.is_empty() {
+                    *shared.tail.lock().unwrap() = Some(Tail {
+                        epoch,
+                        chunks: std::mem::take(&mut tail.chunks),
+                    });
+                }
                 pending = Some(Chunk::end_of_track(epoch));
             }
             Err(message) => {
@@ -1876,6 +1989,7 @@ pub struct Player {
     output: Option<Output>,
     no_output: bool,
     streams: Arc<dyn Streams>,
+    pub effects: Arc<Controls>,
 }
 
 impl Player {
@@ -1906,6 +2020,7 @@ impl Player {
             output: None,
             no_output: true,
             streams,
+            effects: Arc::default(),
         }
     }
 
@@ -1945,7 +2060,8 @@ impl Player {
         let sink = rodio::Sink::connect_new(mixer);
         sink.pause();
         sink.set_volume(self.volume * self.volume);
-        sink.append(PcmSource::new(self.chunks.clone(), self.shared.clone(), self.wake.clone()));
+        let source = PcmSource::new(self.chunks.clone(), self.shared.clone(), self.wake.clone());
+        sink.append(Effects::new(source, self.effects.clone()));
         let paused = self.wanted_paused.load(Relaxed);
         self.shared.paused.store(paused, Relaxed);
         if !paused {
@@ -2071,12 +2187,22 @@ impl Player {
         self.shared.even_volume.store(even, Relaxed);
     }
 
+    pub fn set_crossfade(&self, over: Duration) {
+        self.shared.crossfade_ms.store(over.as_millis() as u32, Relaxed);
+    }
+
+    pub fn forget_streams(&self) {
+        self.streams.forget_all();
+    }
+
     pub fn fade_out(&self, over: Duration) {
+        self.effects.fade_weather(Some(over));
         self.shared.fade_ms.store(over.as_millis() as u32, Relaxed);
         self.shared.fading_out.store(true, Relaxed);
     }
 
     pub fn restore_level(&self) {
+        self.effects.fade_weather(None);
         self.shared.fading_out.store(false, Relaxed);
     }
 
@@ -2246,6 +2372,7 @@ pub mod fake {
 
         pub(super) fn track(&self, video_id: &str, generation: u64, state: Arc<StreamState>, live: &Arc<AtomicUsize>) -> Track {
             state.duration_ms.store(self.duration_ms(), Relaxed);
+            state.buffered.store(1000, Relaxed);
             let packet = self.rate as usize / 20;
             let samples = self.samples();
             let count = self.frames.div_ceil(packet);
@@ -2509,6 +2636,13 @@ pub mod fake {
             });
         }
 
+        pub fn shared_end(&mut self) -> bool {
+            if let Some(source) = &mut self.source {
+                source.look_ahead();
+            }
+            self.shared.queued_end.load(Relaxed) == self.shared.epoch.load(Relaxed)
+        }
+
         pub fn prefix_ms(&self) -> Option<u64> {
             let transition = self.shared.transition.lock().unwrap();
             let candidate = transition.candidate.as_ref()?;
@@ -2563,6 +2697,67 @@ mod tests {
         player.plan_next(Some((songs[1].0, 1)));
         listener.prepared();
         (player, listener, shelf)
+    }
+
+    fn crossfading(songs: &[(&str, Song)], over: u64) -> (Player, Listener) {
+        let shelf = Shelf::with(songs);
+        let player = player(&shelf, || {});
+        player.set_crossfade(Duration::from_millis(over));
+        let mut listener = Listener::of(&player);
+        player.plan_next(None);
+        player.load(songs[0].0);
+        player.pretend_to_play();
+        if let Some((next, _)) = songs.get(1) {
+            player.plan_next(Some((next, 1)));
+            listener.prepared();
+        } else {
+            listener.decoded();
+        }
+        (player, listener)
+    }
+
+    #[test]
+    fn a_crossfade_overlaps_the_songs_and_leaves_no_gap() {
+        let songs = [("a", Song::level(0.5, 1000, 700)), ("b", Song::level(0.25, 1000, 1500))];
+        let (player, mut listener) = crossfading(&songs, 200);
+        let heard = listener.hear(LEAD + 2 * 500);
+        assert!(heard[LEAD..].iter().all(|sample| *sample == 0.5));
+        let blended = listener.hear(2 * 198);
+        assert_eq!(player.take_committed(), Some(1));
+        assert!((blended[0] - 0.5).abs() < 0.02 && (blended[395] - 0.25).abs() < 0.02);
+        assert!(blended.iter().all(|sample| (0.24..0.57).contains(sample)));
+        until("the rest of the second song is decoded", || listener.shared_end());
+        let rest = listener.hear(2 * 1000);
+        assert!(rest[4..].iter().all(|sample| *sample == 0.25));
+    }
+
+    #[test]
+    fn a_crossfade_with_nothing_next_plays_the_song_to_its_end() {
+        for songs in [
+            vec![("a", Song::ramp(1, 700))],
+            vec![("a", Song::ramp(1, 700)), ("b", Song::ramp(2, 900))],
+        ] {
+            let (player, mut listener) = crossfading(&songs, 200);
+            if songs.len() > 1 {
+                listener.discard_candidate();
+                player.withdraw_next();
+            }
+            let heard = listener.hear(LEAD + 1400);
+            assert_eq!(heard[LEAD..], songs[0].1.samples());
+            listener.hear(2);
+            assert!(player.take_ended());
+        }
+    }
+
+    #[test]
+    fn a_seek_during_a_crossfade_silences_the_old_song() {
+        let songs = [("a", Song::level(0.5, 1000, 700)), ("b", Song::level(0.25, 1000, 1500))];
+        let (player, mut listener) = crossfading(&songs, 200);
+        listener.hear(LEAD + 2 * 550);
+        player.seek(1000);
+        listener.hear(2 * 60);
+        until("the second song plays on from there", || listener.hear(2) == [0.25, 0.25]);
+        assert!(listener.hear(200).iter().all(|sample| *sample == 0.25 || *sample == 0.0));
     }
 
     #[test]
