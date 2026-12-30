@@ -1517,13 +1517,16 @@ impl App {
     fn tune_with(&mut self, playback: &mut Playback) {
         let plugins = &self.saved.plugins;
         self.effects.set_slowed(plugins.slowed);
+        self.effects.set_reverb(if plugins.reverb { plugins.reverb_amount } else { 0.0 });
+        self.effects
+            .set_polish(if plugins.auto_sound { plugins.auto_strength } else { 0.0 });
         let (rain, waves) = if plugins.weather {
             (plugins.rain, plugins.waves)
         } else {
             (0.0, 0.0)
         };
         self.effects.set_weather(rain, waves);
-        self.effects.watch(plugins.visualizer);
+        self.effects.watch(plugins.visualizer || plugins.motion);
         playback.player.set_crossfade(plugins.crossfade_length());
         if crate::plugins::be_frugal(plugins.hotspot_saver) {
             playback.player.forget_streams();

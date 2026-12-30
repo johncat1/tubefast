@@ -33,6 +33,11 @@ pub fn be_frugal(on: bool) -> bool {
 #[serde(default)]
 pub struct Plugins {
     pub slowed: bool,
+    pub reverb: bool,
+    pub reverb_amount: f32,
+    pub auto_sound: bool,
+    pub auto_strength: f32,
+    pub motion: bool,
     pub crossfade: bool,
     pub crossfade_seconds: f32,
     pub weather: bool,
@@ -50,6 +55,11 @@ impl Default for Plugins {
     fn default() -> Self {
         Self {
             slowed: false,
+            reverb: false,
+            reverb_amount: 0.3,
+            auto_sound: false,
+            auto_strength: 0.7,
+            motion: true,
             crossfade: false,
             crossfade_seconds: 4.0,
             weather: false,
@@ -71,6 +81,8 @@ impl Plugins {
         let usual = Self::default();
         self.rain = sound(self.rain, usual.rain);
         self.waves = sound(self.waves, usual.waves);
+        self.reverb_amount = sound(self.reverb_amount, usual.reverb_amount);
+        self.auto_strength = sound(self.auto_strength, usual.auto_strength);
         self.game_level = sound(self.game_level, usual.game_level);
         self.crossfade_seconds = if self.crossfade_seconds.is_finite() {
             self.crossfade_seconds.clamp(CROSSFADE_SHORTEST, CROSSFADE_LONGEST).round()

@@ -11,8 +11,15 @@ const BLOCK: usize = 512;
 const WINDOW: usize = 1024;
 const DUCK_DOWN_MS: f32 = 250.0;
 const DUCK_UP_MS: f32 = 900.0;
-const REVERB_DRY: f32 = 0.8;
-const REVERB_WET: f32 = 0.34;
+const SLOWED_WET: f32 = 0.34;
+const FULL_WET: f32 = 0.62;
+const DRY_GIVEN_UP: f32 = 0.55;
+const TONES: usize = 4;
+const TONE_EDGES_HZ: [f32; TONES + 1] = [40.0, 150.0, 600.0, 4_000.0, 14_000.0];
+const TONE_TARGET_DB: [f32; TONES] = [2.5, 0.0, -7.0, -17.0];
+const TONE_LIMIT_DB: f32 = 4.5;
+const TONE_SHARE: f32 = 0.6;
+const TONE_SPEED: f32 = 0.02;
 const REVERB_IN: f32 = 0.16;
 const REVERB_LOW_CUT_HZ: f32 = 260.0;
 const KNEE: f32 = 0.88;
@@ -29,6 +36,8 @@ const QUIETEST_DB: f32 = -62.0;
 
 pub struct Controls {
     slowed: AtomicBool,
+    reverb: AtomicU32,
+    polish: AtomicU32,
     rain: AtomicU32,
     waves: AtomicU32,
     duck: AtomicU32,
@@ -41,6 +50,8 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             slowed: AtomicBool::new(false),
+            reverb: AtomicU32::new(0),
+            polish: AtomicU32::new(0),
             rain: AtomicU32::new(0),
             waves: AtomicU32::new(0),
             duck: AtomicU32::new(FULL),
@@ -58,6 +69,14 @@ fn thousandths(level: f32) -> u32 {
 impl Controls {
     pub fn set_slowed(&self, slowed: bool) {
         self.slowed.store(slowed, Relaxed);
+    }
+
+    pub fn set_reverb(&self, amount: f32) {
+        self.reverb.store(thousandths(amount), Relaxed);
+    }
+
+    pub fn set_polish(&self, strength: f32) {
+        self.polish.store(thousandths(strength), Relaxed);
     }
 
     pub fn set_weather(&self, rain: f32, waves: f32) {
@@ -84,6 +103,8 @@ impl Controls {
     fn busy(&self) -> bool {
         self.slowed.load(Relaxed)
             || self.watched.load(Relaxed)
+            || self.reverb.load(Relaxed) > 0
+            || self.polish.load(Relaxed) > 0
             || self.rain.load(Relaxed) > 0
             || self.waves.load(Relaxed) > 0
             || self.duck.load(Relaxed) < FULL
@@ -142,13 +163,147 @@ impl Reverb {
         }
     }
 
-    fn step(&mut self, input: f32) -> f32 {
+    fn step(&mut self, input: f32, wet_level: f32) -> f32 {
         self.bass += self.bass_share * (input - self.bass);
         let send = (input - self.bass) * REVERB_IN;
         let gathered: f32 = self.combs.iter_mut().map(|comb| comb.comb(send)).sum();
         let wet = self.allpasses.iter_mut().fold(gathered, |sound, allpass| allpass.allpass(sound));
-        input * REVERB_DRY + wet * REVERB_WET
+        input * (1.0 - wet_level * DRY_GIVEN_UP) + wet * wet_level
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Filter {
+    shape: [f32; 5],
+    past: [f32; 2],
+}
+
+impl Filter {
+    fn step(&mut self, input: f32) -> f32 {
+        let [b0, b1, b2, a1, a2] = self.shape;
+        let out = b0 * input + self.past[0];
+        self.past[0] = b1 * input - a1 * out + self.past[1];
+        self.past[1] = b2 * input - a2 * out;
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Curve {
+    LowShelf,
+    Bell,
+    HighShelf,
+}
+
+const TONE_CURVES: [(Curve, f32); TONES] = [
+    (Curve::LowShelf, 120.0),
+    (Curve::Bell, 320.0),
+    (Curve::Bell, 2_400.0),
+    (Curve::HighShelf, 6_500.0),
+];
+
+fn curve(kind: Curve, hz: f32, db: f32, rate: f32) -> [f32; 5] {
+    let gain = 10f32.powf(db / 40.0);
+    let turn = TAU * (hz / rate).min(0.45);
+    let (sin, cos) = turn.sin_cos();
+    let raw = match kind {
+        Curve::Bell => {
+            let alpha = sin / 1.4;
+            [
+                1.0 + alpha * gain,
+                -2.0 * cos,
+                1.0 - alpha * gain,
+                1.0 + alpha / gain,
+                -2.0 * cos,
+                1.0 - alpha / gain,
+            ]
+        }
+        Curve::LowShelf | Curve::HighShelf => {
+            let side = if matches!(kind, Curve::LowShelf) { 1.0 } else { -1.0 };
+            let (up, down) = (gain + 1.0, gain - 1.0);
+            let slope = gain.sqrt() * sin * std::f32::consts::SQRT_2;
+            let tilt = side * cos;
+            [
+                gain * (up - down * tilt + slope),
+                side * 2.0 * gain * (down - up * tilt),
+                gain * (up - down * tilt - slope),
+                up + down * tilt + slope,
+                side * -2.0 * (down + up * tilt),
+                up + down * tilt - slope,
+            ]
+        }
+    };
+    [raw[0] / raw[3], raw[1] / raw[3], raw[2] / raw[3], raw[4] / raw[3], raw[5] / raw[3]]
+}
+
+struct Polish {
+    heard: [f32; TONES],
+    gains: [f32; TONES],
+    filters: Vec<[Filter; TONES]>,
+    before: f32,
+    after: f32,
+    trim: f32,
+}
+
+impl Polish {
+    fn new(channels: usize) -> Self {
+        Self {
+            heard: [0.0; TONES],
+            gains: [0.0; TONES],
+            filters: vec![[Filter::default(); TONES]; channels],
+            before: 0.0,
+            after: 0.0,
+            trim: 1.0,
+        }
+    }
+
+    fn listen(&mut self, tones: [f32; TONES], strength: f32, rate: u32) {
+        if tones.iter().sum::<f32>() > 1e-7 {
+            let first = self.heard.iter().sum::<f32>() == 0.0;
+            let speed = if first { 1.0 } else { TONE_SPEED };
+            for (known, now) in self.heard.iter_mut().zip(tones) {
+                *known += (now - *known) * speed;
+            }
+            let db = self.heard.map(|power| 10.0 * power.max(1e-9).log10());
+            let offset: f32 = (0..TONES).map(|tone| db[tone] - TONE_TARGET_DB[tone]).sum::<f32>() / TONES as f32;
+            for tone in 0..TONES {
+                let missing = TONE_TARGET_DB[tone] + offset - db[tone];
+                let wanted = (missing * TONE_SHARE).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB) * strength;
+                self.gains[tone] += (wanted - self.gains[tone]) * TONE_SPEED * 2.0;
+            }
+        }
+        for filters in &mut self.filters {
+            for (tone, filter) in filters.iter_mut().enumerate() {
+                let (kind, hz) = TONE_CURVES[tone];
+                filter.shape = curve(kind, hz, self.gains[tone], rate as f32);
+            }
+        }
+        if self.after > 1e-6 {
+            let even = (self.before / self.after).sqrt().clamp(0.6, 1.3);
+            self.trim += (even - self.trim) * 0.08;
+        }
+        (self.before, self.after) = (self.before * 0.95, self.after * 0.95);
+    }
+
+    fn step(&mut self, side: usize, input: f32) -> f32 {
+        let Some(filters) = self.filters.get_mut(side) else { return input };
+        let shaped = filters.iter_mut().fold(input, |sound, filter| filter.step(sound));
+        self.before += input * input;
+        self.after += shaped * shaped;
+        shaped * self.trim
+    }
+}
+
+fn tones(samples: &[f32], rate: u32) -> [f32; TONES] {
+    let (real, imaginary) = transform(samples);
+    let bin = |hz: f32| ((hz * WINDOW as f32 / rate.max(1) as f32) as usize).clamp(1, WINDOW / 2 - 1);
+    std::array::from_fn(|tone| {
+        let (from, to) = (
+            bin(TONE_EDGES_HZ[tone]),
+            bin(TONE_EDGES_HZ[tone + 1]).max(bin(TONE_EDGES_HZ[tone]) + 1),
+        );
+        (from..to).map(|at| real[at].powi(2) + imaginary[at].powi(2)).sum::<f32>() / (WINDOW * WINDOW) as f32
+    })
 }
 
 fn soften(sound: f32) -> f32 {
@@ -233,7 +388,7 @@ impl Weather {
     }
 }
 
-pub fn spectrum(samples: &[f32], rate: u32) -> [f32; BANDS] {
+fn transform(samples: &[f32]) -> ([f32; WINDOW], [f32; WINDOW]) {
     let mut real = [0.0f32; WINDOW];
     let mut imaginary = [0.0f32; WINDOW];
     let bits = WINDOW.trailing_zeros();
@@ -255,6 +410,11 @@ pub fn spectrum(samples: &[f32], rate: u32) -> [f32; BANDS] {
         }
         span *= 2;
     }
+    (real, imaginary)
+}
+
+pub fn spectrum(samples: &[f32], rate: u32) -> [f32; BANDS] {
+    let (real, imaginary) = transform(samples);
     let edge = |band: usize| {
         let hz = LOWEST_HZ * (HIGHEST_HZ / LOWEST_HZ).powf(band as f32 / BANDS as f32);
         hz * WINDOW as f32 / rate.max(1) as f32
@@ -277,8 +437,10 @@ pub struct Effects<S> {
     channels: usize,
     rate: u32,
     channel: usize,
-    slowed: bool,
+    wet: f32,
     reverb: Vec<Reverb>,
+    polish: Option<Polish>,
+    strength: f32,
     weather: Vec<Weather>,
     shares: [f32; 4],
     rain: f32,
@@ -303,8 +465,10 @@ impl<S: Source> Effects<S> {
             channels: 2,
             rate: 0,
             channel: 0,
-            slowed: false,
+            wet: 0.0,
             reverb: Vec::new(),
+            polish: None,
+            strength: 0.0,
             weather: Vec::new(),
             shares: [0.0; 4],
             rain: 0.0,
@@ -326,6 +490,7 @@ impl<S: Source> Effects<S> {
             (self.channels, self.rate, self.channel) = (channels, rate, 0);
             self.reverb.clear();
             self.weather.clear();
+            self.polish = None;
         }
         self.left = BLOCK * channels;
         self.active = self.controls.busy() || self.duck < 1.0;
@@ -333,13 +498,22 @@ impl<S: Source> Effects<S> {
             self.reverb = Vec::new();
             self.weather = Vec::new();
             self.heard = Vec::new();
-            (self.slowed, self.watched) = (false, false);
+            self.polish = None;
+            self.watched = false;
             return;
         }
-        self.slowed = self.controls.slowed.load(Relaxed);
-        if self.slowed && self.reverb.is_empty() {
+        let share = |level: &AtomicU32| level.load(Relaxed) as f32 / FULL as f32;
+        let slowed = if self.controls.slowed.load(Relaxed) { SLOWED_WET } else { 0.0 };
+        self.wet = (share(&self.controls.reverb) * FULL_WET).max(slowed);
+        self.strength = share(&self.controls.polish);
+        if self.strength == 0.0 {
+            self.polish = None;
+        } else if self.polish.is_none() {
+            self.polish = Some(Polish::new(channels));
+        }
+        if self.wet > 0.0 && self.reverb.is_empty() {
             self.reverb = (0..channels).map(|side| Reverb::new(rate, side)).collect();
-        } else if !self.slowed {
+        } else if self.wet == 0.0 {
             self.reverb = Vec::new();
         }
         let loudness = |level: &AtomicU32| (level.load(Relaxed) as f32 / FULL as f32).powi(2) * 1.1;
@@ -362,7 +536,7 @@ impl<S: Source> Effects<S> {
             per_ms / DUCK_UP_MS
         };
         self.watched = self.controls.watched.load(Relaxed);
-        if self.watched {
+        if self.watched || self.polish.is_some() {
             self.heard.reserve(WINDOW);
         } else {
             self.heard = Vec::new();
@@ -376,10 +550,17 @@ impl<S: Source> Effects<S> {
             (self.duck + self.duck_step).min(self.duck_target)
         };
         self.weather_level = (self.weather_level + self.weather_step).clamp(0.0, 1.0);
-        if self.watched {
+        if self.watched || self.polish.is_some() {
             self.heard.push(self.frame / self.channels as f32);
             if self.heard.len() >= WINDOW {
-                let bands = spectrum(&self.heard, self.rate);
+                if let Some(polish) = &mut self.polish {
+                    polish.listen(tones(&self.heard, self.rate), self.strength, self.rate);
+                }
+                let bands = if self.watched {
+                    spectrum(&self.heard, self.rate)
+                } else {
+                    [0.0; BANDS]
+                };
                 for (slot, level) in self.controls.bands.iter().zip(bands) {
                     slot.store(level.to_bits(), Relaxed);
                 }
@@ -404,8 +585,11 @@ impl<S: Source> Iterator for Effects<S> {
         }
         let side = self.channel;
         self.frame += sound;
+        if let Some(polish) = &mut self.polish {
+            sound = soften(polish.step(side, sound));
+        }
         if let Some(reverb) = self.reverb.get_mut(side) {
-            sound = soften(reverb.step(sound));
+            sound = soften(reverb.step(sound, self.wet));
         }
         sound *= self.duck;
         if let Some(weather) = self.weather.get_mut(side) {
@@ -500,6 +684,53 @@ mod tests {
             assert!(heard.iter().all(|sample| sample.abs() <= 1.0), "{hz}");
             assert!((0.55..1.2).contains(&ratio), "{hz} Hz {ratio}");
         }
+    }
+
+    fn hum(levels: [f32; 4]) -> Vec<f32> {
+        let notes = [80.0, 300.0, 1500.0, 7000.0];
+        (0..RATE as usize * 2 * 12)
+            .map(|at| {
+                let time = (at / 2) as f32 / RATE as f32;
+                notes.iter().zip(levels).map(|(hz, level)| (TAU * hz * time).sin() * level).sum()
+            })
+            .collect()
+    }
+
+    fn balance(samples: &[f32]) -> [f32; TONES] {
+        let mono: Vec<f32> = samples[samples.len() - WINDOW * 2..].iter().copied().step_by(2).collect();
+        tones(&mono, RATE).map(|power| 10.0 * power.max(1e-9).log10())
+    }
+
+    #[test]
+    fn auto_sound_lifts_what_a_dull_song_lacks_and_tames_a_harsh_one() {
+        let polished = |song: &[f32]| {
+            let controls = Arc::new(Controls::default());
+            controls.set_polish(1.0);
+            through(song, controls)
+        };
+        let brightness = |samples: &[f32]| balance(samples)[3] - balance(samples)[1];
+        let (dull, harsh) = (hum([0.3, 0.3, 0.05, 0.004]), hum([0.05, 0.08, 0.2, 0.25]));
+        let (better_dull, better_harsh) = (polished(&dull), polished(&harsh));
+        assert!(brightness(&better_dull) > brightness(&dull) + 2.0);
+        assert!(brightness(&better_harsh) < brightness(&harsh) - 2.0);
+        for (song, better) in [(&dull, &better_dull), (&harsh, &better_harsh)] {
+            let ratio = loudness(&better[RATE as usize * 16..]) / loudness(&song[RATE as usize * 16..]);
+            assert!((0.8..1.25).contains(&ratio), "{ratio}");
+            assert!(better.iter().all(|sample| sample.abs() <= 1.0));
+        }
+    }
+
+    #[test]
+    fn more_reverb_leaves_a_longer_echo() {
+        let echo = |amount: f32| {
+            let controls = Arc::new(Controls::default());
+            controls.set_reverb(amount);
+            let mut song = tone(440.0, 24_000);
+            song.extend(vec![0.0; 24_000]);
+            loudness(&through(&song, controls)[50_000..60_000])
+        };
+        assert_eq!(echo(0.0), 0.0);
+        assert!(echo(0.3) > 0.0005 && echo(0.9) > echo(0.3) * 2.0);
     }
 
     #[test]

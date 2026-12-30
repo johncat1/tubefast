@@ -144,6 +144,12 @@ const OVERLAY_PAD: f32 = 14.0;
 const OVERLAY_ART: f32 = 56.0;
 const SLIDER_WIDTH: f32 = 160.0;
 const VISUALIZER_STEP: f32 = 12.0;
+const MOTION_FRAME: Duration = Duration::from_millis(41 + FRAME_HEAD_START_MS);
+const FRAME_HEAD_START_MS: u64 = 16;
+const RIBBON_LINES: usize = 11;
+const RIBBON_POINTS: usize = 40;
+const RIBBON_GLOW: f32 = 0.2;
+const SPECKS: usize = 40;
 const CARD_PAD: f32 = 6.0;
 const CARD_RADIUS: f32 = 12.0;
 
@@ -736,7 +742,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     STILL.store(app.gaming(), Ordering::Relaxed);
     let mut out = Vec::new();
     let staged = app.expanded && app.now_playing().is_some();
-    let bar = backdrop(app, ctx, staged);
+    let flow = flow(app, ctx);
+    let bar = backdrop(app, ctx, staged, flow);
     let scrub = egui::TopBottomPanel::bottom("player")
         .exact_height(BAR_HEIGHT + 2.0 * INSET as f32)
         .show_separator_line(false)
@@ -752,7 +759,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
         }
         frame = egui::CentralPanel::default()
             .frame(Frame::new())
-            .show(ctx, |ui| now_playing(app, ui, &mut out))
+            .show(ctx, |ui| now_playing(app, ui, flow, &mut out))
             .inner;
     } else {
         let target_width = if app.saved.sidebar.collapsed {
@@ -2619,11 +2626,23 @@ fn finish_edge(painter: &egui::Painter, rect: Rect, look: &Theme, radius: f32) {
     }
 }
 
+fn layered(under: Color32, over: Color32) -> Color32 {
+    let share = 1.0 - over.a() as f32 / 255.0;
+    let mix = |over: u8, under: u8| (over as f32 + under as f32 * share).round().min(255.0) as u8;
+    Color32::from_rgba_premultiplied(
+        mix(over.r(), under.r()),
+        mix(over.g(), under.g()),
+        mix(over.b(), under.b()),
+        mix(over.a(), under.a()),
+    )
+}
+
 fn pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
     let look = theme();
     if look.finish == Finish::Glass {
-        rounded(painter, rect, [look.radius; 4], |_| look.base.gamma_multiply(0.42));
-        rounded(painter, rect, [look.radius; 4], |at| veil(0.03 + 0.08 * (1.0 - at.y).powi(2)));
+        rounded(painter, rect, [look.radius; 4], |at| {
+            layered(look.base.gamma_multiply(0.42), veil(0.03 + 0.08 * (1.0 - at.y).powi(2)))
+        });
     } else {
         rounded(painter, rect, [look.radius; 4], fill);
     }
@@ -2645,13 +2664,18 @@ fn caption(look: &Theme, tint: Option<Color32>) -> Color32 {
     }
 }
 
-fn backdrop(app: &App, ctx: &egui::Context, staged: bool) -> Color32 {
+fn backdrop(app: &App, ctx: &egui::Context, staged: bool, flow: Option<Flow>) -> Color32 {
+    let moving = flow.is_some();
+    let flow = flow.unwrap_or_default();
     let look = theme();
     let painter = ctx.layer_painter(egui::LayerId::background());
     let window = ctx.content_rect();
     if look.finish != Finish::Glass {
         let corners = if staged { [look.panel; 4] } else { look.corners };
         gradient(&painter, window, corners);
+        if !staged {
+            currents(&painter, window, moving.then_some(flow));
+        }
         let bar = caption(look, None);
         if !staged {
             melt(&painter, window, bar);
@@ -2659,17 +2683,136 @@ fn backdrop(app: &App, ctx: &egui::Context, staged: bool) -> Color32 {
         return bar;
     }
     gradient(&painter, window, look.corners);
+    let sway = |speed: f32, turn: f32| (flow.time * speed + turn).sin();
     let cover = app.now_playing().map(|item| app.saved.covers.of(item));
     let blurred = cover.and_then(|cover| app.art.get(ctx, cover, BLUR_POINTS));
     let shown = ctx.animate_bool_with_time(Id::new("glass-cover"), blurred.is_some(), 0.5);
     if let Some(picture) = blurred {
         let shape = window.size() / window.width().max(window.height());
-        let inside = Rect::from_center_size(pos2(0.5, 0.5), shape * 0.86);
+        let place = if moving {
+            pos2(0.5 + 0.1 * sway(0.11, 0.0), 0.5 + 0.1 * sway(0.083, 1.7))
+        } else {
+            pos2(0.5, 0.5)
+        };
+        let inside = Rect::from_center_size(place, shape * if moving { 0.78 + 0.04 * sway(0.07, 0.6) } else { 0.86 });
         painter.image(picture.id, window, inside, Color32::WHITE.gamma_multiply(GLASS_COVER * shown));
     }
+    currents(&painter, window, moving.then_some(flow));
     let bar = caption(look, blurred.map(|picture| picture.tint));
     melt(&painter, window, bar);
     bar
+}
+
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    time: f32,
+    energy: f32,
+}
+
+fn flow(app: &App, ctx: &egui::Context) -> Option<Flow> {
+    if !app.saved.plugins.motion {
+        return None;
+    }
+    let memory = Id::new("flow");
+    let mut flow = ctx
+        .data(|data| data.get_temp::<Flow>(memory))
+        .unwrap_or(Flow { time: 20.0, energy: 0.0 });
+    let playing = app.playing() && !app.player.loading();
+    let seen = ctx.input(|input| input.focused && input.viewport().minimized != Some(true));
+    if playing && seen && !STILL.load(Ordering::Relaxed) {
+        let elapsed = ctx.input(|input| input.stable_dt).min(0.1);
+        let bass = app.effects.bands()[..BANDS / 4].iter().sum::<f32>() / (BANDS / 4) as f32;
+        flow.energy += (bass - flow.energy) * (1.0 - (-3.0 * elapsed).exp());
+        flow.time = (flow.time + elapsed * (0.7 + 0.8 * flow.energy)) % 10_000.0;
+        ctx.data_mut(|data| data.insert_temp(memory, flow));
+        ctx.request_repaint_after(MOTION_FRAME);
+    }
+    Some(flow)
+}
+
+fn currents(painter: &egui::Painter, area: Rect, flow: Option<Flow>) {
+    let Some(flow) = flow else { return };
+    let look = theme();
+    let strength = match look.finish {
+        Finish::Glass => 0.85,
+        Finish::Neon => 0.95,
+        Finish::Solid => 0.5,
+    };
+    ribbon(painter, area, flow, (0.36, 1.0), strength);
+    ribbon(painter, area, flow, (0.7, -1.0), strength * 0.8);
+    for index in 0..SPECKS {
+        let chance = |salt: f32| ((index as f32 * 12.9898 + salt * 78.233).sin() * 43_758.547).rem_euclid(1.0);
+        let rise = (chance(1.0) - flow.time * (0.004 + 0.01 * chance(2.0))).rem_euclid(1.0);
+        let across = (chance(3.0) + 0.02 * (flow.time * 0.3 + index as f32).sin()).rem_euclid(1.0);
+        let glint = 0.5 + 0.5 * (flow.time * (0.5 + chance(4.0)) + index as f32 * 2.4).sin();
+        let fade = (rise * (1.0 - rise) * 4.0).min(1.0);
+        let ink = tide(chance(5.0)).lerp_to_gamma(Color32::WHITE, 0.5);
+        painter.circle_filled(
+            area.min + area.size() * vec2(across, rise),
+            0.9 + 1.5 * chance(6.0),
+            ink.gamma_multiply(strength * fade * (0.25 + 0.75 * glint)),
+        );
+    }
+}
+
+fn ribbon(painter: &egui::Painter, area: Rect, flow: Flow, (height, way): (f32, f32), strength: f32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(RIBBON_LINES * RIBBON_POINTS * 3 + RIBBON_POINTS * 4);
+    mesh.reserve_triangles(RIBBON_LINES * RIBBON_POINTS * 4);
+    let time = flow.time * 0.32 * way;
+    let swell = area.height() * (0.13 + 0.09 * flow.energy);
+    let place = |lane: f32, x: f32| {
+        let twist = (x * 5.2 + time * 0.8).sin();
+        let wave = (x * 4.1 * way + time + lane * 0.9).sin() + 0.45 * (x * 8.7 - time * 1.3 + lane * 1.7).sin();
+        let y = height + (wave * swell + twist * (lane - 0.5) * swell * 1.1) / area.height();
+        area.min + area.size() * vec2(x, y)
+    };
+    for point in 0..RIBBON_POINTS {
+        let x = point as f32 / (RIBBON_POINTS - 1) as f32;
+        let edges = (x * (1.0 - x) * 5.0).min(1.0);
+        let shine = 0.35 + 0.65 * (x * 6.0 - time * 1.6 + 0.5).sin().powi(2);
+        let (first, last) = (place(0.0, x), place(1.0, x));
+        let (first, last) = if first.y <= last.y { (first, last) } else { (last, first) };
+        let ink = tide(x).gamma_multiply(strength * edges * shine * RIBBON_GLOW);
+        let reach = vec2(0.0, swell * 0.5);
+        for (at, color) in [
+            (first - reach, Color32::TRANSPARENT),
+            (first, ink),
+            (last, ink),
+            (last + reach, Color32::TRANSPARENT),
+        ] {
+            mesh.colored_vertex(at, color);
+        }
+        if point > 0 {
+            let here = (point * 4) as u32;
+            for band in 0..3 {
+                mesh.add_triangle(here - 4 + band, here - 3 + band, here + band);
+                mesh.add_triangle(here - 3 + band, here + band, here + 1 + band);
+            }
+        }
+    }
+    let body = (RIBBON_POINTS * 4) as u32;
+    for line in 0..RIBBON_LINES {
+        let lane = line as f32 / (RIBBON_LINES - 1) as f32;
+        for point in 0..RIBBON_POINTS {
+            let x = point as f32 / (RIBBON_POINTS - 1) as f32;
+            let at = place(lane, x);
+            let edges = (x * (1.0 - x) * 5.0).min(1.0);
+            let shine = 0.45 + 0.55 * (x * 6.0 - time * 1.6 + lane).sin().powi(2);
+            let ink = tide(x).gamma_multiply(strength * edges * shine * (1.0 - 0.6 * (lane - 0.5).abs()));
+            mesh.colored_vertex(at - vec2(0.0, 1.6), Color32::TRANSPARENT);
+            mesh.colored_vertex(at, ink);
+            mesh.colored_vertex(at + vec2(0.0, 1.6), Color32::TRANSPARENT);
+            if point > 0 {
+                let here = body + ((line * RIBBON_POINTS + point) * 3) as u32;
+                for (a, b) in [(here - 3, here), (here - 2, here + 1)] {
+                    mesh.add_triangle(a, a + 1, b);
+                    mesh.add_triangle(a + 1, b, b + 1);
+                }
+            }
+        }
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 fn melt(painter: &egui::Painter, window: Rect, bar: Color32) {
@@ -4784,6 +4927,26 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         rows: 0,
     };
     slowed.show(ui, &mut next.slowed, |_, _| {});
+    let reverb = Plug {
+        title: "Reverb",
+        symbol: icon::SPEAKER_HIFI,
+        text: "Like hearing it in a bigger room",
+        rows: 1,
+    };
+    let amount = &mut next.reverb_amount;
+    reverb.show(ui, &mut next.reverb, |ui, size| {
+        level_row(ui, size, icon::ARROWS_OUT, "Room size", amount)
+    });
+    let auto = Plug {
+        title: "Auto sound",
+        symbol: icon::MAGIC_WAND,
+        text: "Tunes bass, vocals and treble to suit each song",
+        rows: 1,
+    };
+    let strength = &mut next.auto_strength;
+    auto.show(ui, &mut next.auto_sound, |ui, size| {
+        level_row(ui, size, icon::FADERS, "Strength", strength)
+    });
     let crossfade = Plug {
         title: "Crossfade",
         symbol: icon::INTERSECT,
@@ -4816,6 +4979,13 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         rows: 0,
     };
     visualizer.show(ui, &mut next.visualizer, |_, _| {});
+    let motion = Plug {
+        title: "Moving background",
+        symbol: icon::WIND,
+        text: "Flows while music plays, and rests when you switch away",
+        rows: 0,
+    };
+    motion.show(ui, &mut next.motion, |_, _| {});
     let skipped = match app.saved.disliked.len() {
         0 => "Thumbs-down a song and it won't come up again".to_owned(),
         1 => "1 disliked song won't come up again".to_owned(),
@@ -4899,9 +5069,8 @@ fn visualizer(app: &App, ui: &Ui, rect: Rect, strength: f32) {
     }
     let moving = playing || shown.iter().any(|level| *level > 0.01);
     ui.data_mut(|data| data.insert_temp(memory, shown));
-    if moving && ui.input(|input| input.viewport().minimized != Some(true)) {
-        let wait = if ui.input(|input| input.focused) { 33 } else { 66 };
-        ui.ctx().request_repaint_after(Duration::from_millis(wait));
+    if moving && ui.input(|input| input.focused && input.viewport().minimized != Some(true)) {
+        ui.ctx().request_repaint_after(MOTION_FRAME);
     }
 }
 
@@ -7082,7 +7251,7 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
     true
 }
 
-fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
+fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>) -> Color32 {
     let area = ui.max_rect();
     let Some(item) = app.now_playing() else { return theme().panel };
     let shown = entrance(ui, Id::new("now-playing"));
@@ -7098,6 +7267,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
     let halo = mood(ui, "stage-halo", stage_tint, theme().panel, WASH_LUMINANCE);
     if theme().finish != Finish::Glass {
         wash(ui.painter(), area, glow, theme().panel);
+        currents(ui.painter(), area, flow);
     }
 
     let strip = Rect::from_min_max(
@@ -7942,6 +8112,13 @@ mod tests {
         assert!(contrast(theme().text, tint) > 4.5);
         assert!(tint.g() > tint.r() && tint.r() > tint.b());
         assert_eq!(dimmed(theme().panel, STAGE_LUMINANCE), theme().panel);
+    }
+
+    #[test]
+    fn one_layer_of_glass_looks_like_the_two_it_replaces() {
+        let glass = layered(Color32::from_rgba_premultiplied(0, 0, 0, 128), Color32::from_white_alpha(51));
+        assert_eq!(glass, Color32::from_rgba_premultiplied(51, 51, 51, 153));
+        assert_eq!(layered(theme().base, Color32::TRANSPARENT), theme().base);
     }
 
     #[test]
