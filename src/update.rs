@@ -129,9 +129,33 @@ fn app_bundle(program: &Path) -> Option<&Path> {
         .filter(|bundle| bundle.extension().is_some_and(|extension| extension == "app"))
 }
 
+fn ours_beside(program: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+    let files = program
+        .parent()
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten();
+    let ours = |path: &PathBuf| {
+        let part = |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let (name, extension) = (part(path.file_stem()), part(path.extension()));
+        ["drift", "tubefast"].iter().any(|start| name.starts_with(start)) && extensions.contains(&extension.as_str())
+    };
+    files.map(|file| file.path()).filter(|path| path.is_file() && ours(path)).collect()
+}
+
+fn as_named_now(program: PathBuf) -> PathBuf {
+    if program.is_file() {
+        return program;
+    }
+    let changed = |path: &PathBuf| path.metadata().and_then(|about| about.modified()).ok();
+    ours_beside(&program, &["exe"]).into_iter().max_by_key(changed).unwrap_or(program)
+}
+
 fn placement() -> Option<Placement> {
     let program = std::env::current_exe().ok()?;
     if cfg!(windows) {
+        let program = as_named_now(program);
         return Some(Placement {
             asset: PROGRAM,
             replace: program,
@@ -254,7 +278,12 @@ fn swap(program: &Path, fresh: &Path) -> Result<(), String> {
     if previous.exists() {
         return std::fs::rename(fresh, program).map_err(|error| format!("the new program could not be put in place ({error})"));
     }
-    std::fs::rename(program, &previous).map_err(|e| format!("the running program could not be moved aside ({e})"))?;
+    match std::fs::rename(program, &previous) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("the running program could not be moved aside ({error})"));
+        }
+        _ => {}
+    }
     std::fs::rename(fresh, program).map_err(|error| {
         let _ = std::fs::rename(&previous, program);
         format!("the new program could not be put in place ({error})")
@@ -406,6 +435,11 @@ pub fn clear_leftovers() {
         for leftover in ["old", "new", "unpacked"] {
             remove_path(&placement.replace.with_extension(leftover));
         }
+        if cfg!(windows) {
+            ours_beside(&placement.replace, &["old", "new"])
+                .iter()
+                .for_each(|leftover| remove_path(leftover));
+        }
     }
 }
 
@@ -519,6 +553,32 @@ mod tests {
         }
         running.kill().unwrap();
         let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_program_renamed_while_open_is_found_and_updated_under_its_new_name() {
+        let folder = scratch_storage("renamed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (started_as, called_now) = (folder.join("drift-arm64.exe"), folder.join("Drift.exe"));
+        let fresh = folder.join("Drift.new");
+        std::fs::write(&started_as, "first").unwrap();
+        std::fs::write(folder.join("Abyss.exe"), "another app").unwrap();
+        assert_eq!(as_named_now(started_as.clone()), started_as);
+        std::fs::rename(&started_as, &called_now).unwrap();
+        assert_eq!(as_named_now(started_as.clone()), called_now);
+        std::fs::write(&fresh, "second").unwrap();
+        swap(&called_now, &fresh).unwrap();
+        assert_eq!(std::fs::read_to_string(&called_now).unwrap(), "second");
+        for leftover in ["old", "new"] {
+            remove_path(&called_now.with_extension(leftover));
+        }
+        std::fs::remove_file(&called_now).unwrap();
+        assert_eq!(as_named_now(started_as.clone()), started_as);
+        std::fs::write(&fresh, "third").unwrap();
+        swap(&started_as, &fresh).unwrap();
+        assert_eq!(std::fs::read_to_string(&started_as).unwrap(), "third");
+        assert!(folder.join("Abyss.exe").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
