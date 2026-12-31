@@ -7,3 +7,4 @@
 - Your 25 most replayed songs are kept offline by themselves, saved slowly on Wi-Fi like your pins
 - A new stats page shows your most played songs and artists, hours listened, and the data Drift used and saved on hotspots, all kept on your computer
 - A ten-band equalizer with Bass Boost, Vocal Clarity and Late Night presets, remembered for each speaker or headphone
+- Buttons and highlights can take their colour from the album cover, or pick your own under Settings

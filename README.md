@@ -75,6 +75,7 @@ Numbers are from the release build on Windows 11. Memory is the working set a fe
 | **A home feed that knows you** | Signed out, the feed is built from what you played here. Signed in, you get your own YouTube Music feed and playlists. |
 | **Replays without data** | Songs you play all the way through are kept on your computer, 500 MB by default. Pick Off, 250 MB, 500 MB, 1 GB or 2 GB under **Saved songs** in Settings; the ones you have not played for longest go first. |
 | **Pin offline** | Pin a playlist, album or your liked songs and Drift saves them slowly in the background on Wi-Fi, up to 50 a day, so they play without data. Your 25 most replayed songs are kept the same way, unless you turn that off in Settings. |
+| **Accent colour** | Buttons and highlights take a readable colour from the album cover, from the style, or one you pick in Settings. |
 | **Your stats** | Your most played songs and artists, hours listened, and how much data Drift used and saved, on hotspots and everywhere. It is kept only on your computer. |
 | **Data Saver** | Turn it on under Plugins for smaller audio and covers, less loading ahead and fewer refreshes. **Extreme** uses the smallest stream YouTube offers. On Windows it turns on by itself on a hotspot and off on Wi-Fi, and you can mark a network as a hotspot yourself. |
 | **Equalizer** | Ten bands from 32 Hz to 16 kHz with Flat, Bass Boost, Vocal Clarity, Late Night and your own curve, under Plugins. Each speaker or headphone keeps its own setting. |

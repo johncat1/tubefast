@@ -110,6 +110,32 @@ pub enum Load {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum AccentFrom {
+    #[default]
+    Cover,
+    Style,
+    Own,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Accent {
+    pub from: AccentFrom,
+    pub hue: f32,
+    pub strength: f32,
+}
+
+impl Default for Accent {
+    fn default() -> Self {
+        Self {
+            from: AccentFrom::Cover,
+            hue: 0.09,
+            strength: 0.45,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
@@ -167,6 +193,7 @@ pub struct Saved {
     pub song_cache_mb: u32,
     pub keep_replays: bool,
     pub style: u8,
+    pub accent: Accent,
     pub plugins: Plugins,
     pub disliked: Vec<String>,
     pub data_used: DataUsed,
@@ -286,6 +313,7 @@ impl Default for Saved {
             song_cache_mb: crate::songs::USUAL_LIMIT,
             keep_replays: true,
             style: 0,
+            accent: Accent::default(),
             plugins: Plugins::default(),
             disliked: Vec::new(),
             data_used: DataUsed::default(),
@@ -410,6 +438,7 @@ pub enum Action {
     BetaUpdates(bool),
     StayOnBeta,
     Style(u8),
+    Accent(Accent),
     Plugins(Plugins),
     Dislike(Item),
     ResetData,
@@ -3102,6 +3131,7 @@ impl App {
                 }
                 self.check_for_update(false);
             }
+            Action::Accent(accent) => self.saved.accent = accent,
             Action::Style(style) => self.saved.style = style,
             Action::StayOnBeta => self.saved.beta_stay = true,
             Action::LeaveBeta => {
@@ -4626,6 +4656,25 @@ mod tests {
         let mut storage = MemoryStorage::default();
         eframe::Storage::set_string(&mut storage, eframe::APP_KEY, ron.to_owned());
         storage
+    }
+
+    #[test]
+    fn the_equalizer_the_accent_and_the_mini_player_survive_a_restart() {
+        let mut saved = Saved::default();
+        let mut tune = Tune::default();
+        tune.set(3, -4.5);
+        saved.equalizer.keep("Headphones (USB)", tune.clone());
+        saved.accent = Accent {
+            from: AccentFrom::Own,
+            hue: 0.6,
+            strength: 0.3,
+        };
+        saved.mini_spot = Some([-1200, 40]);
+        let mut storage = MemoryStorage(HashMap::new());
+        eframe::set_value(&mut storage, eframe::APP_KEY, &saved);
+        let back: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        assert_eq!(back.equalizer.tune("Headphones (USB)"), tune);
+        assert_eq!((back.accent, back.mini_spot), (saved.accent, saved.mini_spot));
     }
 
     #[test]

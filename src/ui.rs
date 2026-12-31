@@ -1,6 +1,6 @@
 use crate::app::{
-    Action, App, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Repeat, Route, Translation, Words, usable_opacity,
-    usable_queue_width,
+    Accent, AccentFrom, Action, App, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Repeat, Route, Translation, Words,
+    usable_opacity, usable_queue_width,
 };
 use crate::art::Art;
 use crate::discord::Headline;
@@ -38,7 +38,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -154,6 +154,14 @@ const STATS_DAYS: u64 = 14;
 const STATS_SONGS: usize = 10;
 const STATS_ARTISTS: usize = 6;
 const EQ_TALL: f32 = 176.0;
+const ACCENT_LUMINANCE: f32 = 0.58;
+const TIDE_LUMINANCE: f32 = 0.5;
+const TIDE_TURN: f32 = 0.014;
+const STYLE_SHARE: f32 = 0.28;
+const GREY_BELOW: f32 = 0.16;
+const DRAWER_TIME: f32 = 0.18;
+const COLOUR_WIDTH: f32 = 300.0;
+const TINGE_TIME: f32 = 0.5;
 const NETWORK_NAME_SHOWN: usize = 24;
 const OVERLAY_TITLE: &str = "Drift overlay";
 const OVERLAY_CLOSE_DIM: f32 = 0.22;
@@ -182,6 +190,7 @@ enum Finish {
     Painted(Scene),
 }
 
+#[derive(Clone, Copy)]
 struct Theme {
     name: &'static str,
     finish: Finish,
@@ -306,9 +315,92 @@ const STYLE_ORDER: [usize; THEMES.len()] = [0, 2, 3, 1];
 static STILL: AtomicBool = AtomicBool::new(false);
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
-fn theme() -> &'static Theme {
+static INKS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+fn chosen_style() -> &'static Theme {
     static ALL: [Theme; THEMES.len()] = THEMES;
     &ALL[CHOSEN.load(Ordering::Relaxed) % ALL.len()]
+}
+
+fn theme() -> Theme {
+    let style = chosen_style();
+    let ink = |at: usize, usual: Color32| match INKS[at].load(Ordering::Relaxed) {
+        0 => usual,
+        packed => Color32::from_rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8),
+    };
+    Theme {
+        accent: ink(0, style.accent),
+        tide: ink(1, style.tide),
+        on_accent: ink(2, style.on_accent),
+        ..*style
+    }
+}
+
+fn lit_to(hue: f32, strength: f32, luminance: f32) -> Color32 {
+    let pure = egui::Rgba::from(Color32::from(Hsva::new(hue.rem_euclid(1.0), strength.clamp(0.0, 1.0), 1.0, 1.0)));
+    let now = luminance_of(pure);
+    if now >= luminance {
+        let dim = luminance / now;
+        return Color32::from(egui::Rgba::from_rgb(pure.r() * dim, pure.g() * dim, pure.b() * dim));
+    }
+    let white = (luminance - now) / (1.0 - now);
+    Color32::from(egui::Rgba::from_rgb(
+        egui::lerp(pure.r()..=1.0, white),
+        egui::lerp(pure.g()..=1.0, white),
+        egui::lerp(pure.b()..=1.0, white),
+    ))
+}
+
+fn inks_of(hue: f32, strength: f32) -> [Color32; 3] {
+    [
+        lit_to(hue, strength, ACCENT_LUMINANCE),
+        lit_to(hue + TIDE_TURN, strength, TIDE_LUMINANCE),
+        lit_to(hue, strength * 0.6, 0.012),
+    ]
+}
+
+fn inks_from_cover(tint: Color32) -> Option<[Color32; 3]> {
+    let color = Hsva::from(tint);
+    (color.s >= GREY_BELOW && color.v >= 0.12).then(|| inks_of(color.h, color.s.clamp(0.34, 0.7)))
+}
+
+fn settled_into([accent, tide, on_accent]: [Color32; 3], style: &Theme) -> [Color32; 3] {
+    [
+        accent.lerp_to_gamma(style.accent, STYLE_SHARE),
+        tide.lerp_to_gamma(style.tide, STYLE_SHARE),
+        on_accent,
+    ]
+}
+
+fn wanted_inks(app: &App, ctx: &egui::Context) -> [Color32; 3] {
+    let style = chosen_style();
+    let usual = [style.accent, style.tide, style.on_accent];
+    let accent = &app.saved.accent;
+    match accent.from {
+        AccentFrom::Style => usual,
+        AccentFrom::Own => inks_of(accent.hue, accent.strength),
+        AccentFrom::Cover => app
+            .now_playing()
+            .and_then(|song| app.art.get(ctx, app.saved.covers.of(song), BAR_ART))
+            .and_then(|cover| inks_from_cover(cover.tint))
+            .map_or(usual, |inks| settled_into(inks, style)),
+    }
+}
+
+fn tinge(app: &App, ctx: &egui::Context, seen: bool) {
+    let over = if seen { TINGE_TIME } else { 0.0 };
+    let mut changed = false;
+    for (at, ink) in wanted_inks(app, ctx).into_iter().enumerate() {
+        let channel = |index: usize, value: u8| {
+            ctx.animate_value_with_time(Id::new(("tinge", at, index)), f32::from(value), over)
+                .round() as u32
+        };
+        let packed = channel(0, ink.r()) << 16 | channel(1, ink.g()) << 8 | channel(2, ink.b()) | 1 << 24;
+        changed |= INKS[at].swap(packed, Ordering::Relaxed) != packed;
+    }
+    if changed {
+        dress(ctx);
+    }
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -811,11 +903,13 @@ pub fn watched(ctx: &egui::Context) -> bool {
 
 pub fn blank(app: &App, ctx: &egui::Context) {
     wear(ctx, app.saved.style);
+    tinge(app, ctx, false);
     gradient(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), theme().corners);
 }
 
 pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     wear(ctx, app.saved.style);
+    tinge(app, ctx, true);
     STILL.store(app.gaming(), Ordering::Relaxed);
     let mut out = Vec::new();
     let staged = app.expanded && app.now_playing().is_some();
@@ -2802,7 +2896,7 @@ fn finish_edge(painter: &egui::Painter, rect: Rect, look: &Theme, radius: f32) {
 fn pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
     let look = theme();
     rounded(painter, rect, [look.radius; 4], fill);
-    finish_edge(painter, rect, look, look.radius);
+    finish_edge(painter, rect, &look, look.radius);
 }
 
 fn card_pane(painter: &egui::Painter, rect: Rect, fill: impl Fn(Vec2) -> Color32) {
@@ -2832,7 +2926,7 @@ fn backdrop(app: &App, ctx: &egui::Context, staged: bool, flow: Option<Flow>) ->
     let look = theme();
     let painter = ctx.layer_painter(egui::LayerId::background());
     let window = ctx.content_rect();
-    let bar = caption(look);
+    let bar = caption(&look);
     if let Finish::Painted(scene) = look.finish {
         gradient(&painter, window, look.corners);
         app.scenery.paint(&painter, scene, window, flow.unwrap_or_default().time);
@@ -3596,6 +3690,88 @@ fn style_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             }
         }
     });
+}
+
+fn accent_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    const SOURCES: [(AccentFrom, &str); 3] = [
+        (AccentFrom::Cover, "Album cover"),
+        (AccentFrom::Style, "Style"),
+        (AccentFrom::Own, "My own"),
+    ];
+    let accent = app.saved.accent.clone();
+    let own = accent.from == AccentFrom::Own;
+    let open = ui.ctx().animate_bool_with_time(Id::new("accent-own"), own, DRAWER_TIME);
+    let height = 2.0 * CARD_PAD + (1.0 + 2.0 * open) * SETTING_ROW;
+    section(ui, "Accent colour", height, |ui| {
+        let size = vec2(ui.available_width(), SETTING_ROW);
+        let options = SOURCES.map(|(from, text)| Choice {
+            text,
+            allowed: true,
+            lit: from == accent.from,
+        });
+        if let Some(index) = choice_row(ui, size, icon::DROP, "Taken from", 100.0, &options, "") {
+            out.push(Action::Accent(Accent {
+                from: SOURCES[index].0,
+                ..accent.clone()
+            }));
+        }
+        if open <= 0.0 {
+            return;
+        }
+        ui.set_opacity(open);
+        let hue = |at: f32| lit_to(at, accent.strength.max(0.45), ACCENT_LUMINANCE);
+        if let Some(hue) = colour_row(ui, size, "Colour", accent.hue, own, hue) {
+            out.push(Action::Accent(Accent { hue, ..accent.clone() }));
+        }
+        let strength = |at: f32| lit_to(accent.hue, at, ACCENT_LUMINANCE);
+        if let Some(strength) = colour_row(ui, size, "Strength", accent.strength, own, strength) {
+            out.push(Action::Accent(Accent { strength, ..accent }));
+        }
+    });
+}
+
+fn colour_row(ui: &mut Ui, size: Vec2, text: &str, value: f32, enabled: bool, ink: impl Fn(f32) -> Color32) -> Option<f32> {
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = row.center().y;
+    label(
+        ui,
+        pos2(row.left() + 46.0, middle),
+        Align2::LEFT_CENTER,
+        text,
+        medium(13.5),
+        theme().text,
+        100.0,
+    );
+    let track = Rect::from_min_max(
+        pos2(row.right() - 27.0 - COLOUR_WIDTH, middle - 5.0),
+        pos2(row.right() - 27.0, middle + 5.0),
+    );
+    let steps = 24;
+    let mut strip = egui::Mesh::default();
+    for step in 0..=steps {
+        let share = step as f32 / steps as f32;
+        let at = track.left() + track.width() * share;
+        strip.colored_vertex(pos2(at, track.top()), ink(share));
+        strip.colored_vertex(pos2(at, track.bottom()), ink(share));
+        if step > 0 {
+            let last = strip.vertices.len() as u32 - 1;
+            strip.add_triangle(last - 3, last - 2, last - 1);
+            strip.add_triangle(last - 2, last - 1, last);
+        }
+    }
+    ui.painter().circle_filled(track.left_center(), 5.0, ink(0.0));
+    ui.painter().circle_filled(track.right_center(), 5.0, ink(1.0));
+    ui.painter().add(Shape::mesh(strip));
+    let knob = pos2(track.left() + track.width() * value.clamp(0.0, 1.0), middle);
+    ui.painter().circle_filled(knob, 8.5, theme().text);
+    ui.painter().circle_filled(knob, 6.0, ink(value));
+    if !enabled {
+        return None;
+    }
+    let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("colour", text)), Sense::click_and_drag());
+    describe(&grab, text);
+    let pointer = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked())?;
+    Some(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
 }
 
 fn style_preview(ui: &Ui, rect: Rect, look: &Theme) {
@@ -6041,6 +6217,7 @@ fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let at = pos2(title.left() + (full - width) / 2.0, title.bottom() - 12.0);
     label(ui, at, Align2::LEFT_BOTTOM, "Settings", display(56.0), theme().text, width);
     style_section(ui, app, out);
+    accent_section(ui, app, out);
     audio_section(ui, app, out);
     discord_section(ui, app, out);
     translation_section(ui, app, out);
@@ -8549,7 +8726,7 @@ fn now_playing(app: &App, ui: &mut Ui, flow: Option<Flow>, out: &mut Vec<Action>
             });
         });
     if painted() {
-        return caption(theme());
+        return caption(&theme());
     }
     theme().panel.lerp_to_gamma(glow, shown)
 }
@@ -9369,6 +9546,29 @@ mod tests {
                 assert!(home >= 3.0, "{} {home} at home", look.name);
             }
         }
+    }
+
+    #[test]
+    fn a_colour_from_any_cover_stays_readable_on_every_style_and_keeps_its_hue() {
+        let contrast = |ink: Color32, paper: Color32| (luminance(ink) + 0.05) / (luminance(paper) + 0.05);
+        for step in 0..36 {
+            for strength in [0.2, 0.5, 1.0] {
+                let hue = step as f32 / 36.0;
+                let cover = Color32::from(Hsva::new(hue, strength, 0.7, 1.0));
+                for look in &THEMES {
+                    let [accent, tide, on_accent] = settled_into(inks_from_cover(cover).unwrap(), look);
+                    assert!(contrast(accent, on_accent) >= 7.0, "{hue}");
+                    assert!(
+                        contrast(accent, look.panel) >= 7.0 && contrast(tide, look.panel) >= 6.0,
+                        "{hue} {}",
+                        look.name
+                    );
+                }
+                let turned = (Hsva::from(inks_from_cover(cover).unwrap()[0]).h - hue).rem_euclid(1.0);
+                assert!(turned.min(1.0 - turned) < 0.06, "{hue} {turned}");
+            }
+        }
+        assert!(inks_from_cover(Color32::from_gray(140)).is_none() && inks_from_cover(Color32::from_rgb(9, 2, 2)).is_none());
     }
 
     #[test]
