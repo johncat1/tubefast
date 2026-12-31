@@ -149,6 +149,7 @@ Your session never leaves your computer. It is stored in your user profile, encr
 | Key | Action |
 |---|---|
 | `Space` | Play or pause |
+| `↑` / `↓` | Volume up or down by 1% |
 | `Ctrl` + `K` or `/` | Jump to search |
 | `Ctrl` + `→` / `Ctrl` + `←` | Next / previous track |
 | `Ctrl` + `Z` | Bring back the queue you just replaced |

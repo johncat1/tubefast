@@ -74,7 +74,7 @@ const HERO_TOP: f32 = 24.0;
 const BAR_ART: f32 = 56.0;
 const BAR_MARGIN: f32 = 20.0;
 const VOLUME_WIDTH: f32 = 96.0;
-const VOLUME_STEP: f32 = 0.05;
+const VOLUME_NUDGE_SHOWN: Duration = Duration::from_millis(1200);
 const SEEK_STEP_MS: i64 = 5_000;
 const PLAYHEAD: Vec2 = vec2(3.0, 11.0);
 const PLAYHEAD_HELD: f32 = 13.0;
@@ -5087,9 +5087,13 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     ui.add_space(8.0);
     let (title, _) = ui.allocate_exact_size(vec2(full, 76.0), Sense::hover());
     let at = pos2(title.left() + (full - width) / 2.0, title.bottom() - 12.0);
-    label(ui, at, Align2::LEFT_BOTTOM, "Plugins", display(56.0), theme().text, width);
+    label(ui, at, Align2::LEFT_BOTTOM, "Plugins", display(56.0), theme().text, width - 90.0);
 
     let now = &app.saved.plugins;
+    let reset_at = pos2(at.x + width, title.bottom() - 26.0);
+    if *now != now.reset() && text_button(ui, reset_at, Id::new("plugins-reset"), "Reset all").clicked() {
+        out.push(Action::ResetPlugins);
+    }
     let mut next = now.clone();
     let slowed = Plug {
         title: "Slowed + reverb",
@@ -7896,9 +7900,15 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     let grip = ui
         .ctx()
         .animate_bool_with_time(slider.id, slider.hovered() || slider.dragged() || slider.has_focus(), HOVER_TIME);
+    let nudged = app.volume_nudged.map_or(VOLUME_NUDGE_SHOWN, |at| at.elapsed());
+    let shown = nudged < VOLUME_NUDGE_SHOWN;
+    if shown {
+        ui.ctx().request_repaint_after(VOLUME_NUDGE_SHOWN - nudged);
+    }
+    let grip = grip.max(ui.ctx().animate_bool_with_time(Id::new("volume-nudged"), shown, HOVER_TIME));
     let steps = arrow_steps(ui, &slider);
     if steps != 0 {
-        out.push(Action::Volume(volume + steps as f32 * VOLUME_STEP));
+        out.push(Action::VolumePercent(steps as i32));
     }
     if let (true, Some(pointer)) = (
         slider.dragged() || slider.is_pointer_button_down_on(),

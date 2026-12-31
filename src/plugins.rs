@@ -113,6 +113,14 @@ impl Plugins {
         self
     }
 
+    pub fn reset(&self) -> Self {
+        Self {
+            hotspot_saver: self.hotspot_saver,
+            extreme_saver: self.extreme_saver,
+            ..Self::default()
+        }
+    }
+
     pub fn saving(&self) -> Saving {
         match (self.hotspot_saver, self.extreme_saver) {
             (false, _) => Saving::Off,
@@ -186,6 +194,19 @@ mod tests {
         let seen: Vec<_> = states.take(4).map(|plugins| (plugins.slowed, plugins.nightcore)).collect();
         assert_eq!(seen, [(false, false), (true, false), (false, true), (false, false)]);
         assert!((Plugins::default().nightcore_speed() - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_reset_never_turns_the_data_saver_off() {
+        let changed = Plugins {
+            hotspot_saver: true,
+            extreme_saver: true,
+            nightcore: true,
+            ..Plugins::default()
+        };
+        let reset = changed.reset();
+        assert_eq!((reset.saving(), reset.nightcore), (Saving::Extreme, false));
+        assert_eq!(reset.reset(), reset);
     }
 
     #[test]

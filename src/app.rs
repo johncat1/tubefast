@@ -387,6 +387,7 @@ pub enum Action {
     Plugins(Plugins),
     Dislike(Item),
     ResetData,
+    ResetPlugins,
     TryPopup,
     LeaveBeta,
     OpenRelease,
@@ -407,6 +408,7 @@ pub enum Action {
     DiscordHeadline(Headline),
     DiscordName(String),
     VolumeBy(f32),
+    VolumePercent(i32),
     GlobalHotkeys(bool),
     HideOnClose(bool),
     UiScale(f32),
@@ -475,6 +477,7 @@ pub struct App {
     kept_library: cache::Library,
     library_asked: Option<Instant>,
     recent_likes: Vec<(Item, bool, Instant)>,
+    pub volume_nudged: Option<Instant>,
     home_is_own: bool,
     library_mark: Option<u64>,
     saved_position_ms: u64,
@@ -669,6 +672,7 @@ impl App {
             kept_library: cache::Library::default(),
             library_asked: None,
             recent_likes: Vec::new(),
+            volume_nudged: None,
             home_is_own: false,
             library_mark: None,
             saved_position_ms: 0,
@@ -2040,6 +2044,13 @@ impl App {
             if free && input.consume_key(Modifiers::NONE, Key::Space) {
                 out.push(Action::Toggle);
             }
+            if free {
+                let mut pressed = |key| input.count_and_consume_key(Modifiers::NONE, key) as i32;
+                let steps = pressed(Key::ArrowUp) - pressed(Key::ArrowDown);
+                if steps != 0 {
+                    out.push(Action::VolumePercent(steps));
+                }
+            }
             if free && input.consume_key(Modifiers::COMMAND, Key::Z) {
                 out.push(Action::Undo);
             }
@@ -2112,6 +2123,11 @@ impl App {
                 playback.player.set_volume(self.saved.volume);
             }
             Action::VolumeBy(step) => self.apply(Action::Volume(self.saved.volume + step), playback),
+            Action::VolumePercent(steps) => {
+                self.volume_nudged = Some(Instant::now());
+                let percent = (self.saved.volume * 100.0).round() + steps as f32;
+                self.apply(Action::Volume(percent / 100.0), playback);
+            }
             Action::GlobalHotkeys(enabled) => {
                 self.saved.hotkeys = enabled;
                 self.recording = None;
@@ -2179,6 +2195,11 @@ impl App {
                     ..Item::default()
                 };
                 self.pop_up(self.now_playing().unwrap_or(&sample), self.window);
+            }
+            Action::ResetPlugins => {
+                let before = self.saved.plugins.clone();
+                self.apply(Action::Plugins(before.reset()), playback);
+                self.offer("Plugin settings reset", Some(("Undo", Action::Plugins(before))), NOTICE_TIME);
             }
             Action::ResetData => {
                 crate::meter::collect();
@@ -3019,6 +3040,7 @@ impl App {
             kept_library: cache::Library::default(),
             library_asked: None,
             recent_likes: Vec::new(),
+            volume_nudged: None,
             home_is_own: false,
             library_mark: None,
             saved_position_ms: 0,
@@ -3473,6 +3495,81 @@ mod tests {
         assert!(matches!(after(250, false), Typing::Search));
         assert!(matches!(after(250, true), Typing::Wait(left) if left == Duration::from_millis(450)));
         assert!(matches!(after(700, true), Typing::Search));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_volume_by_whole_percents() {
+        let mut app = App::offline(Saved::default(), None);
+        let percent = |app: &App| app.saved.volume * 100.0;
+        app.act(Action::Volume(0.503));
+        app.act(Action::VolumePercent(1));
+        assert!((percent(&app) - 51.0).abs() < 1e-3 && app.volume_nudged.is_some());
+        app.act(Action::VolumePercent(-3));
+        assert!((percent(&app) - 48.0).abs() < 1e-3);
+        app.act(Action::VolumePercent(-90));
+        assert_eq!(app.saved.volume, 0.0);
+        app.act(Action::VolumePercent(1));
+        assert!((percent(&app) - 1.0).abs() < 1e-3);
+        app.act(Action::VolumePercent(200));
+        assert_eq!(app.saved.volume, 1.0);
+    }
+
+    #[test]
+    fn arrow_keys_reach_the_volume_only_when_nothing_else_has_the_keyboard() {
+        let mut app = App::offline(Saved::default(), None);
+        let ctx = egui::Context::default();
+        let field = egui::Id::new("field");
+        let mut press = |typing: bool, key: egui::Key, modifiers: egui::Modifiers| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let input = egui::RawInput {
+                events: vec![event; 2],
+                modifiers,
+                ..egui::RawInput::default()
+            };
+            let mut found = Vec::new();
+            let _ = ctx.run(input, |ctx| {
+                ctx.memory_mut(|memory| {
+                    if typing {
+                        memory.request_focus(field)
+                    } else {
+                        memory.surrender_focus(field)
+                    }
+                });
+                found = app.shortcuts(ctx);
+            });
+            found.iter().find_map(|action| match action {
+                Action::VolumePercent(steps) => Some(*steps),
+                _ => None,
+            })
+        };
+        let none = egui::Modifiers::NONE;
+        assert_eq!(press(false, egui::Key::ArrowUp, none), Some(2));
+        assert_eq!(press(false, egui::Key::ArrowDown, none), Some(-2));
+        assert_eq!(press(false, egui::Key::ArrowUp, egui::Modifiers::COMMAND), None);
+        assert_eq!(press(true, egui::Key::ArrowUp, none), None);
+    }
+
+    #[test]
+    fn resetting_the_plugins_can_be_undone() {
+        let mut app = App::offline(Saved::default(), None);
+        let changed = Plugins {
+            nightcore: true,
+            crossfade_seconds: 9.0,
+            smart_shuffle: false,
+            ..Plugins::default()
+        };
+        app.saved.plugins = changed.clone();
+        app.act(Action::ResetPlugins);
+        assert_eq!(app.saved.plugins, Plugins::default());
+        let (_, undo) = app.notice.take().unwrap().action.unwrap();
+        app.act(undo);
+        assert_eq!(app.saved.plugins, changed);
     }
 
     #[test]

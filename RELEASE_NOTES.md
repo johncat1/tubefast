@@ -3,3 +3,5 @@
 - Hotspot saver is now Data Saver and sounds better. Extreme uses even less data, with lower quality
 - Home, your library and lyrics open straight away and refresh quietly
 - Music keeps playing through short signal drops, and the data counter now shows what Drift really used
+- The up and down arrow keys change the volume by 1%
+- Plugins has a Reset all button, with Undo
