@@ -5,6 +5,7 @@ use crate::app::{
 use crate::art::Art;
 use crate::discord::Headline;
 use crate::effects::BANDS;
+use crate::guard::{self, Part};
 use crate::hotkeys::{self, Command};
 use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH,
@@ -5028,14 +5029,21 @@ struct Plug<'a> {
     title: &'a str,
     symbol: &'a str,
     text: &'a str,
+    part: Option<Part>,
     rows: usize,
 }
 
 impl Plug<'_> {
     fn show(self, ui: &mut Ui, on: &mut bool, more: impl FnOnce(&mut Ui, Vec2)) {
+        let stopped = *on && self.part.is_some_and(guard::stopped);
+        let (symbol, text) = if stopped {
+            (icon::WARNING, "Stopped after a problem. Turn it off and on to try again")
+        } else {
+            (self.symbol, self.text)
+        };
         section(ui, self.title, 2.0 * CARD_PAD + (1 + self.rows) as f32 * SETTING_ROW, |ui| {
             let size = vec2(ui.available_width(), SETTING_ROW);
-            *on ^= switch_row(ui, size, self.symbol, self.text, *on);
+            *on ^= switch_row(ui, size, symbol, text, *on);
             more(ui, size);
         });
     }
@@ -5046,6 +5054,15 @@ fn level_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, level: &mut f32)
     if let Some(moved) = amount_row(ui, size, symbol, text, (*level, &percent), true) {
         *level = moved;
     }
+}
+
+fn note_row(ui: &mut Ui, size: Vec2, symbol: &str, words: &str) {
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = row.center().y;
+    ui.painter()
+        .text(pos2(row.left() + 22.0, middle), Align2::CENTER_CENTER, symbol, glyph(17.0), MUTED);
+    let at = pos2(row.left() + 46.0, middle);
+    label(ui, at, Align2::LEFT_CENTER, words, medium(13.5), theme().text, row.width() - 60.0);
 }
 
 fn corner_row(ui: &mut Ui, size: Vec2, corner: &mut u8) -> bool {
@@ -5103,6 +5120,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Slowed + reverb",
         symbol: icon::WAVES,
         text: "Slower and deeper, with an echo",
+        part: None,
         rows: 0,
     };
     slowed.show(ui, &mut next.slowed, |_, _| {});
@@ -5110,6 +5128,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Nightcore",
         symbol: icon::LIGHTNING,
         text: "Faster and higher, for more energy",
+        part: None,
         rows: 1,
     };
     let speed = format!("{:.2}x", next.nightcore_speed());
@@ -5126,6 +5145,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Reverb",
         symbol: icon::SPEAKER_HIFI,
         text: "Like hearing it in a bigger room",
+        part: None,
         rows: 1,
     };
     let amount = &mut next.reverb_amount;
@@ -5136,6 +5156,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Auto sound",
         symbol: icon::MAGIC_WAND,
         text: "Tunes bass, vocals and treble to suit each song",
+        part: None,
         rows: 1,
     };
     let strength = &mut next.auto_strength;
@@ -5146,6 +5167,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "DJ mode",
         symbol: icon::DISC,
         text: "Mixes each song into the next on the beat",
+        part: None,
         rows: 0,
     };
     dj.show(ui, &mut next.dj, |_, _| {});
@@ -5153,6 +5175,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Crossfade",
         symbol: icon::INTERSECT,
         text: "Blend the end of a song into the next",
+        part: None,
         rows: 1,
     };
     let seconds = &mut next.crossfade_seconds;
@@ -5169,7 +5192,12 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let smart = Plug {
         title: "Smart volume",
         symbol: icon::SPEAKER_LOW,
-        text: "Turns the music down while a video, game or call has sound",
+        text: if now.smart_volume && app.playing() && app.effects.quieted() {
+            "Music is turned down now, because something else has sound"
+        } else {
+            "Turns the music down while a video, game or call has sound"
+        },
+        part: Some(Part::Volume),
         rows: 1,
     };
     let level = &mut next.game_level;
@@ -5180,6 +5208,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Smart shuffle",
         symbol: icon::SHUFFLE,
         text: "Spreads artists out and saves songs you just heard for later",
+        part: None,
         rows: 0,
     };
     shuffle.show(ui, &mut next.smart_shuffle, |_, _| {});
@@ -5187,6 +5216,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Song pop-up",
         symbol: icon::APP_WINDOW,
         text: "Shows the new song for a moment over Roblox",
+        part: Some(Part::Popup),
         rows: 1,
     };
     let corner = &mut next.popup_corner;
@@ -5198,7 +5228,15 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let lyrics = Plug {
         title: "Lyrics in game",
         symbol: icon::MICROPHONE_STAGE,
-        text: "The line being sung floats over Roblox",
+        text: match &app.lyrics {
+            Some((_, Words::Ready(lyrics))) if now.game_lyrics && !lyrics.synced => {
+                "This song's lyrics have no timing, so they can't follow along"
+            }
+            Some((_, Words::Missing)) if now.game_lyrics => "This song has no lyrics",
+            Some((_, Words::Failed)) if now.game_lyrics => "Couldn't load this song's lyrics",
+            _ => "The line being sung floats over Roblox",
+        },
+        part: Some(Part::Lyrics),
         rows: 1,
     };
     let low = &mut next.lyrics_low;
@@ -5209,6 +5247,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Rain mixer",
         symbol: icon::CLOUD_RAIN,
         text: "Rain and waves under your music",
+        part: None,
         rows: 2,
     };
     let (rain, waves) = (&mut next.rain, &mut next.waves);
@@ -5220,6 +5259,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Visualizer",
         symbol: icon::CHART_BAR,
         text: "Bars that move with the music",
+        part: None,
         rows: 0,
     };
     visualizer.show(ui, &mut next.visualizer, |_, _| {});
@@ -5227,6 +5267,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Moving background",
         symbol: icon::WIND,
         text: "The scene moves while music plays, and rests when you can't see it",
+        part: Some(Part::Background),
         rows: 0,
     };
     motion.show(ui, &mut next.motion, |_, _| {});
@@ -5239,6 +5280,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Skip disliked songs",
         symbol: icon::THUMBS_DOWN,
         text: &skipped,
+        part: None,
         rows: 0,
     };
     dislikes.show(ui, &mut next.skip_disliked, |_, _| {});
@@ -5246,6 +5288,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Game mode",
         symbol: icon::GAME_CONTROLLER,
         text: "No animations while Roblox is in front",
+        part: None,
         rows: 0,
     };
     game.show(ui, &mut next.game_mode, |_, _| {});
@@ -5253,8 +5296,11 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         title: "Data Saver",
         symbol: icon::CELL_TOWER,
         text: "Smaller audio and covers, from the next song",
-        rows: 2,
+        part: None,
+        rows: 4,
     };
+    let used = app.saved.data_used.with(&crate::meter::used());
+    let (went_on, spared) = (used.went_on(), used.spared());
     let (saving, extreme) = (now.hotspot_saver, &mut next.extreme_saver);
     saver.show(ui, &mut next.hotspot_saver, |ui, size| {
         ui.scope(|ui| {
@@ -5267,17 +5313,21 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let mid = row.center().y;
         ui.painter()
             .text(pos2(row.left() + 22.0, mid), Align2::CENTER_CENTER, icon::GAUGE, glyph(17.0), MUTED);
-        let used = app.saved.data_used.describe(crate::meter::used());
+        let used = used.describe();
         let at = pos2(row.left() + 46.0, mid);
         label(ui, at, Align2::LEFT_CENTER, &used, medium(13.5), theme().text, row.width() - 140.0);
         if text_button(ui, pos2(row.right() - 10.0, mid), Id::new("data-reset"), "Reset").clicked() {
             out.push(Action::ResetData);
+        }
+        for (symbol, words) in [(icon::CHART_PIE_SLICE, went_on), (icon::PIGGY_BANK, spared)] {
+            note_row(ui, size, symbol, &words);
         }
     });
     let abyss = Plug {
         title: "Abyss controls",
         symbol: icon::PUZZLE_PIECE,
         text: "Play, pause and skip from Abyss",
+        part: Some(Part::Abyss),
         rows: 0,
     };
     abyss.show(ui, &mut next.abyss, |_, _| {});

@@ -46,7 +46,7 @@ impl Captions {
         #[cfg(windows)]
         {
             let (shared, music) = (shared.clone(), music.clone());
-            std::thread::spawn(move || native::run(&shared, &ctx, &music));
+            crate::guard::run_apart(crate::guard::Part::Lyrics, move || native::run(&shared, &ctx, &music));
         }
         #[cfg(not(windows))]
         drop(ctx);

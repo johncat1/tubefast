@@ -5,6 +5,7 @@ use crate::captions::Captions;
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
 use crate::game::{Watch, Wishes};
+use crate::guard::{self, Part};
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
 use crate::library::{
     self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
@@ -12,6 +13,7 @@ use crate::library::{
 };
 use crate::links::{self, Link};
 use crate::media::Media;
+use crate::meter::Kind;
 use crate::moment::{self, Moment};
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
@@ -825,7 +827,10 @@ impl App {
 
     fn stage(&mut self, version: String) {
         self.updating = true;
-        self.background(move |yt| Some(Event::Staged(version.clone(), update::install(&yt.agent, &version))));
+        self.background(move |yt| {
+            crate::meter::this_thread_loads(Kind::Updates);
+            Some(Event::Staged(version.clone(), update::install(&yt.agent, &version)))
+        });
     }
 
     fn restart_into(&mut self, program: PathBuf) {
@@ -856,7 +861,7 @@ impl App {
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
         self.saved.position_ms = playback.position_ms();
-        self.saved.data_used.bytes += crate::meter::collect();
+        self.saved.data_used = self.saved.data_used.with(&crate::meter::collect());
     }
 
     fn save_library(&mut self, storage: &mut dyn eframe::Storage, closing: bool) {
@@ -939,6 +944,7 @@ impl App {
         self.lyrics = Some((song.video_id.clone(), Words::Loading));
         let (yt, sender, disk) = (self.yt.clone(), self.sender.clone(), self.disk.clone());
         std::thread::spawn(move || {
+            crate::meter::this_thread_loads(Kind::Lyrics);
             let send = |found| {
                 let _ = sender.send(Event::Lyrics(song.video_id.clone(), found));
                 wake::wake();
@@ -1005,6 +1011,7 @@ impl App {
         let key = self.translation_key.clone();
         self.translation = Some((video_id.clone(), target.clone(), Translation::Loading));
         self.background(move |yt| {
+            crate::meter::this_thread_loads(Kind::Lyrics);
             let found = match translate::read_cache(&video_id, &target, lines.len()) {
                 Some(stored) => Ok(stored),
                 None => {
@@ -1591,6 +1598,7 @@ impl App {
         let started = playback.take_started();
         if let Some(item) = started.last()
             && self.saved.plugins.song_popup
+            && !guard::stopped(Part::Popup)
             && let Some(game) = crate::game::window_in_front()
         {
             self.pop_up(item, game);
@@ -1929,6 +1937,16 @@ impl App {
 
     fn tune_with(&mut self, playback: &mut Playback) {
         let plugins = &self.saved.plugins;
+        let off = [
+            (Part::Popup, !plugins.song_popup),
+            (Part::Lyrics, !plugins.game_lyrics),
+            (Part::Volume, !plugins.smart_volume && !plugins.game_mode),
+            (Part::Abyss, !plugins.abyss),
+            (Part::Background, !plugins.motion),
+        ];
+        for (part, _) in off.into_iter().filter(|(_, off)| *off) {
+            guard::forgive(part);
+        }
         self.effects.set_slowed(plugins.slowed);
         self.effects.set_nightcore(plugins.nightcore.then(|| plugins.nightcore_speed()));
         self.effects.set_reverb(if plugins.reverb { plugins.reverb_amount } else { 0.0 });

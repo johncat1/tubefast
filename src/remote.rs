@@ -1,7 +1,10 @@
 use crate::app::Action;
+use crate::guard::{self, Part};
 use crate::ytm::Item;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
 
 const STATUS_FILE: &str = "now-playing.json";
 
@@ -41,7 +44,7 @@ fn write(file: &Path, status: &Status) {
 }
 
 pub struct Remote {
-    file: Option<PathBuf>,
+    writer: Option<Writer>,
     shown: Option<Status>,
     #[cfg(windows)]
     _window: Option<native::Window>,
@@ -51,11 +54,18 @@ impl Remote {
     pub fn start(press: impl Fn(Action) + Send + 'static) -> Self {
         #[cfg(not(windows))]
         drop(press);
+        #[cfg(windows)]
+        let window = native::Window::open(press);
+        #[cfg(windows)]
+        if window.is_none() {
+            guard::contained(Part::Abyss, || panic!("the window Abyss talks to could not be opened"));
+        }
+        let file = eframe::storage_dir(crate::app_id()).map(|folder| folder.join(STATUS_FILE));
         Self {
-            file: eframe::storage_dir(crate::app_id()).map(|folder| folder.join(STATUS_FILE)),
+            writer: file.map(Writer::start),
             shown: None,
             #[cfg(windows)]
-            _window: native::Window::open(press),
+            _window: window,
         }
     }
 
@@ -64,17 +74,47 @@ impl Remote {
         if self.shown.as_ref() == Some(&status) {
             return;
         }
-        if let Some(file) = &self.file {
-            write(file, &status);
+        if let Some(writer) = &self.writer {
+            writer.write(status.clone());
         }
         self.shown = Some(status);
     }
 }
 
-impl Drop for Remote {
+struct Writer {
+    statuses: Option<Sender<Status>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(file: PathBuf) -> Self {
+        let (statuses, inbox) = channel::<Status>();
+        let worker = std::thread::spawn(move || {
+            guard::contained(Part::Abyss, || {
+                while let Ok(status) = inbox.recv() {
+                    write(&file, &inbox.try_iter().last().unwrap_or(status));
+                }
+            });
+            let _ = std::fs::remove_file(&file);
+        });
+        Self {
+            statuses: Some(statuses),
+            worker: Some(worker),
+        }
+    }
+
+    fn write(&self, status: Status) {
+        if let Some(statuses) = &self.statuses {
+            let _ = statuses.send(status);
+        }
+    }
+}
+
+impl Drop for Writer {
     fn drop(&mut self) {
-        if let Some(file) = &self.file {
-            let _ = std::fs::remove_file(file);
+        drop(self.statuses.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -184,6 +224,23 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_is_written_away_from_the_window_and_removed_at_the_end() {
+        let file = std::env::temp_dir().join(format!("drift-writer-{}.json", std::process::id()));
+        let writer = Writer::start(file.clone());
+        for title in ["one", "two", "three"] {
+            writer.write(Status {
+                title: title.to_owned(),
+                ..Status::default()
+            });
+        }
+        crate::player::fake::until("the newest status is written", || {
+            std::fs::read_to_string(&file).is_ok_and(|text| text.contains("three"))
+        });
+        drop(writer);
+        assert!(!file.exists());
+    }
 
     #[test]
     fn the_status_names_the_song_and_is_replaced_whole() {

@@ -1,3 +1,4 @@
+use crate::meter::{KINDS, Kind, Tally};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -162,6 +163,17 @@ impl Plugins {
 pub struct DataUsed {
     pub bytes: u64,
     pub since: u64,
+    pub kinds: [u64; KINDS],
+    pub replayed: u64,
+    pub shrunk: u64,
+}
+
+fn amount(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => "Under 1 MB".to_owned(),
+        1_000_000..1_000_000_000 => format!("{} MB", bytes / 1_000_000),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
 }
 
 fn today() -> u64 {
@@ -172,16 +184,49 @@ fn today() -> u64 {
 
 impl DataUsed {
     pub fn fresh() -> Self {
-        Self { bytes: 0, since: today() }
+        Self {
+            since: today(),
+            ..Self::default()
+        }
     }
 
-    pub fn describe(&self, more: u64) -> String {
-        let bytes = self.bytes + more;
-        let amount = match bytes {
-            0..1_000_000 => "Under 1 MB".to_owned(),
-            1_000_000..1_000_000_000 => format!("{} MB", bytes / 1_000_000),
-            _ => format!("{:.2} GB", bytes as f64 / 1e9),
-        };
+    pub fn with(&self, more: &Tally) -> Self {
+        Self {
+            bytes: self.bytes + more.used.iter().sum::<u64>(),
+            since: self.since,
+            kinds: std::array::from_fn(|kind| self.kinds[kind] + more.used[kind]),
+            replayed: self.replayed + more.replayed,
+            shrunk: self.shrunk + more.shrunk,
+        }
+    }
+
+    pub fn went_on(&self) -> String {
+        let named = [
+            (Kind::Songs, "Songs"),
+            (Kind::Covers, "covers"),
+            (Kind::Lyrics, "lyrics"),
+            (Kind::Pages, "pages"),
+            (Kind::Updates, "updates"),
+        ];
+        let parts = named.map(|(kind, name)| match self.kinds[kind as usize] {
+            bytes @ 0..1_000_000 => format!("{name} {:.1} MB", bytes as f64 / 1e6),
+            bytes => format!("{name} {}", amount(bytes)),
+        });
+        parts.join(", ")
+    }
+
+    pub fn spared(&self) -> String {
+        let kept = |bytes: u64| Some(amount(bytes)).filter(|_| bytes >= 1_000_000);
+        match (kept(self.replayed), kept(self.shrunk)) {
+            (Some(replayed), Some(shrunk)) => format!("Saved about {replayed} by replaying, {shrunk} with smaller audio"),
+            (Some(replayed), None) => format!("Saved about {replayed} by replaying kept songs and covers"),
+            (None, Some(shrunk)) => format!("Saved about {shrunk} with smaller audio"),
+            (None, None) => "What replays and smaller audio save shows here".to_owned(),
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let amount = amount(self.bytes);
         match today().saturating_sub(self.since) {
             _ if self.since == 0 => format!("{amount} used"),
             0 => format!("{amount} used today"),
@@ -256,12 +301,37 @@ mod tests {
 
     #[test]
     fn data_is_described_in_plain_words() {
-        let used = DataUsed {
-            bytes: 0,
-            since: today() - 3,
+        let used = |bytes, since| DataUsed {
+            bytes,
+            since,
+            ..DataUsed::default()
         };
-        assert_eq!(used.describe(500), "Under 1 MB used in 3 days");
-        assert_eq!(used.describe(42_500_000), "42 MB used in 3 days");
-        assert_eq!(DataUsed::fresh().describe(1_250_000_000), "1.25 GB used today");
+        let earlier = today() - 3;
+        assert_eq!(used(500, earlier).describe(), "Under 1 MB used in 3 days");
+        assert_eq!(used(42_500_000, earlier).describe(), "42 MB used in 3 days");
+        assert_eq!(used(1_250_000_000, today()).describe(), "1.25 GB used today");
+    }
+
+    #[test]
+    fn data_is_split_by_what_it_went_on_and_what_was_spared() {
+        let mut more = Tally::default();
+        more.used[Kind::Songs as usize] = 30_000_000;
+        more.used[Kind::Lyrics as usize] = 40_000;
+        more.replayed = 12_000_000;
+        let used = DataUsed::fresh().with(&more).with(&more);
+        assert_eq!((used.bytes, used.replayed), (60_080_000, 24_000_000));
+        assert_eq!(
+            used.went_on(),
+            "Songs 60 MB, covers 0.0 MB, lyrics 0.1 MB, pages 0.0 MB, updates 0.0 MB"
+        );
+        assert_eq!(used.spared(), "Saved about 24 MB by replaying kept songs and covers");
+        let both = DataUsed { shrunk: 9_000_000, ..used };
+        assert_eq!(both.spared(), "Saved about 24 MB by replaying, 9 MB with smaller audio");
+    }
+
+    #[test]
+    fn data_counted_by_an_older_version_is_kept() {
+        let old: DataUsed = serde_json::from_str(r#"{"bytes":7000000,"since":20000}"#).unwrap();
+        assert_eq!((old.bytes, old.since, old.kinds), (7_000_000, 20_000, [0; KINDS]));
     }
 }

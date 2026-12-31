@@ -85,7 +85,7 @@ impl Scenery {
             _ => {
                 let (sender, inbox) = channel();
                 let ctx = ctx.clone();
-                std::thread::spawn(move || {
+                crate::guard::run_apart(crate::guard::Part::Background, move || {
                     if let Some(picture) = decoded(scene.picture()) {
                         let _ = sender.send((picture, scene.sprite().and_then(decoded)));
                         ctx.request_repaint();

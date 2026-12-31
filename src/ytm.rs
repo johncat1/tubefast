@@ -165,6 +165,7 @@ pub struct Stream {
     pub url: String,
     pub itag: u64,
     pub len: u64,
+    pub usual_len: u64,
     pub duration_ms: u64,
     pub opus: bool,
     pub gain: f32,
@@ -1174,6 +1175,16 @@ fn audio(response: &Value, saving: Saving) -> Option<Stream> {
                 track["audioIsDefault"] == true,
             )
         })?;
+    let usual_len = [OPUS_ITAG, AAC_ITAG]
+        .into_iter()
+        .filter_map(|itag| {
+            let mut same = formats
+                .iter()
+                .filter(|format| format["audioTrack"]["id"] == preferred["audioTrack"]["id"]);
+            same.find(|format| format["itag"].as_u64() == Some(itag)).map(declared_length)
+        })
+        .find(|len| *len > 0)
+        .unwrap_or(0);
     let find = |itag| {
         let format = formats
             .iter()
@@ -1182,6 +1193,7 @@ fn audio(response: &Value, saving: Saving) -> Option<Stream> {
             url: format["url"].as_str()?.to_owned(),
             itag,
             len: declared_length(format),
+            usual_len,
             duration_ms: format["approxDurationMs"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
             opus: itag != AAC_ITAG,
             gain: loudness_gain(response, format),

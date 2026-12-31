@@ -308,6 +308,7 @@ impl Read for Recording {
         let left = (self.len - self.at).min(into.len() as u64) as usize;
         let read = self.file.read(&mut into[..left])?;
         self.at += read as u64;
+        crate::meter::replayed(read);
         Ok(read)
     }
 }

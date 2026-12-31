@@ -1,5 +1,6 @@
 use crate::art;
 use crate::cache::Store;
+use crate::guard::{self, Part};
 use crate::ytm::Item;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Vec2, pos2, vec2};
 use std::sync::Arc;
@@ -201,7 +202,8 @@ fn sideways(corner: u8, away: f32, scale: f32) -> f32 {
 pub fn announce(window: isize, corner: u8, item: &Item, paper: Paper, words: Words, scale: f32, songs: Songs) {
     let turn = TURN.fetch_add(1, Relaxed) + 1;
     let url = item.thumb.clone();
-    std::thread::spawn(move || {
+    guard::run_apart(Part::Popup, move || {
+        crate::meter::this_thread_loads(crate::meter::Kind::Covers);
         let asked = Instant::now();
         let cover = art::fetch(&songs.agent, songs.disk.as_ref(), &url, COVER_PX);
         if TURN.load(Relaxed) == turn && asked.elapsed() < LATEST {

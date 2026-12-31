@@ -104,6 +104,10 @@ impl Controls {
         self.duck.store(thousandths(level), Relaxed);
     }
 
+    pub fn quieted(&self) -> bool {
+        self.duck.load(Relaxed) < FULL
+    }
+
     pub fn fade_weather(&self, over: Option<Duration>) {
         self.fade_ms.store(over.map_or(0, |over| over.as_millis().max(1) as u32), Relaxed);
     }

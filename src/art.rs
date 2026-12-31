@@ -247,6 +247,7 @@ impl Drop for Art {
 }
 
 fn work(wake: Wake, agent: ureq::Agent, disk: Option<Arc<Store>>, jobs: Jobs, sender: Sender<Loaded>, closed: Arc<AtomicBool>) {
+    crate::meter::this_thread_loads(crate::meter::Kind::Covers);
     loop {
         let (key, epoch) = {
             let mut queue = jobs.0.lock().unwrap();
@@ -283,6 +284,7 @@ fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
 
 fn from_disk(disk: &Store, url: &str) -> Option<image::DynamicImage> {
     let bytes = disk.read_art(url)?;
+    crate::meter::replayed(bytes.len());
     let decoded = image::load_from_memory(&bytes).ok();
     if decoded.is_none() {
         disk.forget_art(url);

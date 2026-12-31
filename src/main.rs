@@ -10,6 +10,7 @@ mod deal;
 mod discord;
 mod effects;
 mod game;
+mod guard;
 mod hotkeys;
 mod library;
 mod links;
@@ -127,6 +128,9 @@ fn log_crashes() {
             .open(file);
         if let Ok(mut log) = log {
             let _ = writeln!(log, "{APP_NAME} {VERSION} at unix {seconds}: {panic}");
+        }
+        if !guard::apart() {
+            std::process::abort();
         }
     }));
 }

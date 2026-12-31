@@ -1,4 +1,6 @@
 use crate::effects::Controls;
+#[cfg(windows)]
+use crate::guard::{self, Part};
 use crate::player::Status;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -107,7 +109,12 @@ impl Watch {
         #[cfg(windows)]
         {
             let (shared, controls) = (watch.shared.clone(), watch.controls.clone());
-            std::thread::spawn(move || native::run(&shared, &controls, &music));
+            guard::run_apart(Part::Volume, move || {
+                if !guard::contained(Part::Volume, || native::run(&shared, &controls, &music)) {
+                    shared.in_front.store(false, Relaxed);
+                    controls.set_duck(1.0);
+                }
+            });
         }
         watch
     }

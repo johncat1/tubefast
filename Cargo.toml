@@ -71,7 +71,6 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
 
 [profile.release.package.opus-decoder]
 opt-level = 3

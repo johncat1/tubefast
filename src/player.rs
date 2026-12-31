@@ -813,6 +813,7 @@ struct Fetch {
     window: Mutex<Window>,
     changed: Condvar,
     len: u64,
+    usual_len: u64,
     failed: AtomicBool,
     state: Arc<StreamState>,
     saving: Mutex<Option<Saving>>,
@@ -827,7 +828,7 @@ impl Fetch {
         yt: &Arc<ytm::Client>,
         url: String,
         failed_hosts: FailedHosts,
-        len: u64,
+        (len, usual_len): (u64, u64),
         state: Arc<StreamState>,
         saving: Option<Saving>,
         renew: impl FnMut() -> Option<String> + Send + 'static,
@@ -838,12 +839,14 @@ impl Fetch {
             window: Mutex::default(),
             changed: Condvar::new(),
             len,
+            usual_len,
             failed: AtomicBool::new(false),
             state,
             saving: Mutex::new(saving),
         });
         let worker = fetch.clone();
         std::thread::spawn(move || {
+            meter::this_thread_loads(meter::Kind::Songs);
             let agent = Self::audio_agent(AUDIO_IDLE);
             let get = |url: &str, from: u64, to: u64| {
                 let request = agent.get(&format!("{url}&range={from}-{to}"));
@@ -890,6 +893,9 @@ impl Fetch {
     }
 
     fn keep(&self, at: u64, to: u64, bytes: &[u8]) -> bool {
+        if self.usual_len > self.len {
+            meter::shrunk((bytes.len() as f64 * (self.usual_len as f64 / self.len as f64 - 1.0)) as u64);
+        }
         let mut window = self.window.lock().unwrap();
         window.add(at, bytes);
         let loaded = window.loaded_until(window.reader);
@@ -1157,6 +1163,7 @@ impl Track {
             url,
             itag,
             len,
+            usual_len,
             duration_ms,
             opus,
             gain,
@@ -1184,7 +1191,7 @@ impl Track {
             gain,
         };
         let saving = urls.songs.as_ref().and_then(|songs| songs.save(label));
-        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), len, state.clone(), saving, renew);
+        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), (len, usual_len), state.clone(), saving, renew);
         let reader = Reader {
             fetch: fetch.clone(),
             at: 0,
@@ -3852,6 +3859,7 @@ mod tests {
             }),
             changed: Condvar::new(),
             len,
+            usual_len: len,
             failed: AtomicBool::new(false),
             state,
             saving: Mutex::default(),
@@ -4378,6 +4386,7 @@ mod tests {
             url: format!("{itag}-{len}"),
             itag,
             len,
+            usual_len: len,
             duration_ms: 0,
             opus: itag == 251,
             gain: 1.0,
@@ -4721,6 +4730,7 @@ mod tests {
             url: String::new(),
             itag: 251,
             len: 1,
+            usual_len: 0,
             duration_ms: 1,
             opus: true,
             gain: 1.0,
