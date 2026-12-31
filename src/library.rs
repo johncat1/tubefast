@@ -388,6 +388,28 @@ pub fn merge_library(previous: &[Item], fetched: LibraryParts) -> Vec<Item> {
     merged
 }
 
+pub struct Typed {
+    plain: String,
+    folded: String,
+}
+
+impl Typed {
+    pub fn new(query: &str) -> Self {
+        Self {
+            plain: query.trim().to_lowercase(),
+            folded: crate::finder::fold(query),
+        }
+    }
+
+    pub fn is_in(&self, text: &str) -> bool {
+        if self.folded.is_empty() {
+            text.to_lowercase().contains(&self.plain)
+        } else {
+            crate::finder::fold(text).contains(&self.folded)
+        }
+    }
+}
+
 impl SidebarLayout {
     pub fn migrate(&mut self, pinned: &[Item], returning_user: bool) {
         if self.migrated {
@@ -862,20 +884,12 @@ impl SidebarLayout {
         {
             return false;
         }
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        item.title.to_ascii_lowercase().contains(&q)
-            || item.subtitle.to_ascii_lowercase().contains(&q)
-            || self
-                .tags_of(&item.browse_id)
-                .iter()
-                .any(|existing| existing.to_ascii_lowercase().contains(&q))
+        let query = Typed::new(query);
+        query.is_in(&item.title) || query.is_in(&item.subtitle) || self.tags_of(&item.browse_id).iter().any(|tag| query.is_in(tag))
     }
 
     pub fn visible_slots(&self, catalog: &Catalog, query: &str, kind: Option<ItemKind>) -> Vec<SidebarSlot> {
-        let q = query.trim().to_ascii_lowercase();
+        let q = query.trim();
         let filtering = !q.is_empty() || kind.is_some();
         let mut slots = Vec::new();
         let mut emitted = HashSet::new();
@@ -884,7 +898,7 @@ impl SidebarLayout {
             match entry {
                 SidebarEntry::Item(browse_id) => {
                     if let Some(item) = self.resolve(browse_id, catalog)
-                        && self.matches_item(item, &q, kind, None)
+                        && self.matches_item(item, q, kind, None)
                     {
                         emitted.insert(browse_id.as_str());
                         slots.push(SidebarSlot::RootItem {
@@ -895,7 +909,7 @@ impl SidebarLayout {
                 }
                 SidebarEntry::Folder(folder_id) => {
                     let Some(folder) = self.folder(folder_id) else { continue };
-                    let name_matches = !q.is_empty() && folder.name.to_ascii_lowercase().contains(&q);
+                    let name_matches = !q.is_empty() && Typed::new(q).is_in(&folder.name);
                     let matching_children: Vec<(usize, &String)> = folder
                         .items
                         .iter()
@@ -905,7 +919,7 @@ impl SidebarLayout {
                                 if name_matches {
                                     kind.is_none_or(|wanted| ItemKind::of(item) == wanted)
                                 } else {
-                                    self.matches_item(item, &q, kind, None)
+                                    self.matches_item(item, q, kind, None)
                                 }
                             })
                         })
@@ -945,7 +959,7 @@ impl SidebarLayout {
                 {
                     continue;
                 }
-                if self.matches_item(item, &q, kind, None) {
+                if self.matches_item(item, q, kind, None) {
                     slots.push(SidebarSlot::RootItem {
                         browse_id: item.browse_id.clone(),
                         root_index: next_root,
@@ -1591,5 +1605,16 @@ mod tests {
         assert_eq!(usable_sidebar_width(50.0), SIDEBAR_WIDTH_MIN);
         assert_eq!(usable_sidebar_width(900.0), SIDEBAR_WIDTH_MAX);
         assert_eq!(usable_sidebar_width(280.0), 280.0);
+    }
+
+    #[test]
+    fn a_filter_ignores_accents_capitals_and_punctuation() {
+        let found = |query: &str, text: &str| Typed::new(query).is_in(text);
+        assert!(found("beyonce", "Beyoncé"));
+        assert!(found("ac dc", "AC/DC"));
+        assert!(found("dont stop", "Don't Stop Me Now"));
+        assert!(found("  ", "Anything") && found("", ""));
+        assert!(found("!", "Wham!") && !found("!", "Wham"));
+        assert!(!found("queen", "Kings"));
     }
 }

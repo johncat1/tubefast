@@ -13,3 +13,4 @@
 - Jumping around in a song no longer makes a tiny tick
 - Liking a song you had disliked stops Drift skipping it, and deleting a folder or resetting the sidebar can be undone
 - The Windows volume pop-up and lock screen show the album cover and a bar you can drag to move through the song
+- Library filters ignore accents and punctuation, so "beyonce" finds Beyoncé

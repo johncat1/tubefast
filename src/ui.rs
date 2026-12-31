@@ -36,6 +36,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Id, Key, Margin, Pos2, Rect,
     Response, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -4907,16 +4908,14 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             }
         }
         LibraryTab::Liked => {
-            let q = filter.trim().to_ascii_lowercase();
-            let songs: Vec<Item> = app
-                .saved
-                .liked
-                .iter()
-                .filter(|song| {
-                    q.is_empty() || song.title.to_ascii_lowercase().contains(&q) || song.subtitle.to_ascii_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect();
+            let typed = crate::library::Typed::new(&filter);
+            let liked = &app.saved.liked;
+            let songs: Cow<[Item]> = if filter.trim().is_empty() {
+                liked.into()
+            } else {
+                let matching = |song: &&Item| typed.is_in(&song.title) || typed.is_in(&song.subtitle);
+                liked.iter().filter(matching).cloned().collect()
+            };
             if songs.is_empty() {
                 let (title, hint) = if app.saved.liked.is_empty() {
                     ("No liked songs yet", "Tap the heart on any track to keep it here.")
@@ -4927,7 +4926,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             } else {
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
                 if pill(ui, bar.min, Id::new("lib-liked-play"), icon::PLAY, "Play", true).clicked() {
-                    out.push(Action::Play(songs.clone(), 0));
+                    out.push(Action::Play(songs.to_vec(), 0));
                 }
                 label(
                     ui,
