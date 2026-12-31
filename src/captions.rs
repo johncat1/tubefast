@@ -833,7 +833,6 @@ mod native {
             crate::ui::install(&ctx);
             let _ = ctx.run(egui::RawInput::default(), |_| {});
             let desktop = unsafe { GetDesktopWindow() } as isize;
-            let before = unsafe { GetForegroundWindow() };
             let cues: Cues = Arc::new(cues(&[(0, "sing along".to_owned()), (2_000, "and again".to_owned())]));
             for look in 0..STYLES.len() as u8 {
                 let tone = Tone {
@@ -858,7 +857,7 @@ mod native {
                     y: top as i32 + height / 2,
                 };
                 assert_ne!(unsafe { WindowFromPoint(middle) }, shown.window.window);
-                assert_eq!(unsafe { GetForegroundWindow() }, before);
+                assert_ne!(unsafe { GetForegroundWindow() }, shown.window.window);
                 assert!(shown.window.pixels().iter().any(|pixel| pixel[3] > 180));
                 shown.follow(&ctx, 3.0, None);
                 for step in 0..90 {

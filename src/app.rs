@@ -16,6 +16,7 @@ use crate::links::{self, Link};
 use crate::media::Media;
 use crate::meter::Kind;
 use crate::moment::{self, Moment};
+use crate::network::{self, Network};
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
@@ -450,6 +451,7 @@ pub enum Action {
 }
 
 enum Event {
+    Network(Option<Network>),
     Page(Route, Ticket, Result<Box<Page>, String>),
     Part(Ticket, usize, Vec<Section>),
     CachedHome(Ticket, OwnHome),
@@ -530,6 +532,7 @@ pub struct App {
     captions: Option<Captions>,
     pub tapping: Option<Tapping>,
     pub effects: Arc<Controls>,
+    pub network: Option<Network>,
     window: isize,
     fitted: Option<egui::Vec2>,
     native_pixels: Option<f32>,
@@ -728,6 +731,7 @@ impl App {
             cover_lookups: 0,
             media,
             discord,
+            network: None,
             hotkeys: None,
             tray: None,
             game: None,
@@ -825,6 +829,11 @@ impl App {
         crate::phase("hotkeys done");
         app.restart_tray();
         app.tune();
+        let sender = app.sender.clone();
+        network::watch(move |found| {
+            let _ = sender.send(Event::Network(found));
+            wake::wake();
+        });
         #[cfg(feature = "capture")]
         crate::phase("tray done");
         app.load_library(false);
@@ -1871,6 +1880,17 @@ impl App {
                         sign_in.status = message;
                     }
                 }
+                Event::Network(network) => {
+                    self.network = network;
+                    if self.follow_network() {
+                        self.tune();
+                        self.notify(if self.saved.plugins.hotspot_saver {
+                            "You're on a hotspot, so Data Saver is on"
+                        } else {
+                            "You're off the hotspot, so Data Saver is off"
+                        });
+                    }
+                }
                 Event::Discord(linked) => self.discord_linked = Some(linked),
                 Event::Pressed(action) => self.apply(action, playback),
                 Event::Lyrics(turn, video_id, found, nudge_ms) => {
@@ -2072,6 +2092,14 @@ impl App {
             return;
         }
         self.tray = Tray::start(self.window, self.ctx.clone());
+    }
+
+    fn follow_network(&mut self) -> bool {
+        let hotspot = self
+            .network
+            .as_ref()
+            .and_then(|network| network.hotspot(&self.saved.plugins.hotspots));
+        self.saved.plugins.follow(hotspot)
     }
 
     fn tune(&mut self) {
@@ -2420,6 +2448,7 @@ impl App {
             Action::Plugins(plugins) => {
                 let floated = self.saved.plugins.game_lyrics;
                 self.saved.plugins = plugins.sanitized();
+                self.follow_network();
                 self.tune_with(playback);
                 if floated != self.saved.plugins.game_lyrics {
                     self.restart_hotkeys();
@@ -3380,6 +3409,7 @@ impl App {
             cover_lookups: 0,
             media: None,
             discord: None,
+            network: None,
             hotkeys: None,
             tray: None,
             game: None,
@@ -3989,6 +4019,40 @@ mod tests {
         };
         app.act(Action::Plugins(both));
         assert!(app.saved.plugins.dj && !app.saved.plugins.crossfade);
+    }
+
+    #[test]
+    fn the_data_saver_goes_with_the_network_and_with_a_marked_one() {
+        let mut app = App::offline(Saved::default(), None);
+        let on = |app: &App| app.saved.plugins.hotspot_saver;
+        let network = |name: &str, metered| {
+            Some(Network {
+                name: name.to_owned(),
+                metered: Some(metered),
+            })
+        };
+        app.network = network("My iPhone", false);
+        assert!(!app.follow_network());
+        let mut plugins = app.saved.plugins.clone();
+        plugins.mark_hotspot("My iPhone");
+        app.act(Action::Plugins(plugins));
+        assert!(on(&app));
+        let by_hand = Plugins {
+            hotspot_saver: false,
+            ..app.saved.plugins.clone()
+        };
+        app.act(Action::Plugins(by_hand));
+        app.network = None;
+        app.follow_network();
+        app.network = network("My iPhone", false);
+        app.follow_network();
+        assert!(!on(&app));
+        app.act(Action::ResetPlugins);
+        assert_eq!(app.saved.plugins.hotspots, ["My iPhone"]);
+        app.network = network("Home", false);
+        app.follow_network();
+        app.network = network("Cafe", true);
+        assert!(app.follow_network() && on(&app));
     }
 
     #[test]

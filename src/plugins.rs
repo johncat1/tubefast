@@ -8,6 +8,7 @@ const USUAL_LYRICS_SIZE: f32 = 0.33;
 const CROSSFADE_SHORTEST: f32 = 1.0;
 const NIGHTCORE_SLOWEST: f32 = 1.1;
 const NIGHTCORE_FASTEST: f32 = 1.4;
+const HOTSPOTS_KEPT: usize = 50;
 pub const DISLIKES_KEPT: usize = 5000;
 
 static SAVING: AtomicU8 = AtomicU8::new(Saving::Off as u8);
@@ -68,6 +69,9 @@ pub struct Plugins {
     pub smart_volume: bool,
     pub hotspot_saver: bool,
     pub extreme_saver: bool,
+    pub auto_saver: bool,
+    pub saver_followed: Option<bool>,
+    pub hotspots: Vec<String>,
     pub abyss: bool,
 }
 
@@ -104,6 +108,9 @@ impl Default for Plugins {
             smart_volume: true,
             hotspot_saver: false,
             extreme_saver: false,
+            auto_saver: true,
+            saver_followed: None,
+            hotspots: Vec::new(),
             abyss: true,
         }
     }
@@ -121,6 +128,7 @@ impl Plugins {
         self.lyrics_look %= crate::captions::STYLES.len() as u8;
         self.lyrics_size = sound(self.lyrics_size, usual.lyrics_size);
         self.lyrics_spot = self.lyrics_spot.filter(|spot| spot.iter().all(|share| (0.0..=1.0).contains(share)));
+        self.hotspots.truncate(HOTSPOTS_KEPT);
         self.nightcore &= !self.slowed;
         self.crossfade &= !self.dj;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);
@@ -137,7 +145,35 @@ impl Plugins {
         Self {
             hotspot_saver: self.hotspot_saver,
             extreme_saver: self.extreme_saver,
+            auto_saver: self.auto_saver,
+            saver_followed: self.saver_followed,
+            hotspots: self.hotspots.clone(),
             ..Self::default()
+        }
+    }
+
+    pub fn follow(&mut self, hotspot: Option<bool>) -> bool {
+        let before = self.hotspot_saver;
+        if !self.auto_saver {
+            self.saver_followed = None;
+        } else if let Some(hotspot) = hotspot {
+            let first_look = self.saver_followed.is_none();
+            if self.saver_followed.replace(hotspot) != Some(hotspot) {
+                self.hotspot_saver = hotspot || first_look && before;
+            }
+        }
+        self.hotspot_saver != before
+    }
+
+    pub fn chosen_by_hand(&self) -> bool {
+        self.auto_saver && self.saver_followed.is_some_and(|hotspot| hotspot != self.hotspot_saver)
+    }
+
+    pub fn mark_hotspot(&mut self, name: &str) {
+        if self.hotspots.iter().any(|known| known == name) {
+            self.hotspots.retain(|known| known != name);
+        } else {
+            self.hotspots.insert(0, name.to_owned());
         }
     }
 
@@ -271,6 +307,43 @@ mod tests {
         let reset = changed.reset();
         assert_eq!((reset.saving(), reset.nightcore), (Saving::Extreme, false));
         assert_eq!(reset.reset(), reset);
+    }
+
+    #[test]
+    fn the_data_saver_follows_the_network_until_you_choose_yourself() {
+        let mut plugins = Plugins::default();
+        assert!(!plugins.follow(None) && !plugins.follow(Some(false)));
+        assert!(plugins.follow(Some(true)) && plugins.hotspot_saver && !plugins.chosen_by_hand());
+        assert!(!plugins.follow(None) && plugins.hotspot_saver);
+        plugins.hotspot_saver = false;
+        assert!(!plugins.follow(Some(true)) && !plugins.hotspot_saver && plugins.chosen_by_hand());
+        let mut reopened: Plugins = serde_json::from_str(&serde_json::to_string(&plugins).unwrap()).unwrap();
+        assert!(!reopened.follow(Some(true)) && !reopened.hotspot_saver);
+        reopened.follow(Some(false));
+        assert!(!reopened.chosen_by_hand());
+        assert!(reopened.follow(Some(true)) && reopened.follow(Some(false)) && !reopened.hotspot_saver);
+        reopened.auto_saver = false;
+        assert!(!reopened.follow(Some(true)) && !reopened.hotspot_saver);
+        reopened.auto_saver = true;
+        assert!(reopened.follow(Some(true)) && reopened.hotspot_saver);
+    }
+
+    #[test]
+    fn a_data_saver_that_was_already_on_stays_on_until_the_network_changes() {
+        let mut plugins: Plugins = serde_json::from_str(r#"{"hotspot_saver":true}"#).unwrap();
+        assert!(plugins.auto_saver && !plugins.follow(Some(false)));
+        assert!(plugins.hotspot_saver && plugins.chosen_by_hand());
+        plugins.follow(Some(true));
+        assert!(plugins.follow(Some(false)) && !plugins.hotspot_saver);
+    }
+
+    #[test]
+    fn marking_a_network_is_remembered_and_can_be_taken_back() {
+        let mut plugins = Plugins::default();
+        plugins.mark_hotspot("My iPhone");
+        assert_eq!(plugins.reset().hotspots, ["My iPhone"]);
+        plugins.mark_hotspot("My iPhone");
+        assert!(plugins.hotspots.is_empty());
     }
 
     #[test]

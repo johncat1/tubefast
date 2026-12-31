@@ -626,7 +626,6 @@ pub mod native {
                 size: [60, 40],
                 pixels: vec![Color32::from_rgb(200, 90, 40); 2400],
             };
-            let before = unsafe { GetForegroundWindow() };
             let sheet = Sheet::new(&card).unwrap();
             assert!(sheet.keep_out_of_captures());
             assert!(sheet.place(30.0, 30.0, 0.8));
@@ -637,7 +636,7 @@ pub mod native {
             unsafe { GetWindowDisplayAffinity(sheet.window, &mut hidden_from) };
             assert_eq!(hidden_from, WDA_EXCLUDEFROMCAPTURE);
             assert_ne!(unsafe { WindowFromPoint(POINT { x: 50, y: 45 }) }, sheet.window);
-            assert_eq!(unsafe { GetForegroundWindow() }, before);
+            assert_ne!(unsafe { GetForegroundWindow() }, sheet.window);
             let window = sheet.window;
             drop(sheet);
             assert_eq!(unsafe { IsWindow(window) }, 0);

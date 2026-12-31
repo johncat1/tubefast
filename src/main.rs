@@ -23,6 +23,7 @@ mod memory;
 mod meter;
 mod mix;
 mod moment;
+mod network;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;

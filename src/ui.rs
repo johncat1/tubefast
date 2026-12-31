@@ -12,10 +12,11 @@ use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH,
     SIDEBAR_WIDTH_DEFAULT, SidebarMode, SidebarSlot, usable_sidebar_width,
 };
+use crate::network::Network;
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
-use crate::plugins::CROSSFADE_LONGEST;
+use crate::plugins::{CROSSFADE_LONGEST, Plugins};
 use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
@@ -144,6 +145,7 @@ const HOME_COMPACT_ART: f32 = 52.0;
 const CONTINUE_ART: f32 = 88.0;
 const CONTINUE_HEIGHT: f32 = 120.0;
 const CONTINUE_WIDTH: f32 = 560.0;
+const NETWORK_NAME_SHOWN: usize = 24;
 const OVERLAY_TITLE: &str = "Drift overlay";
 const OVERLAY_CLOSE_DIM: f32 = 0.22;
 pub const OVERLAY_WIDTH: f32 = 340.0;
@@ -5100,6 +5102,32 @@ fn note_row(ui: &mut Ui, size: Vec2, symbol: &str, words: &str) {
     label(ui, at, Align2::LEFT_CENTER, words, medium(13.5), theme().text, row.width() - 60.0);
 }
 
+fn short(name: &str) -> String {
+    match name.char_indices().nth(NETWORK_NAME_SHOWN) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
+    }
+}
+
+fn hotspot_row<'a>(ui: &mut Ui, size: Vec2, network: Option<&'a Network>, plugins: &Plugins, flipped: &mut Option<&'a str>) {
+    let Some(network) = network else {
+        note_row(ui, size, icon::DEVICE_MOBILE, "Not connected to a network");
+        return;
+    };
+    let marked = network.marked(&plugins.hotspots);
+    if network.metered == Some(true) && !marked {
+        let words = format!("Windows says {} is a hotspot", short(&network.name));
+        note_row(ui, size, icon::DEVICE_MOBILE, &words);
+        return;
+    }
+    ui.add_enabled_ui(plugins.auto_saver, |ui| {
+        let words = format!("This network is a hotspot ({})", short(&network.name));
+        if switch_row(ui, size, icon::DEVICE_MOBILE, &words, marked) {
+            *flipped = Some(&network.name);
+        }
+    });
+}
+
 fn corner_row(ui: &mut Ui, size: Vec2, corner: &mut u8) -> bool {
     const NAMES: [&str; popup::CORNERS as usize] = ["Top left", "Top right", "Bottom left", "Bottom right"];
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -5364,23 +5392,33 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         rows: 0,
     };
     game.show(ui, &mut next.game_mode, |_, _| {});
+    let follows = cfg!(windows) || app.network.is_some();
     let saver = Plug {
         title: "Data Saver",
         symbol: icon::CELL_TOWER,
-        text: "Smaller audio and covers, from the next song",
+        text: if now.chosen_by_hand() {
+            "Your choice, until you move between hotspot and Wi-Fi"
+        } else {
+            "Smaller audio and covers, from the next song"
+        },
         part: None,
-        rows: 4,
+        rows: if follows { 6 } else { 4 },
     };
     let used = app.saved.data_used.with(&crate::meter::used());
     let (went_on, spared) = (used.went_on(), used.spared());
-    let (saving, extreme) = (now.hotspot_saver, &mut next.extreme_saver);
+    let (saving, network) = (now.hotspot_saver, app.network.as_ref().filter(|network| !network.name.is_empty()));
+    let (mut extreme, mut auto, mut marked) = (now.extreme_saver, now.auto_saver, None);
     saver.show(ui, &mut next.hotspot_saver, |ui, size| {
         ui.scope(|ui| {
             if !saving {
                 ui.disable();
             }
-            *extreme ^= switch_row(ui, size, icon::ARROWS_IN, "Extreme, with noticeably lower sound quality", *extreme);
+            extreme ^= switch_row(ui, size, icon::ARROWS_IN, "Extreme, with noticeably lower sound quality", extreme);
         });
+        if follows {
+            auto ^= switch_row(ui, size, icon::WIFI_HIGH, "Turn on by itself on a hotspot, and off on Wi-Fi", auto);
+            hotspot_row(ui, size, network, now, &mut marked);
+        }
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         let mid = row.center().y;
         ui.painter()
@@ -5395,6 +5433,10 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             note_row(ui, size, symbol, &words);
         }
     });
+    (next.extreme_saver, next.auto_saver) = (extreme, auto);
+    if let Some(name) = marked {
+        next.mark_hotspot(name);
+    }
     let abyss = Plug {
         title: "Abyss controls",
         symbol: icon::PUZZLE_PIECE,
