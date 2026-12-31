@@ -1640,7 +1640,8 @@ fn pill(ui: &Ui, at: Pos2, id: Id, symbol: &str, text: &str, primary: bool) -> R
         240.0,
         1,
     );
-    let rect = Rect::from_min_size(at, vec2(galley.size().x + 62.0, PILL_HEIGHT));
+    let (before, after) = if symbol.is_empty() { (20.0, 20.0) } else { (42.0, 20.0) };
+    let rect = Rect::from_min_size(at, vec2(galley.size().x + before + after, PILL_HEIGHT));
     let response = ui.interact(rect, id, Sense::click());
     let hover = hover_of(ui, &response);
     let body = if response.is_pointer_button_down_on() {
@@ -1664,7 +1665,7 @@ fn pill(ui: &Ui, at: Pos2, id: Id, symbol: &str, text: &str, primary: bool) -> R
         ink,
     );
     ui.painter()
-        .galley(pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, ink);
+        .galley(pos2(rect.left() + before, rect.center().y - galley.size().y / 2.0), galley, ink);
     describe(&response, text);
     response
 }
@@ -5790,6 +5791,10 @@ fn artist_line(ui: &mut Ui, out: &mut Vec<Action>, index: usize, artist: &crate:
 
 fn spending(ui: &mut Ui, app: &App) {
     let used = app.saved.data_used.with(&crate::meter::used());
+    let everywhere = used.everywhere();
+    if everywhere.used + everywhere.saved() < 1_000_000 {
+        return;
+    }
     eyebrow(ui, "Data", 0.0);
     ui.add_space(6.0);
     let hotspots = used.on_hotspots();
@@ -5797,7 +5802,7 @@ fn spending(ui: &mut Ui, app: &App) {
         spending_line(ui, "On hotspots", &hotspots);
         ui.add_space(18.0);
     }
-    spending_line(ui, "Everywhere", &used.everywhere());
+    spending_line(ui, "Everywhere", &everywhere);
     ui.add_space(12.0);
     let words = "Used is counted exactly. Saved is an estimate of what streaming the same songs at full quality would have cost.";
     paragraph(ui, words, sans(12.5), FAINT, 2);
@@ -5816,7 +5821,11 @@ fn spending_line(ui: &mut Ui, name: &str, spent: &crate::plugins::Spending) {
         theme().text,
         head.width() / 2.0,
     );
-    let words = format!("{} used, about {} saved", amount(spent.used), amount(spent.saved()));
+    let words = match (spent.used, spent.saved()) {
+        (used, 0..1_000_000) => format!("{} used", amount(used)),
+        (0..1_000_000, saved) => format!("About {} saved", amount(saved)),
+        (used, saved) => format!("{} used, about {} saved", amount(used), amount(saved)),
+    };
     label(
         ui,
         head.right_center(),
@@ -5845,7 +5854,7 @@ fn spending_line(ui: &mut Ui, name: &str, spent: &crate::plugins::Spending) {
     }
     let (legend, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let step = legend.width() / parts.len() as f32;
-    for (index, (part, bytes, ink)) in parts.iter().enumerate() {
+    for (index, (part, bytes, ink)) in parts.iter().filter(|(_, bytes, _)| *bytes >= 1_000_000).enumerate() {
         let at = pos2(legend.left() + step * index as f32 + 4.0, legend.center().y + 2.0);
         ui.painter().circle_filled(at, 4.0, *ink);
         let words = format!("{part} {}", amount(*bytes));
@@ -7840,7 +7849,7 @@ fn question_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             let (actions, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
             let agree = pill(ui, actions.min, Id::new("question-yes"), glyph, yes, false);
             let at = pos2(agree.rect.right() + 10.0, actions.top());
-            let stay = pill(ui, at, Id::new("question-no"), icon::X, "Cancel", true);
+            let stay = pill(ui, at, Id::new("question-no"), "", "Cancel", true);
             (agree.clicked(), stay.clicked())
         });
     let (agree, stay) = modal.inner;

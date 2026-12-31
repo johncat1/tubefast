@@ -225,7 +225,7 @@ fn local_seconds(at: u64) -> Option<u64> {
     if unsafe { libc::localtime_r(&moment, &mut here) }.is_null() {
         return None;
     }
-    at.checked_add_signed(here.tm_gmtoff as i64)
+    at.checked_add_signed(here.tm_gmtoff)
 }
 
 pub fn today() -> u64 {

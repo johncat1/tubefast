@@ -166,6 +166,10 @@ impl Curve {
         }
     }
 
+    fn forget(&mut self) {
+        self.past.fill([[0.0; 2]; BANDS]);
+    }
+
     fn flat(&self) -> bool {
         self.gains == [0.0; BANDS]
     }
@@ -261,6 +265,11 @@ impl Filters {
             Some(next) => shaped + (next.step(side, sound) - shaped) * self.share,
             None => shaped,
         };
+        if !shaped.is_finite() {
+            self.now.forget();
+            self.next.iter_mut().for_each(Curve::forget);
+            return 0.0;
+        }
         soften(shaped as f32)
     }
 }
@@ -274,6 +283,20 @@ mod tests {
     fn response(gains: [f32; BANDS], hz: f64) -> f64 {
         let shapes = (0..BANDS).map(|band| Shape::bell(HZ[band], f64::from(gains[band]), 48_000.0));
         shapes.map(|shape| shape.db_at(hz, 48_000.0)).sum()
+    }
+
+    #[test]
+    fn one_broken_sample_never_silences_the_rest_of_the_song() {
+        let levels = Levels::default();
+        levels.set(CURVES[1]);
+        let mut filters = Filters::new(2, RATE);
+        play(&mut filters, &levels, 100.0, 0..9_600, 0.2);
+        for side in 0..2 {
+            filters.step(side, f32::NAN, &levels);
+        }
+        let after = play(&mut filters, &levels, 100.0, 9_600..19_200, 0.2);
+        assert!(after.iter().all(|sound| sound.is_finite()));
+        assert!(after.iter().any(|sound| sound.abs() > 0.1));
     }
 
     fn play(filters: &mut Filters, levels: &Levels, hz: f64, frames: std::ops::Range<usize>, loud: f64) -> Vec<f32> {
