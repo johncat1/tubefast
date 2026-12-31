@@ -2,10 +2,18 @@ use crate::app::Action;
 use crate::ytm::Item;
 
 #[cfg(windows)]
+const COVER_PX: u32 = 256;
+#[cfg(windows)]
+const POSITION_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(windows)]
 pub struct Media {
     controls: windows::Media::SystemMediaTransportControls,
-    track: String,
+    track: std::sync::Arc<std::sync::Mutex<String>>,
     playing: bool,
+    duration_ms: u64,
+    at: (std::time::Instant, u64),
+    pictures: Option<(ureq::Agent, Option<std::sync::Arc<crate::cache::Store>>)>,
 }
 
 #[cfg(windows)]
@@ -14,7 +22,7 @@ impl Media {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows::Foundation::TypedEventHandler;
         use windows::Media::{
-            SystemMediaTransportControls, SystemMediaTransportControlsButton as Button,
+            PlaybackPositionChangeRequestedEventArgs as Moved, SystemMediaTransportControls, SystemMediaTransportControlsButton as Button,
             SystemMediaTransportControlsButtonPressedEventArgs as Pressed,
         };
         use windows::Win32::Foundation::HWND;
@@ -31,38 +39,64 @@ impl Media {
         controls.SetIsPauseEnabled(true).ok()?;
         controls.SetIsNextEnabled(true).ok()?;
         controls.SetIsPreviousEnabled(true).ok()?;
+        let press = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let buttons = press.clone();
         let pressed = TypedEventHandler::new(move |_, pressed: Ref<Pressed>| {
             let button = pressed.ok()?.Button()?;
             if button == Button::Play {
-                press(Action::Pause(false));
+                tell(&buttons, Action::Pause(false));
             } else if button == Button::Pause || button == Button::Stop {
-                press(Action::Pause(true));
+                tell(&buttons, Action::Pause(true));
             } else if button == Button::Next {
-                press(Action::Next);
+                tell(&buttons, Action::Next);
             } else if button == Button::Previous {
-                press(Action::Previous);
+                tell(&buttons, Action::Previous);
             }
             Ok(())
         });
         controls.ButtonPressed(&pressed).ok()?;
+        let moved = TypedEventHandler::new(move |_, moved: Ref<Moved>| {
+            let ticks = moved.ok()?.RequestedPlaybackPosition()?.Duration;
+            tell(&press, Action::Seek(ticks.max(0) as u64 / TICKS_IN_A_MS));
+            Ok(())
+        });
+        let _ = controls.PlaybackPositionChangeRequested(&moved);
         Some(Self {
             controls,
-            track: String::new(),
+            track: std::sync::Arc::default(),
             playing: false,
+            duration_ms: 0,
+            at: (std::time::Instant::now(), 0),
+            pictures: None,
         })
     }
 
-    pub fn show(&mut self, item: Option<&Item>, playing: bool, _position_ms: u64, _duration_ms: u64) {
-        let track = item.map_or("", |item| item.video_id.as_str());
-        if self.track == track && self.playing == playing {
-            return;
+    pub fn with_covers(self, agent: ureq::Agent, disk: Option<std::sync::Arc<crate::cache::Store>>) -> Self {
+        Self {
+            pictures: Some((agent, disk)),
+            ..self
         }
-        (self.track, self.playing) = (track.to_owned(), playing);
-        let _ = self.publish(item, playing);
     }
 
-    fn publish(&self, item: Option<&Item>, playing: bool) -> windows::core::Result<()> {
+    pub fn show(&mut self, item: Option<&Item>, playing: bool, position_ms: u64, duration_ms: u64) {
+        let track = item.map_or("", |item| item.video_id.as_str());
+        let other = *self.track.lock().unwrap() != track;
+        if other || self.playing != playing {
+            track.clone_into(&mut self.track.lock().unwrap());
+            let _ = self.publish(item, playing, other);
+        }
+        let elapsed = self.at.0.elapsed();
+        let expected = self.at.1 + if self.playing { elapsed.as_millis() as u64 } else { 0 };
+        let jumped = expected.abs_diff(position_ms) >= SEEK_SLACK_MS;
+        if other || self.playing != playing || self.duration_ms != duration_ms || jumped || playing && elapsed >= POSITION_EVERY {
+            (self.playing, self.duration_ms, self.at) = (playing, duration_ms, (std::time::Instant::now(), position_ms));
+            let _ = self.publish_position(position_ms, duration_ms);
+        }
+    }
+
+    fn publish(&self, item: Option<&Item>, playing: bool, other: bool) -> windows::core::Result<()> {
         use windows::Media::{MediaPlaybackStatus as Status, MediaPlaybackType};
+        use windows::Storage::Streams::RandomAccessStreamReference;
         use windows::core::HSTRING;
 
         let Some(item) = item else {
@@ -70,16 +104,89 @@ impl Media {
         };
         self.controls
             .SetPlaybackStatus(if playing { Status::Playing } else { Status::Paused })?;
+        if !other {
+            return Ok(());
+        }
         let display = self.controls.DisplayUpdater()?;
         display.SetType(MediaPlaybackType::Music)?;
         let music = display.MusicProperties()?;
         music.SetTitle(&HSTRING::from(item.title.as_str()))?;
         music.SetArtist(&HSTRING::from(item.credit()))?;
-        display.Update()
+        display.SetThumbnail(None::<&RandomAccessStreamReference>)?;
+        display.Update()?;
+        if let Some((agent, disk)) = self.pictures.clone().filter(|_| !item.thumb.is_empty()) {
+            let (shown, track, url) = (self.track.clone(), item.video_id.clone(), item.thumb.clone());
+            std::thread::spawn(move || {
+                crate::meter::this_thread_loads(crate::meter::Kind::Covers);
+                let Some(cover) = crate::art::fetch(&agent, disk.as_ref(), &url, COVER_PX) else {
+                    return;
+                };
+                let Ok(cover) = stream_of(&bitmap(&cover)) else { return };
+                let shown = shown.lock().unwrap();
+                if *shown == track && display.SetThumbnail(&cover).is_ok() {
+                    let _ = display.Update();
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn publish_position(&self, position_ms: u64, duration_ms: u64) -> windows::core::Result<()> {
+        use windows::Foundation::TimeSpan;
+        use windows::Media::SystemMediaTransportControlsTimelineProperties as Timeline;
+
+        let span = |ms: u64| TimeSpan {
+            Duration: (ms * TICKS_IN_A_MS) as i64,
+        };
+        let timeline = Timeline::new()?;
+        timeline.SetStartTime(span(0))?;
+        timeline.SetMinSeekTime(span(0))?;
+        timeline.SetEndTime(span(duration_ms))?;
+        timeline.SetMaxSeekTime(span(duration_ms))?;
+        timeline.SetPosition(span(position_ms.min(duration_ms)))?;
+        self.controls.UpdateTimelineProperties(&timeline)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(windows)]
+fn tell(press: &std::sync::Mutex<impl Fn(Action)>, action: Action) {
+    (press.lock().unwrap_or_else(std::sync::PoisonError::into_inner))(action);
+}
+
+#[cfg(windows)]
+fn stream_of(bytes: &[u8]) -> windows::core::Result<windows::Storage::Streams::RandomAccessStreamReference> {
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(bytes)?;
+    writer.StoreAsync()?.get()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+    RandomAccessStreamReference::CreateFromStream(&stream)
+}
+
+#[cfg(windows)]
+const TICKS_IN_A_MS: u64 = 10_000;
+
+#[cfg(any(windows, test))]
+fn bitmap(picture: &eframe::egui::ColorImage) -> Vec<u8> {
+    const HEAD: usize = 54;
+    let [width, height] = picture.size;
+    let row = (width * 3).next_multiple_of(4);
+    let whole = HEAD + row * height;
+    let mut bytes = Vec::with_capacity(whole);
+    bytes.extend(b"BM");
+    for field in [whole as u32, 0, HEAD as u32, 40, width as u32, height as u32, 1 | 24 << 16] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.resize(HEAD, 0);
+    for (line, pixels) in picture.pixels.chunks_exact(width.max(1)).rev().enumerate() {
+        bytes.extend(pixels.iter().flat_map(|ink| [ink.b(), ink.g(), ink.r()]));
+        bytes.resize(HEAD + row * (line + 1), 0);
+    }
+    bytes
+}
+
 const SEEK_SLACK_MS: u64 = 1500;
 #[cfg(not(windows))]
 const COVER_PX: u32 = 600;
@@ -389,4 +496,31 @@ impl Media {
     }
 
     pub fn show(&mut self, _item: Option<&Item>, _playing: bool, _position_ms: u64, _duration_ms: u64) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Color32, ColorImage};
+
+    #[test]
+    fn the_cover_handed_to_windows_opens_as_the_same_picture() {
+        for width in 1..=5 {
+            let pixels: Vec<Color32> = (0..width * 3).map(|at| Color32::from_rgb(at as u8 * 9, 200, at as u8)).collect();
+            let bytes = bitmap(&ColorImage::new([width, 3], pixels.clone()));
+            assert_eq!(bytes.len(), 54 + (width * 3).next_multiple_of(4) * 3);
+            assert_eq!(bytes[2..6], (bytes.len() as u32).to_le_bytes());
+            let start = 54 + (width * 3).next_multiple_of(4) * 2;
+            assert_eq!(bytes[start..start + 3], [pixels[0].b(), pixels[0].g(), pixels[0].r()]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reads_the_cover_back() {
+        let picture = ColorImage::filled([40, 40], Color32::from_rgb(10, 20, 30));
+        let bytes = bitmap(&picture);
+        let stream = stream_of(&bytes).unwrap().OpenReadAsync().unwrap().get().unwrap();
+        assert_eq!(stream.Size().unwrap(), bytes.len() as u64);
+    }
 }

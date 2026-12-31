@@ -208,7 +208,9 @@ impl Art {
                     Slot::Failed(Instant::now())
                 }
             };
-            cache.slots.insert(key, slot);
+            if let Some(Slot::Ready { bytes: replaced, .. }) = cache.slots.insert(key, slot) {
+                cache.bytes -= replaced;
+            }
         }
         if failed_loaded {
             prune_failed(&mut cache);

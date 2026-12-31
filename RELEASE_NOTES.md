@@ -12,3 +12,4 @@
 - Auto sound no longer cuts the music for a moment when you turn it on, and reverb, rain and waves fade in and out
 - Jumping around in a song no longer makes a tiny tick
 - Liking a song you had disliked stops Drift skipping it, and deleting a folder or resetting the sidebar can be undone
+- The Windows volume pop-up and lock screen show the album cover and a bar you can drag to move through the song

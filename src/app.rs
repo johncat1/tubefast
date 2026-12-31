@@ -754,6 +754,8 @@ impl App {
         crate::phase("media done");
         let discord = saved.discord.then(|| link_discord(&sender));
         let disk = Store::open();
+        #[cfg(windows)]
+        let media = media.map(|media| media.with_covers(yt.agent.clone(), disk.clone()));
         let mut app = Self {
             #[cfg(feature = "capture")]
             capture: capture::Capture::from_environment(),
