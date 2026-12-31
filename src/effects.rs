@@ -45,6 +45,7 @@ pub struct Controls {
     duck: AtomicU32,
     fade_ms: AtomicU32,
     watched: AtomicBool,
+    mini_watched: AtomicBool,
     bands: [AtomicU32; BANDS],
 }
 
@@ -60,6 +61,7 @@ impl Default for Controls {
             duck: AtomicU32::new(FULL),
             fade_ms: AtomicU32::new(0),
             watched: AtomicBool::new(false),
+            mini_watched: AtomicBool::new(false),
             bands: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
@@ -116,13 +118,22 @@ impl Controls {
         self.watched.store(watched, Relaxed);
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn watch_mini(&self, watched: bool) {
+        self.mini_watched.store(watched, Relaxed);
+    }
+
+    fn any_watching(&self) -> bool {
+        self.watched.load(Relaxed) || self.mini_watched.load(Relaxed)
+    }
+
     pub fn bands(&self) -> [f32; BANDS] {
         std::array::from_fn(|band| f32::from_bits(self.bands[band].load(Relaxed)))
     }
 
     fn busy(&self) -> bool {
         self.slowed.load(Relaxed)
-            || self.watched.load(Relaxed)
+            || self.any_watching()
             || self.reverb.load(Relaxed) > 0
             || self.polish.load(Relaxed) > 0
             || self.rain.load(Relaxed) > 0
@@ -555,7 +566,7 @@ impl<S: Source> Effects<S> {
         } else {
             per_ms / DUCK_UP_MS
         };
-        self.watched = self.controls.watched.load(Relaxed);
+        self.watched = self.controls.any_watching();
         if self.watched || self.polish.is_some() {
             self.heard.reserve(WINDOW);
         } else {

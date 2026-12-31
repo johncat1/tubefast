@@ -1,5 +1,6 @@
 use crate::art;
 use crate::cache::Store;
+use crate::effects::{BANDS, Controls};
 use crate::icons as icon;
 use crate::player::Status;
 use crate::popup::{Paper, inside, lettering, stretched};
@@ -9,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const SHORT: f32 = 236.0;
-const LONG: f32 = 344.0;
+const SHORT: f32 = 264.0;
+const LONG: f32 = 372.0;
 const TALL: f32 = 58.0;
 const SHADE: f32 = 12.0;
 const DROP: f32 = 3.0;
@@ -30,6 +31,14 @@ const LINE_END: f32 = 16.0;
 const REACH: f32 = 14.0;
 const PLAY_RADIUS: f32 = 13.5;
 const RISE: f32 = 14.0;
+const BARS: usize = 5;
+const BAR_WIDTH: f32 = 2.6;
+const BAR_STEP: f32 = 4.8;
+const BAR_TALL: f32 = 19.0;
+const BARS_WIDTH: f32 = BAR_STEP * (BARS as f32 - 1.0) + BAR_WIDTH;
+const BAR_GROUPS: [std::ops::Range<usize>; BARS] = [0..4, 4..9, 9..14, 14..20, 20..BANDS];
+const BAR_FRAME: Duration = Duration::from_millis(33);
+const BAR_FRAME_IN_GAMES: Duration = Duration::from_millis(66);
 const TEXT_TRAVEL: f32 = 9.0;
 const EDGE: f32 = 8.0;
 const HOME: f32 = 20.0;
@@ -58,6 +67,7 @@ pub struct View {
     pub accent: Color32,
     pub on_accent: Color32,
     pub opacity: f32,
+    pub bars: bool,
     pub spot: Option<[i32; 2]>,
 }
 
@@ -111,6 +121,9 @@ struct Bar {
     held: Option<Press>,
     to_left: bool,
     line: f32,
+    bars: [f32; BARS],
+    drawn_bars: [u32; BARS],
+    under_bars: Vec<Color32>,
     ink: Vec<Color32>,
 }
 
@@ -155,6 +168,9 @@ impl Bar {
             held: None,
             to_left: false,
             line: 0.0,
+            bars: [0.0; BARS],
+            drawn_bars: [0; BARS],
+            under_bars: Vec::new(),
             ink: vec![Color32::TRANSPARENT; size[0] * size[1]],
             view,
         };
@@ -275,6 +291,79 @@ impl Bar {
         (self.line * self.line_width()).round() != before
     }
 
+    fn hear(&mut self, bands: [f32; BANDS], passed: f32) {
+        let playing = self.view.playing;
+        for (bar, group) in self.bars.iter_mut().zip(BAR_GROUPS) {
+            let loud = if playing {
+                bands[group].iter().fold(0.0, |most: f32, band| most.max(*band))
+            } else {
+                0.0
+            };
+            let wanted = ((loud - 0.25) / 0.7).clamp(0.0, 1.0).powf(1.4);
+            let speed = if wanted > *bar { 24.0 } else { 9.0 };
+            *bar += (wanted - *bar) * (1.0 - (-speed * passed.min(0.1)).exp());
+            if *bar < 0.004 {
+                *bar = 0.0;
+            }
+        }
+    }
+
+    fn bar_heights(&self) -> [u32; BARS] {
+        self.bars
+            .map(|level| (egui::lerp(BAR_WIDTH..=BAR_TALL, level) * self.scale * 2.0).round() as u32)
+    }
+
+    fn bars_changed(&self) -> bool {
+        self.view.bars && self.bar_heights() != self.drawn_bars
+    }
+
+    fn bars_middle(&self) -> Pos2 {
+        let beside = if self.open.at > 0.02 { Press::Previous } else { Press::Toggle };
+        let from = egui::lerp(self.middle(Press::Toggle).x..=self.middle(beside).x, self.open.at.clamp(0.0, 1.0));
+        pos2(from - (REACH + 7.0 + BARS_WIDTH / 2.0) * self.scale, self.middle(Press::Toggle).y)
+    }
+
+    fn bars_room(&self) -> [usize; 4] {
+        let room = Rect::from_center_size(self.bars_middle(), vec2(BARS_WIDTH + 2.0, BAR_TALL + 2.0) * self.scale);
+        let across = |side: f32| (side.max(0.0) as usize).min(self.size[0]);
+        let down = |side: f32| (side.max(0.0) as usize).min(self.size[1]);
+        [
+            across(room.left().floor()),
+            down(room.top().floor()),
+            across(room.right().ceil()),
+            down(room.bottom().ceil()),
+        ]
+    }
+
+    fn lay_bars(&mut self) {
+        let heights = self.bar_heights();
+        let middle = self.bars_middle();
+        let ink = self.view.accent.gamma_multiply(0.45 + 0.55 * self.playing.at.clamp(0.0, 1.0));
+        for (at, height) in heights.into_iter().enumerate() {
+            let across = (at as f32 - (BARS as f32 - 1.0) / 2.0) * BAR_STEP * self.scale;
+            let size = vec2(BAR_WIDTH * self.scale, height as f32 / 2.0);
+            self.lay_pill(Rect::from_center_size(middle + vec2(across, 0.0), size), ink);
+        }
+        self.drawn_bars = heights;
+    }
+
+    fn paint_bars(&mut self, pixels: &mut [[u8; 4]]) -> [usize; 4] {
+        let room @ [left, top, right, bottom] = self.bars_room();
+        let wide = right - left;
+        for (row, y) in (top..bottom).enumerate() {
+            let from = y * self.size[0] + left;
+            self.ink[from..from + wide].copy_from_slice(&self.under_bars[row * wide..(row + 1) * wide]);
+        }
+        self.lay_bars();
+        for y in top..bottom {
+            let row = y * self.size[0] + left..y * self.size[0] + right;
+            for (to, from) in pixels[row.clone()].iter_mut().zip(&self.ink[row]) {
+                *to = [from.b(), from.g(), from.r(), from.a()];
+            }
+        }
+        room
+    }
+
     fn lay_card(&mut self, card: Rect) {
         let scale = self.scale;
         let (radius, shade) = (RADIUS * scale, SHADE * scale);
@@ -338,7 +427,8 @@ impl Bar {
         let (paper, accent) = (self.view.paper, self.view.accent);
 
         let first = if self.open.at > 0.02 { Press::Previous } else { Press::Toggle };
-        let end = egui::lerp(self.middle(Press::Toggle).x..=self.middle(first).x, self.open.at.clamp(0.0, 1.0)) - (REACH + 3.0) * scale;
+        let end = egui::lerp(self.middle(Press::Toggle).x..=self.middle(first).x, self.open.at.clamp(0.0, 1.0))
+            - (REACH + 3.0 + if self.view.bars { BARS_WIDTH + 7.0 } else { 0.0 }) * scale;
         let side = (COVER * scale).round();
         let corner = (card.min + Vec2::splat(PAD * scale)).round();
         let art = Rect::from_min_size(corner, Vec2::splat(side));
@@ -420,6 +510,15 @@ impl Bar {
             (&self.icons.close, middles[3], paper.faint, open),
         ] {
             sheet.stamp(image, middle, ink, light);
+        }
+        if self.view.bars {
+            let [left, top, right, bottom] = self.bars_room();
+            self.under_bars.clear();
+            for y in top..bottom {
+                self.under_bars
+                    .extend_from_slice(&self.ink[y * self.size[0] + left..y * self.size[0] + right]);
+            }
+            self.lay_bars();
         }
         for (to, from) in pixels.iter_mut().zip(&self.ink) {
             *to = [from.b(), from.g(), from.r(), from.a()];
@@ -540,12 +639,17 @@ impl Pictures {
     }
 }
 
+pub struct Listening {
+    pub status: Status,
+    pub effects: Arc<Controls>,
+}
+
 pub struct Mini {
     shared: Arc<Shared>,
 }
 
 impl Mini {
-    pub fn start(ctx: egui::Context, music: Status, view: View, pictures: Pictures, press: impl Fn(Press) + Send + 'static) -> Self {
+    pub fn start(ctx: egui::Context, music: Listening, view: View, pictures: Pictures, press: impl Fn(Press) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             ended: AtomicBool::new(false),
@@ -602,7 +706,7 @@ impl Drop for Mini {
 #[cfg(windows)]
 mod native {
     use super::*;
-    use crate::popup::native::{Sheet as Window, answer_messages, next_frame};
+    use crate::popup::native::{Sheet as Window, answer_messages, fills_the_screen, next_frame};
     use std::cell::RefCell;
     use std::ptr::{null, null_mut};
     use std::time::Instant;
@@ -838,6 +942,13 @@ mod native {
             moving || self.grip.is_some()
         }
 
+        fn draw_bars(&mut self) -> bool {
+            let part = self.bar.paint_bars(self.window.pixels());
+            let (rise, opacity) = self.bar.entrance();
+            let corner = self.corner();
+            self.window.place_part(corner.x, (corner.y + rise).round(), opacity, Some(part))
+        }
+
         fn draw(&mut self) -> bool {
             self.bar.paint(self.window.pixels());
             let (rise, opacity) = self.bar.entrance();
@@ -850,7 +961,8 @@ mod native {
         }
     }
 
-    pub fn run(shared: &Arc<Shared>, ctx: &egui::Context, music: &Status, pictures: &Arc<Pictures>, press: &dyn Fn(Press)) {
+    pub fn run(shared: &Arc<Shared>, ctx: &egui::Context, listening: &Listening, pictures: &Arc<Pictures>, press: &dyn Fn(Press)) {
+        let music = &listening.status;
         HEARD.set(Heard::default());
         let mut view = shared.view.lock().unwrap().clone();
         let Some(mut shown) = Shown::new(ctx, view.clone()) else { return };
@@ -925,7 +1037,18 @@ mod native {
             let passed = (turn - before).as_secs_f32();
             before = turn;
             let moving = shown.step(passed, over);
+            let listens = view.bars && view.playing && !crate::sight::screen_off() && !shared.stop.load(Relaxed);
+            listening.effects.watch_mini(listens);
+            if view.bars {
+                shown
+                    .bar
+                    .hear(if listens { listening.effects.bands() } else { [0.0; BANDS] }, passed);
+            }
             if (moving || std::mem::take(&mut dirty)) && !shown.draw() || shown.bar.gone() {
+                break;
+            }
+            let dancing = shown.bar.bars_changed();
+            if dancing && !moving && !shown.draw_bars() {
                 break;
             }
             if moving {
@@ -937,14 +1060,22 @@ mod native {
             if std::mem::replace(&mut front, window) != window {
                 shown.window.raise();
             }
-            let rest = if view.playing && length > 0 {
+            let settling = view.bars && shown.bar.bars != [0.0; BARS];
+            let rest = if listens || settling {
+                let calm = front != 0 && (crate::game::window_in_front().is_some() || fills_the_screen(front));
+                let frame = if calm { BAR_FRAME_IN_GAMES } else { BAR_FRAME };
+                frame.saturating_sub(turn.elapsed()).as_millis().max(1) as u32
+            } else if view.playing && length > 0 {
                 until_line_moves(length, shown.bar.line_width()).as_millis() as u32
             } else {
                 FOREVER
             };
             unsafe { MsgWaitForMultipleObjects(0, null(), 0, rest, QS_ALLINPUT) };
-            before = Instant::now();
+            if rest > 200 {
+                before = Instant::now();
+            }
         }
+        listening.effects.watch_mini(false);
         shared.window.store(0, Relaxed);
     }
 
@@ -961,7 +1092,11 @@ mod native {
                 agent: ureq::agent(),
                 disk: None,
             };
-            let mini = Mini::start(ctx, Status::of_nothing(), super::super::tests::view(), pictures, move |press| {
+            let music = Listening {
+                status: Status::of_nothing(),
+                effects: Arc::default(),
+            };
+            let mini = Mini::start(ctx, music, super::super::tests::view(), pictures, move |press| {
                 let _ = sender.send(press);
             });
             let wait_until = |what: &dyn Fn() -> bool| {
@@ -1021,6 +1156,7 @@ mod tests {
             accent: Color32::from_rgb(238, 201, 145),
             on_accent: Color32::from_rgb(42, 32, 24),
             opacity: 0.9,
+            bars: true,
             spot: None,
         }
     }
@@ -1118,6 +1254,38 @@ mod tests {
     }
 
     #[test]
+    fn the_bars_follow_the_music_touch_only_their_corner_and_then_rest() {
+        let mut bar = Bar::new(&context(), view(), 1.5);
+        settle(&mut bar);
+        let mut pixels = vec![[0; 4]; bar.size[0] * bar.size[1]];
+        bar.paint(&mut pixels);
+        let quiet = pixels.clone();
+        for _ in 0..30 {
+            bar.hear([0.9; BANDS], 0.033);
+        }
+        assert!(bar.bars_changed() && bar.bars.iter().all(|level| *level > 0.8));
+        let [left, top, right, bottom] = bar.paint_bars(&mut pixels);
+        assert!(!bar.bars_changed());
+        for (at, (now, before)) in pixels.iter().zip(&quiet).enumerate() {
+            let (x, y) = (at % bar.size[0], at / bar.size[0]);
+            assert!(now == before || (left..right).contains(&x) && (top..bottom).contains(&y));
+        }
+        let partly = pixels.clone();
+        bar.paint(&mut pixels);
+        assert!(pixels == partly);
+        bar.view.playing = false;
+        let frames = (0..200)
+            .find(|_| {
+                bar.hear([0.9; BANDS], 0.033);
+                bar.bars == [0.0; BARS]
+            })
+            .unwrap();
+        assert!(frames < 40, "{frames}");
+        bar.paint_bars(&mut pixels);
+        assert!(pixels == quiet);
+    }
+
+    #[test]
     fn the_line_only_asks_for_a_picture_when_it_really_moves() {
         let mut bar = Bar::new(&context(), view(), 1.0);
         assert!(bar.progress(0.5) && !bar.progress(0.5005) && bar.progress(0.52));
@@ -1139,6 +1307,7 @@ mod tests {
         }
         bar.hang(Some(&cover));
         bar.progress(0.4);
+        bar.bars = [0.8, 0.55, 0.9, 0.4, 0.3];
         settle(&mut bar);
         let mut pixels = vec![[0; 4]; bar.size[0] * bar.size[1]];
         let mut save = |bar: &mut Bar, name: &str| {
@@ -1177,6 +1346,7 @@ mod tests {
         }
         save(&mut bar, "turning");
         bar.point(None);
+        bar.bars = [0.0; BARS];
         settle(&mut bar);
         save(&mut bar, "paused");
         let started = std::time::Instant::now();
@@ -1184,5 +1354,10 @@ mod tests {
             bar.paint(&mut pixels);
         }
         println!("one picture takes {:.2} ms", started.elapsed().as_secs_f64() * 10.0);
+        let started = std::time::Instant::now();
+        for _ in 0..1000 {
+            bar.paint_bars(&mut pixels);
+        }
+        println!("moving the bars takes {:.3} ms", started.elapsed().as_secs_f64());
     }
 }

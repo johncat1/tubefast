@@ -15,7 +15,7 @@ use crate::library::{
 use crate::links::{self, Link};
 use crate::media::Media;
 use crate::meter::Kind;
-use crate::mini::{Mini, Pictures, Press};
+use crate::mini::{Listening, Mini, Pictures, Press};
 use crate::moment::{self, Moment};
 use crate::network::{self, Network};
 use crate::pins::{self, Pins};
@@ -150,6 +150,7 @@ pub struct Saved {
     pub overlay_opacity: f32,
     pub overlay_position: Option<[f32; 2]>,
     pub mini_spot: Option<[i32; 2]>,
+    pub mini_bars: bool,
     pub overlay_controls: bool,
     pub overlay_next_up: bool,
     pub normalize_volume: bool,
@@ -266,6 +267,7 @@ impl Default for Saved {
             overlay_opacity: OVERLAY_OPACITY_DEFAULT,
             overlay_position: None,
             mini_spot: None,
+            mini_bars: true,
             overlay_controls: true,
             overlay_next_up: true,
             normalize_volume: true,
@@ -447,6 +449,7 @@ pub enum Action {
     ResetHotkeys,
     ToggleOverlay,
     OverlayEnabled(bool),
+    MiniBars(bool),
     OverlayOpacity(f32),
     OverlayMoved([f32; 2]),
     OverlayResetPosition,
@@ -1109,6 +1112,10 @@ impl App {
             agent: self.yt.agent.clone(),
             disk: self.disk.clone(),
         };
+        let listening = Listening {
+            status: self.player.clone(),
+            effects: self.effects.clone(),
+        };
         let (playback, sender, window) = (Arc::downgrade(&self.playback), self.sender.clone(), self.window);
         let press = move |press: Press| {
             let action = match press {
@@ -1126,7 +1133,7 @@ impl App {
                 wake::wake();
             }
         };
-        self.mini = Some(Mini::start(self.ctx.clone(), self.player.clone(), view, pictures, press));
+        self.mini = Some(Mini::start(self.ctx.clone(), listening, view, pictures, press));
     }
 
     fn feed_captions(&mut self) {
@@ -2577,6 +2584,7 @@ impl App {
                 self.overlay_open = false;
             }
             Action::OverlayOpacity(opacity) => self.saved.overlay_opacity = usable_opacity(opacity),
+            Action::MiniBars(shown) => self.saved.mini_bars = shown,
             Action::OverlayMoved(position) => self.saved.overlay_position = Some(position),
             Action::OverlayResetPosition => {
                 self.saved.overlay_position = None;

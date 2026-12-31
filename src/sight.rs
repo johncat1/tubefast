@@ -8,6 +8,11 @@ pub fn out_of_sight() -> bool {
     COVERED.load(Relaxed) || SCREEN_OFF.load(Relaxed)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn screen_off() -> bool {
+    SCREEN_OFF.load(Relaxed)
+}
+
 pub fn moving(moving: bool) {
     if MOVING.swap(moving, Relaxed) != moving {
         #[cfg(windows)]

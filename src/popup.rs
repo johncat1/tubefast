@@ -339,6 +339,19 @@ pub mod native {
         known.then(|| room(spot(screen.rcMonitor), spot(screen.rcWork), shape, is_desktop(window)))
     }
 
+    pub fn fills_the_screen(window: isize) -> bool {
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut shape = RECT::default();
+        let window = window as HWND;
+        let known = !is_desktop(window)
+            && unsafe { GetMonitorInfoW(screen_under(window as isize), &mut screen) != 0 && GetWindowRect(window, &mut shape) != 0 };
+        let whole = screen.rcMonitor;
+        known && shape.left <= whole.left && shape.top <= whole.top && shape.right >= whole.right && shape.bottom >= whole.bottom
+    }
+
     pub fn inside_of(window: HWND) -> Option<Spot> {
         let mut inner = RECT::default();
         let mut origin = POINT::default();

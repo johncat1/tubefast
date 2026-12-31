@@ -2,4 +2,4 @@
 - Updates try again by themselves when a download is interrupted
 - Pin a playlist or your liked songs offline: they save slowly on Wi-Fi and then play without data
 - Signing out now asks first
-- A new mini-player floats over your other windows: turn it on in Settings, drag it anywhere and it remembers its spot
+- A new mini-player floats over your other windows with bars that move to the music: turn it on in Settings, drag it anywhere and it remembers its spot

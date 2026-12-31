@@ -356,6 +356,7 @@ pub fn mini_view(app: &App) -> mini::View {
         accent: look.accent,
         on_accent: look.on_accent,
         opacity: usable_opacity(app.saved.overlay_opacity),
+        bars: app.saved.mini_bars,
         spot: app.saved.mini_spot,
     }
 }
@@ -3906,7 +3907,7 @@ fn overlay_unavailable() -> Option<&'static str> {
 }
 
 fn mini_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
-    let height = 2.0 * CARD_PAD + 2.0 * SETTING_ROW;
+    let height = 2.0 * CARD_PAD + 3.0 * SETTING_ROW;
     let shown = app.saved.overlay;
     let card = section(ui, "Mini-player", height, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
@@ -3923,6 +3924,9 @@ fn mini_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let opacity = usable_opacity(app.saved.overlay_opacity);
         if let Some(opacity) = slider_row(ui, size, icon::CIRCLE_HALF, "Opacity", opacity, shown) {
             out.push(Action::OverlayOpacity(opacity));
+        }
+        if switch_row(ui, size, icon::CHART_BAR, "Bars that move with the music", app.saved.mini_bars) {
+            out.push(Action::MiniBars(!app.saved.mini_bars));
         }
     });
     let reset_at = pos2(card.right() - 10.0, card.top() - 15.0);
