@@ -6,3 +6,4 @@
 - DJ mode was rebuilt: mixes last about 10 seconds (6 to 14, your choice), land on whole bars and hand the bass over gently
 - Your 25 most replayed songs are kept offline by themselves, saved slowly on Wi-Fi like your pins
 - A new stats page shows your most played songs and artists, hours listened, and the data Drift used and saved on hotspots, all kept on your computer
+- A ten-band equalizer with Bass Boost, Vocal Clarity and Late Night presets, remembered for each speaker or headphone

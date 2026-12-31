@@ -11,6 +11,7 @@ mod deal;
 mod diary;
 mod discord;
 mod effects;
+mod eq;
 mod finder;
 mod game;
 mod guard;

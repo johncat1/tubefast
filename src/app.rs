@@ -5,6 +5,7 @@ use crate::captions::{self, Captions};
 use crate::diary::{Diary, Hearing};
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
+use crate::eq::{Equalizer, Tune};
 use crate::finder;
 use crate::game::{Watch, Wishes};
 use crate::guard::{self, Part};
@@ -151,6 +152,7 @@ pub struct Saved {
     pub overlay: bool,
     pub overlay_opacity: f32,
     pub overlay_position: Option<[f32; 2]>,
+    pub equalizer: Equalizer,
     pub mini_spot: Option<[i32; 2]>,
     pub mini_bars: bool,
     pub overlay_controls: bool,
@@ -269,6 +271,7 @@ impl Default for Saved {
             overlay: false,
             overlay_opacity: OVERLAY_OPACITY_DEFAULT,
             overlay_position: None,
+            equalizer: Equalizer::default(),
             mini_spot: None,
             mini_bars: true,
             overlay_controls: true,
@@ -450,6 +453,8 @@ pub enum Action {
     ClearSongs,
     KeepReplays(bool),
     ResetStats,
+    Equalize(bool),
+    Tune(Tune),
     ScaleStep(i8),
     Record(Option<Command>),
     ResetHotkeys,
@@ -662,6 +667,7 @@ impl App {
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
         saved.song_cache_mb = crate::songs::sanitized(saved.song_cache_mb);
         saved.plugins = std::mem::take(&mut saved.plugins).sanitized();
+        saved.equalizer = std::mem::take(&mut saved.equalizer).sanitized();
         if saved.data_used.since == 0 {
             saved.data_used = DataUsed::fresh();
         }
@@ -2237,6 +2243,14 @@ impl App {
         self.pins.start(&self.songs, &self.yt, &self.disk, playback.player.status());
     }
 
+    pub fn device(&self) -> String {
+        crate::player::device_name().unwrap_or_default()
+    }
+
+    fn mind_equalizer(&self) {
+        self.effects.eq.set(self.saved.equalizer.wanted(&self.device()));
+    }
+
     fn write_diary(&mut self) {
         let position_ms = self.player.position_ms();
         let hearing = Hearing {
@@ -2599,6 +2613,16 @@ impl App {
                     songs.set_limit(megabytes);
                     self.pins.look_again();
                 }
+            }
+            Action::Equalize(on) => {
+                self.saved.equalizer.on = on;
+                self.mind_equalizer();
+            }
+            Action::Tune(tune) => {
+                let device = self.device();
+                self.saved.equalizer.keep(&device, tune);
+                self.saved.equalizer.on = true;
+                self.mind_equalizer();
             }
             Action::ResetStats => {
                 self.diary.clear();
@@ -3354,6 +3378,7 @@ impl eframe::App for App {
         self.look_up_lyrics();
         self.feed_captions();
         self.mind_mini();
+        self.mind_equalizer();
         self.write_diary();
         self.mind_pins();
         self.look_up_translation();

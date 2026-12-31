@@ -1,3 +1,4 @@
+use crate::eq::{Filters, Levels};
 use rodio::Source;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -36,6 +37,7 @@ const HIGHEST_HZ: f32 = 13_000.0;
 const QUIETEST_DB: f32 = -62.0;
 
 pub struct Controls {
+    pub eq: Levels,
     slowed: AtomicBool,
     nightcore: AtomicU32,
     reverb: AtomicU32,
@@ -52,6 +54,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            eq: Levels::default(),
             slowed: AtomicBool::new(false),
             nightcore: AtomicU32::new(USUAL_SPEED),
             reverb: AtomicU32::new(0),
@@ -134,6 +137,7 @@ impl Controls {
     fn busy(&self) -> bool {
         self.slowed.load(Relaxed)
             || self.any_watching()
+            || !self.eq.flat()
             || self.reverb.load(Relaxed) > 0
             || self.polish.load(Relaxed) > 0
             || self.rain.load(Relaxed) > 0
@@ -470,6 +474,7 @@ pub struct Effects<S> {
     channel: usize,
     wet: f32,
     reverb: Vec<Reverb>,
+    filters: Option<Filters>,
     polish: Option<Polish>,
     strength: f32,
     weather: Vec<Weather>,
@@ -498,6 +503,7 @@ impl<S: Source> Effects<S> {
             channel: 0,
             wet: 0.0,
             reverb: Vec::new(),
+            filters: None,
             polish: None,
             strength: 0.0,
             weather: Vec::new(),
@@ -522,9 +528,15 @@ impl<S: Source> Effects<S> {
             self.reverb.clear();
             self.weather.clear();
             self.polish = None;
+            self.filters = None;
         }
         self.left = BLOCK * channels;
-        self.active = self.controls.busy() || self.duck < 1.0;
+        if !self.controls.eq.flat() {
+            self.filters.get_or_insert_with(|| Filters::new(channels, rate));
+        } else if self.filters.as_ref().is_some_and(Filters::resting_flat) {
+            self.filters = None;
+        }
+        self.active = self.controls.busy() || self.duck < 1.0 || self.filters.is_some();
         if !self.active {
             self.reverb = Vec::new();
             self.weather = Vec::new();
@@ -615,6 +627,9 @@ impl<S: Source> Iterator for Effects<S> {
             return Some(sound);
         }
         let side = self.channel;
+        if let Some(filters) = &mut self.filters {
+            sound = filters.step(side, sound, &self.controls.eq);
+        }
         self.frame += sound;
         if let Some(polish) = &mut self.polish {
             sound = soften(polish.step(side, sound));
@@ -683,6 +698,22 @@ mod tests {
     fn nothing_changes_while_every_effect_is_off() {
         let song = tone(440.0, 4000);
         assert_eq!(through(&song, Arc::default()), song);
+    }
+
+    #[test]
+    fn the_equalizer_reaches_the_sound_and_lets_go_again() {
+        let controls = Arc::new(Controls::default());
+        let song = tone(1000.0, RATE as usize * 3);
+        let mut effects = Effects::new(SamplesBuffer::new(2, RATE, song.clone()), controls.clone());
+        let mut gains = [0.0; crate::eq::BANDS];
+        gains[5] = -12.0;
+        controls.eq.set(gains);
+        let quiet: Vec<f32> = effects.by_ref().take(RATE as usize * 2).collect();
+        assert!(loudness(&quiet[RATE as usize..]) < loudness(&song) * 0.3);
+        controls.eq.set([0.0; crate::eq::BANDS]);
+        let after: Vec<f32> = effects.by_ref().take(RATE as usize * 3).collect();
+        assert!(effects.filters.is_none() && !effects.active);
+        assert_eq!(after[after.len() - 2000..], song[RATE as usize * 5 - 2000..RATE as usize * 5]);
     }
 
     #[test]

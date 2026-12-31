@@ -5,6 +5,7 @@ use crate::app::{
 use crate::art::Art;
 use crate::discord::Headline;
 use crate::effects::BANDS;
+use crate::eq::{self, Tune};
 use crate::guard::{self, Part};
 use crate::hotkeys::{self, Command};
 use crate::icons as icon;
@@ -152,6 +153,7 @@ const OFFLINE_PILL: f32 = 200.0;
 const STATS_DAYS: u64 = 14;
 const STATS_SONGS: usize = 10;
 const STATS_ARTISTS: usize = 6;
+const EQ_TALL: f32 = 176.0;
 const NETWORK_NAME_SHOWN: usize = 24;
 const OVERLAY_TITLE: &str = "Drift overlay";
 const OVERLAY_CLOSE_DIM: f32 = 0.22;
@@ -5574,6 +5576,127 @@ fn spending_line(ui: &mut Ui, name: &str, spent: &crate::plugins::Spending) {
     }
 }
 
+fn equalizer_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    let on = app.saved.equalizer.on;
+    let device = app.device();
+    let tune = app.saved.equalizer.tune(&device);
+    let height = 2.0 * CARD_PAD + 2.0 * SETTING_ROW + EQ_TALL;
+    section(ui, "Equalizer", height, |ui| {
+        let size = vec2(ui.available_width(), SETTING_ROW);
+        let words = if device.is_empty() {
+            "Shape the sound, kept for each speaker or headphone".to_owned()
+        } else {
+            format!("Shape the sound on {}", short(&device))
+        };
+        if switch_row(ui, size, icon::FADERS, &words, on) {
+            out.push(Action::Equalize(!on));
+        }
+        let lit = ui.ctx().animate_bool_with_time(Id::new("eq-on"), on, 0.16);
+        ui.multiply_opacity(egui::lerp(0.45..=1.0, lit));
+        preset_row(ui, size, &tune, on, out);
+        let (area, _) = ui.allocate_exact_size(vec2(size.x, EQ_TALL), Sense::hover());
+        band_sliders(ui, area.shrink2(vec2(10.0, 6.0)), &tune, out);
+    });
+}
+
+fn preset_row(ui: &mut Ui, size: Vec2, tune: &Tune, on: bool, out: &mut Vec<Action>) {
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let gap = 6.0;
+    let each = (row.width() - 24.0 - gap * (eq::PRESETS.len() as f32 - 1.0)) / eq::PRESETS.len() as f32;
+    for (index, name) in eq::PRESETS.into_iter().enumerate() {
+        let left = row.left() + 12.0 + (each + gap) * index as f32;
+        let chip = Rect::from_min_size(pos2(left, row.center().y - 15.0), vec2(each, 30.0));
+        let response = ui.interact(chip, Id::new(("eq-preset", index)), Sense::click());
+        let chosen = on && usize::from(tune.preset) == index;
+        let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, HOVER_TIME);
+        let hover = hover_of(ui, &response);
+        let fill = veil(0.06 + 0.05 * hover).lerp_to_gamma(theme().accent, lit);
+        ui.painter().rect_filled(chip, 8.0, fill);
+        focus_ring(ui, &response, chip, 8.0);
+        let ink = theme().text.lerp_to_gamma(theme().on_accent, lit);
+        label(ui, chip.center(), Align2::CENTER_CENTER, name, medium(12.5), ink, each - 8.0);
+        response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, name));
+        if response.clicked() {
+            out.push(Action::Tune(Tune {
+                preset: index as u8,
+                ..tune.clone()
+            }));
+        }
+    }
+}
+
+fn band_sliders(ui: &mut Ui, area: Rect, tune: &Tune, out: &mut Vec<Action>) {
+    let gains = tune.gains();
+    let step = area.width() / eq::BANDS as f32;
+    let (top, bottom) = (area.top() + 22.0, area.bottom() - 24.0);
+    let middle = (top + bottom) / 2.0;
+    let reach = (bottom - top) / 2.0;
+    let at = |band: usize| area.left() + step * (band as f32 + 0.5);
+    ui.painter()
+        .hline(area.left() + 8.0..=area.right() - 8.0, middle, Stroke::new(1.0_f32, veil(0.08)));
+    let shown: [f32; eq::BANDS] =
+        std::array::from_fn(|band| ui.ctx().animate_value_with_time(Id::new(("eq-band", band)), gains[band], 0.16));
+    for (band, name) in eq::NAMES.into_iter().enumerate() {
+        let slot = Rect::from_min_max(pos2(at(band) - step / 2.0, top - 10.0), pos2(at(band) + step / 2.0, bottom + 10.0));
+        let grab = ui.interact(slot, Id::new(("eq-slider", band)), Sense::click_and_drag());
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(grab.id, grab.hovered() || grab.dragged() || grab.has_focus(), HOVER_TIME);
+        let track = Rect::from_min_max(pos2(at(band) - 1.5, top), pos2(at(band) + 1.5, bottom));
+        ui.painter().rect_filled(track, 1.5, veil(0.12 + 0.06 * hover));
+        let knob = pos2(at(band), middle - shown[band] / eq::RANGE * reach);
+        let fill = Rect::from_two_pos(pos2(at(band) - 1.5, middle), pos2(at(band) + 1.5, knob.y));
+        ui.painter().rect_filled(fill, 1.5, theme().accent);
+        ui.painter().circle_filled(knob, 6.0 + hover, theme().text);
+        let words = if gains[band] == 0.0 {
+            "0".to_owned()
+        } else {
+            format!("{:+}", gains[band])
+        };
+        let ink = FAINT.lerp_to_gamma(theme().text, if gains[band] == 0.0 { hover } else { 0.6 + 0.4 * hover });
+        label(
+            ui,
+            pos2(at(band), area.top() + 4.0),
+            Align2::CENTER_CENTER,
+            &words,
+            medium(11.5),
+            ink,
+            step,
+        );
+        label(
+            ui,
+            pos2(at(band), area.bottom() - 6.0),
+            Align2::CENTER_CENTER,
+            name,
+            sans(11.5),
+            MUTED,
+            step,
+        );
+        describe(&grab, &format!("{name} hertz"));
+        let nudge = if grab.has_focus() {
+            ui.input(|input| f32::from(input.key_pressed(Key::ArrowUp) as i8 - input.key_pressed(Key::ArrowDown) as i8))
+        } else {
+            0.0
+        };
+        let wanted = if grab.double_clicked() {
+            Some(0.0)
+        } else if nudge != 0.0 {
+            Some(gains[band] + nudge)
+        } else {
+            grab.interact_pointer_pos()
+                .filter(|_| grab.dragged() || grab.clicked())
+                .map(|pointer| (middle - pointer.y) / reach * eq::RANGE)
+        };
+        if let Some(gain) = wanted {
+            let mut next = tune.clone();
+            next.set(band, gain);
+            if next != *tune {
+                out.push(Action::Tune(next));
+            }
+        }
+    }
+}
+
 fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
@@ -5657,6 +5780,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             *seconds = (DJ_SHORTEST + fraction * steps).round();
         }
     });
+    equalizer_section(ui, app, out);
     let crossfade = Plug {
         title: "Crossfade",
         symbol: icon::INTERSECT,

@@ -2314,6 +2314,17 @@ trait Backend: Send + 'static {
 
 struct SystemOutput;
 
+static DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn device_name() -> Option<String> {
+    DEVICE.lock().unwrap().clone()
+}
+
+fn note_device() {
+    let name = default_device();
+    *DEVICE.lock().unwrap() = name;
+}
+
 fn timed_output(notice_loss: impl FnMut(rodio::cpal::StreamError) + Send + 'static) -> Option<(rodio::mixer::Mixer, Guard)> {
     use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = rodio::cpal::default_host().default_output_device()?;
@@ -2340,6 +2351,7 @@ impl Backend for SystemOutput {
                 lost();
             }
         };
+        note_device();
         if let Some(timed) = timed_output(notice_loss.clone()) {
             return Some(timed);
         }
@@ -2614,6 +2626,7 @@ impl Player {
     }
 
     pub fn use_system_output(&mut self) {
+        std::thread::spawn(note_device);
         self.attach_output(SystemOutput, SYSTEM_TIMING);
     }
 
