@@ -1,5 +1,4 @@
-- Drift rests completely while paused or hidden, for a cooler laptop and longer battery
-- A plugin that breaks now stops on its own and tells you, and the music keeps playing
-- Data Saver shows where your data went and about how much was saved
-- Damaged saved songs are replaced by themselves, and saving stops when your drive is nearly full
-- Covers fade in smoothly, and M mutes
+- Lyrics in game has a new look: lines glide in, light up as they're sung and match the song's colours
+- Pick a lyrics style and try it from Plugins
+- Lyrics are found for more songs, including slowed and sped-up versions and videos with captions
+- No lyrics? Paste them, then tap along once and they follow the song

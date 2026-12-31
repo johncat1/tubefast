@@ -1,9 +1,10 @@
+use crate::finder::{self, Captions, Wanted};
 use crate::plugins::Saving;
 use crate::{auth, romanize};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufReader, Read};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,7 +40,8 @@ const LYRICS_UA: &str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U
 const LRCLIB_API: &str = "https://lrclib.net/api/get";
 const LRCLIB_UA: &str = concat!("Tubefast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
 const LRCLIB_WAIT: Duration = Duration::from_secs(6);
-const LRCLIB_SOURCE: &str = "Source: lrclib.net";
+const LRCLIB_SEARCH_API: &str = "https://lrclib.net/api/search";
+const CAPTIONS_KEPT: usize = 8;
 pub const PAUSE: &str = "♪";
 const AAC_ITAG: u64 = 140;
 const OPUS_ITAG: u64 = 251;
@@ -284,6 +286,7 @@ pub struct Client {
     first_unauthorized: Mutex<Option<Instant>>,
     clients: Mutex<Clients>,
     clients_checked: Mutex<Option<Instant>>,
+    captions: Mutex<VecDeque<(String, Option<Captions>)>>,
 }
 
 impl Client {
@@ -302,6 +305,7 @@ impl Client {
             first_unauthorized: Mutex::default(),
             clients: Mutex::new(Clients::parse(BUNDLED_CLIENTS).expect("the bundled clients.json should be complete")),
             clients_checked: Mutex::new(None),
+            captions: Mutex::default(),
         }
     }
 
@@ -682,34 +686,77 @@ impl Client {
         if matches!(&known, Ok(Some(lyrics)) if lyrics.synced) {
             return known;
         }
-        match self.lrclib_lyrics(song, seconds) {
-            Some(found) if found.synced || !matches!(known, Ok(Some(_))) => Ok(Some(found)),
-            _ => known,
+        let seconds = match seconds {
+            0 => self.stream(&song.video_id).map_or(0, |stream| stream.duration_ms / 1000),
+            played => played,
+        };
+        let wanted = Wanted::of(song, seconds);
+        let mut words = None;
+        let tries: [&dyn Fn() -> Option<Lyrics>; 4] = [
+            &|| self.exact_lyrics(song, seconds),
+            &|| self.search_lyrics(&wanted, &[("track_name", &wanted.title), ("artist_name", &wanted.artist)]),
+            &|| self.search_lyrics(&wanted, &[("q", &format!("{} {}", wanted.title, wanted.artist))]),
+            &|| self.caption_lyrics(&song.video_id),
+        ];
+        for find in tries {
+            match find() {
+                Some(found) if found.synced => return Ok(Some(found)),
+                Some(found) => words = words.or(Some(found)),
+                None => {}
+            }
+        }
+        match (known, words) {
+            (Ok(None) | Err(_), Some(words)) => Ok(Some(words)),
+            (known, _) => known,
         }
     }
 
-    fn lrclib_lyrics(&self, song: &Item, seconds: u64) -> Option<Lyrics> {
-        let seconds = match seconds {
-            0 => self.stream(&song.video_id).ok()?.duration_ms / 1000,
-            played => played,
-        };
-        let artist = match song.artists.first() {
-            Some((name, _)) => name,
-            None => song.subtitle.split(" • ").next()?,
-        };
-        let request = self
-            .agent
-            .get(LRCLIB_API)
-            .set("User-Agent", LRCLIB_UA)
-            .timeout(LRCLIB_WAIT)
-            .query("track_name", &song.title)
-            .query("artist_name", artist)
-            .query("duration", &seconds.to_string());
+    fn ask_lrclib(&self, api: &str, about: &[(&str, &str)]) -> Option<Value> {
+        let request = self.agent.get(api).set("User-Agent", LRCLIB_UA).timeout(LRCLIB_WAIT);
+        let request = about.iter().fold(request, |request, (name, value)| request.query(name, value));
         let found = request.clone().call().or_else(|refused| match refused {
             ureq::Error::Status(500.., _) => request.call(),
             other => Err(other),
         });
-        lrclib_lyrics(&found.ok()?.into_json().ok()?)
+        found.ok()?.into_json().ok()
+    }
+
+    fn exact_lyrics(&self, song: &Item, seconds: u64) -> Option<Lyrics> {
+        let artist = match song.artists.first() {
+            Some((name, _)) => name,
+            None => song.subtitle.split(" • ").next()?,
+        };
+        let length = seconds.to_string();
+        let about = [("track_name", song.title.as_str()), ("artist_name", artist), ("duration", &length)];
+        finder::from_lrclib(&self.ask_lrclib(LRCLIB_API, &about)?)
+    }
+
+    fn search_lyrics(&self, wanted: &Wanted, about: &[(&str, &str)]) -> Option<Lyrics> {
+        wanted.best_of(&self.ask_lrclib(LRCLIB_SEARCH_API, about)?)
+    }
+
+    fn caption_lyrics(&self, video_id: &str) -> Option<Lyrics> {
+        let known = || {
+            let captions = self.captions.lock().unwrap();
+            captions.iter().find(|(id, _)| id == video_id).map(|(_, found)| found.clone())
+        };
+        let captions = match known() {
+            Some(found) => found,
+            None => {
+                self.player(video_id, &|| true).ok()?;
+                known()?
+            }
+        }?;
+        captions.read(&self.agent.get(&captions.url).call().ok()?.into_json().ok()?)
+    }
+
+    fn note_captions(&self, video_id: &str, response: &Value) {
+        let mut captions = self.captions.lock().unwrap();
+        captions.retain(|(id, _)| id != video_id);
+        captions.push_back((video_id.to_owned(), finder::captions_of(response)));
+        if captions.len() > CAPTIONS_KEPT {
+            captions.pop_front();
+        }
     }
 
     fn youtube_lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, String> {
@@ -811,7 +858,11 @@ impl Client {
             .set("X-YouTube-Client-Version", &version)
             .set("X-Goog-Visitor-Id", &visitor);
         match request.send_json(body) {
-            Ok(response) if current() => read(response).map(Some),
+            Ok(response) if current() => {
+                let response = read(response)?;
+                self.note_captions(video_id, &response);
+                Ok(Some(response))
+            }
             Ok(_) => Ok(None),
             Err(_) if !current() => Ok(None),
             Err(ureq::Error::Status(code, _)) => Ok(Some(
@@ -980,23 +1031,6 @@ fn timed_lyrics(response: &Value) -> Option<Lyrics> {
         .collect();
     let source = find(response, "sourceMessage").and_then(Value::as_str).unwrap_or_default();
     (!lines.is_empty()).then(|| Lyrics::new(lines, true, source.to_owned()))
-}
-
-fn lrclib_lyrics(found: &Value) -> Option<Lyrics> {
-    let timed = found["syncedLyrics"].as_str().unwrap_or_default().lines().filter_map(|line| {
-        let (stamp, words) = line.strip_prefix('[')?.split_once(']')?;
-        let (minutes, seconds) = stamp.split_once(':')?;
-        let start = minutes.parse::<u64>().ok()? * 60_000 + (seconds.parse::<f64>().ok()? * 1000.0).round() as u64;
-        let words = Some(words.trim()).filter(|words| !words.is_empty());
-        Some((start, words.unwrap_or(PAUSE).to_owned()))
-    });
-    let mut lines: Vec<(u64, String)> = timed.collect();
-    let synced = !lines.is_empty();
-    if !synced {
-        let plain = found["plainLyrics"].as_str().unwrap_or_default();
-        lines = plain.lines().map(|line| (0, line.trim().to_owned())).collect();
-    }
-    (!lines.is_empty()).then(|| Lyrics::new(lines, synced, LRCLIB_SOURCE.to_owned()))
 }
 
 fn plain_lyrics(response: &Value) -> Option<Lyrics> {
@@ -1487,7 +1521,7 @@ fn tidy(it: &mut Item) {
 
 /// Drops the "(Official Video)" style noise from a song title and returns the
 /// featured artists it named separately, so the byline can carry them.
-fn clean_title(title: &str) -> (String, String) {
+pub fn clean_title(title: &str) -> (String, String) {
     let credit = |inner: &str| {
         let inner = inner.trim();
         let lower = inner.to_ascii_lowercase();
@@ -2030,7 +2064,7 @@ mod tests {
         let stamped =
             "[ar:Daft Punk]\n[00:31.48] Like the legend of the phoenix\n[01:05.5]\n[62:03.250] All ends with beginnings\nno time stamp";
         let timed = json!({ "plainLyrics": "ignored when there are time stamps", "syncedLyrics": stamped });
-        let lyrics = lrclib_lyrics(&timed).unwrap();
+        let lyrics = finder::from_lrclib(&timed).unwrap();
         let lines = [
             (31_480, "Like the legend of the phoenix"),
             (65_500, "♪"),
@@ -2041,15 +2075,15 @@ mod tests {
         assert_eq!(lyrics.source, "Source: lrclib.net");
 
         let plain = json!({ "plainLyrics": "First line\n\nSecond line", "syncedLyrics": null });
-        let lyrics = lrclib_lyrics(&plain).unwrap();
+        let lyrics = finder::from_lrclib(&plain).unwrap();
         let lines: Vec<&str> = lyrics.lines.iter().map(|(_, line)| line.as_str()).collect();
         assert_eq!(lines, ["First line", "", "Second line"]);
         assert!(!lyrics.synced);
         assert_eq!(
-            lrclib_lyrics(&json!({ "instrumental": true, "plainLyrics": null, "syncedLyrics": null })),
+            finder::from_lrclib(&json!({ "instrumental": true, "plainLyrics": null, "syncedLyrics": null })),
             None
         );
-        assert_eq!(lrclib_lyrics(&json!({ "code": 404, "name": "TrackNotFound" })), None);
+        assert_eq!(finder::from_lrclib(&json!({ "code": 404, "name": "TrackNotFound" })), None);
     }
 
     #[test]

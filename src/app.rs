@@ -1,9 +1,10 @@
 use crate::art::Art;
 use crate::auth;
-use crate::cache::{self, OwnHome, Store};
+use crate::cache::{self, OWN_LYRICS, OwnHome, Store};
 use crate::captions::Captions;
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
+use crate::finder;
 use crate::game::{Watch, Wishes};
 use crate::guard::{self, Part};
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
@@ -23,6 +24,7 @@ use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
 use crate::scene::Scenery;
 use crate::songs::Songs;
+use crate::tapping::Tapping;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
 use crate::ui;
@@ -60,6 +62,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(45 * 60);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
+const LONGEST_PASTE: usize = 30_000;
 const UNSEEN_TICK: Duration = Duration::from_secs(5);
 const COVERED_TICK: Duration = Duration::from_secs(30);
 const REST_AFTER: Duration = Duration::from_secs(5);
@@ -392,6 +395,12 @@ pub enum Action {
     ResetData,
     ResetPlugins,
     TryPopup,
+    TryLyrics,
+    PasteLyrics(String),
+    StartTapping,
+    TapLine,
+    UntapLine,
+    StopTapping,
     LeaveBeta,
     OpenRelease,
     CloseNotes,
@@ -511,6 +520,8 @@ pub struct App {
     game: Option<Watch>,
     remote: Option<Remote>,
     captions: Option<Captions>,
+    lyrics_accent: egui::Color32,
+    pub tapping: Option<Tapping>,
     pub effects: Arc<Controls>,
     window: isize,
     fitted: Option<egui::Vec2>,
@@ -708,6 +719,8 @@ impl App {
             game: None,
             remote: None,
             captions: None,
+            lyrics_accent: egui::Color32::WHITE,
+            tapping: None,
             effects,
             window: watched_window(cc),
             fitted: None,
@@ -973,7 +986,35 @@ impl App {
         });
     }
 
+    fn keep_own_lyrics(&mut self, video_id: String, lyrics: Lyrics) {
+        if let Some(disk) = self.disk.clone() {
+            let (video_id, lyrics) = (video_id.clone(), lyrics.clone());
+            std::thread::spawn(move || disk.write_lyrics(&video_id, Some(&lyrics)));
+        }
+        self.translation = None;
+        self.lyrics = Some((video_id, Words::Ready(lyrics)));
+    }
+
+    fn color_captions(&mut self) {
+        let cover = self.now_playing().and_then(|song| self.art.get(&self.ctx, &song.thumb, 64.0));
+        self.lyrics_accent = cover.map_or_else(ui::accent, |cover| cover.tint);
+        if let Some(captions) = &self.captions {
+            captions.dress(self.saved.plugins.lyrics_low, self.saved.plugins.lyrics_style, self.lyrics_accent);
+        }
+    }
+
     fn feed_captions(&mut self) {
+        let playing_now = self.now_playing().map(|song| song.video_id.as_str());
+        if self
+            .tapping
+            .as_ref()
+            .is_some_and(|tapping| Some(tapping.video_id.as_str()) != playing_now)
+        {
+            self.tapping = None;
+        }
+        if self.captions.as_ref().is_some_and(Captions::wanted) {
+            self.color_captions();
+        }
         let playing = self
             .saved
             .current
@@ -1974,7 +2015,7 @@ impl App {
             let captions = self
                 .captions
                 .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status()));
-            captions.set_low(plugins.lyrics_low);
+            captions.dress(plugins.lyrics_low, plugins.lyrics_style, self.lyrics_accent);
         } else {
             self.captions = None;
         }
@@ -2077,6 +2118,16 @@ impl App {
         let ctx_wants_keyboard = ctx.wants_keyboard_input();
         let free = !ctx_wants_keyboard && ctx.memory(|memory| memory.focused().is_none());
         ctx.input_mut(|input| {
+            if self.tapping.is_some() && !ctx_wants_keyboard {
+                let taps = input.count_and_consume_key(Modifiers::NONE, Key::Space);
+                out.extend((0..taps).map(|_| Action::TapLine));
+                if input.consume_key(Modifiers::NONE, Key::Backspace) {
+                    out.push(Action::UntapLine);
+                }
+                if input.consume_key(Modifiers::NONE, Key::Escape) {
+                    out.push(Action::StopTapping);
+                }
+            }
             if input.consume_key(Modifiers::COMMAND, Key::K)
                 || input.consume_key(Modifiers::COMMAND, Key::F)
                 || (free && input.consume_key(Modifiers::NONE, Key::Slash))
@@ -2268,6 +2319,45 @@ impl App {
                 };
                 self.pop_up(self.now_playing().unwrap_or(&sample), self.window);
             }
+            Action::TryLyrics => {
+                self.color_captions();
+                if let Some(captions) = &self.captions {
+                    captions.try_over(self.window);
+                }
+            }
+            Action::PasteLyrics(text) => {
+                let text: String = text.chars().take(LONGEST_PASTE).collect();
+                match (finder::from_text(&text, OWN_LYRICS), self.now_playing()) {
+                    (Some(lyrics), Some(song)) => self.keep_own_lyrics(song.video_id.clone(), lyrics),
+                    _ => self.offer("There are no lyrics to paste. Copy them first", None, NOTICE_TIME),
+                }
+            }
+            Action::StartTapping => {
+                let Some((video_id, Words::Ready(lyrics))) = &self.lyrics else {
+                    return;
+                };
+                self.tapping = Tapping::of(video_id, lyrics);
+                if self.tapping.is_some() {
+                    playback.press(Action::Seek(0));
+                    playback.press(Action::Pause(false));
+                }
+            }
+            Action::TapLine => {
+                let position = playback.player.position_ms();
+                let Some(tapping) = &mut self.tapping else { return };
+                if let Some(lyrics) = tapping.mark(position) {
+                    let video_id = tapping.video_id.clone();
+                    self.tapping = None;
+                    self.keep_own_lyrics(video_id, lyrics);
+                    self.offer("Lyrics timed and saved", None, NOTICE_TIME);
+                }
+            }
+            Action::UntapLine => {
+                if let Some(tapping) = &mut self.tapping {
+                    playback.press(Action::Seek(tapping.step_back()));
+                }
+            }
+            Action::StopTapping => self.tapping = None,
             Action::ResetPlugins => {
                 let before = self.saved.plugins.clone();
                 self.apply(Action::Plugins(before.reset()), playback);
@@ -3143,6 +3233,8 @@ impl App {
             game: None,
             remote: None,
             captions: None,
+            lyrics_accent: egui::Color32::WHITE,
+            tapping: None,
             effects,
             window: 0,
             fitted: None,
@@ -3587,6 +3679,40 @@ mod tests {
         assert!((percent(&app) - 1.0).abs() < 1e-3);
         app.act(Action::VolumePercent(200));
         assert_eq!(app.saved.volume, 1.0);
+    }
+
+    #[test]
+    fn pasted_lyrics_can_be_timed_by_tapping_and_follow_the_song() {
+        let mut app = App::offline(Saved::default(), None);
+        app.act(Action::PasteLyrics("one".to_owned()));
+        assert!(app.lyrics.is_none() && app.notice.is_some());
+        let song = |id: &str| Item {
+            video_id: id.to_owned(),
+            ..Item::default()
+        };
+        app.saved.queue = vec![song("a"), song("b")];
+        app.saved.current = Some(0);
+        app.act(Action::PasteLyrics("one\n\ntwo\n".to_owned()));
+        let timed = |app: &App| match &app.lyrics {
+            Some((id, Words::Ready(lyrics))) => (id.clone(), lyrics.synced),
+            _ => panic!("no lyrics"),
+        };
+        assert_eq!(timed(&app), ("a".to_owned(), false));
+        app.act(Action::StartTapping);
+        app.act(Action::TapLine);
+        app.act(Action::UntapLine);
+        app.act(Action::TapLine);
+        assert!(app.tapping.is_some());
+        app.act(Action::TapLine);
+        assert!(app.tapping.is_none());
+        assert_eq!(timed(&app), ("a".to_owned(), true));
+        app.act(Action::PasteLyrics("[00:01.00] one".to_owned()));
+        assert!(timed(&app).1);
+        app.act(Action::PasteLyrics("one".to_owned()));
+        app.act(Action::StartTapping);
+        app.saved.current = Some(1);
+        app.feed_captions();
+        assert!(app.tapping.is_none());
     }
 
     #[test]

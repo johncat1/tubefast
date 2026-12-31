@@ -18,6 +18,8 @@ const LIBRARY_FILE: &str = "library.json";
 const PRIVATE_SCHEMA: u32 = 1;
 const PRIVATE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 const LYRICS_LIMIT_BYTES: u64 = 50 * 1024 * 1024;
+pub const OWN_LYRICS: &str = "Added by you";
+const LYRICS_SEARCH: u32 = 2;
 const LYRICS_RECHECK: Duration = Duration::from_secs(7 * 24 * 3600);
 const ART_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 const HOME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
@@ -40,6 +42,8 @@ pub struct KeptLyrics {
     lines: Vec<(u64, String)>,
     synced: bool,
     source: String,
+    #[serde(default)]
+    search: u32,
 }
 
 impl KeptLyrics {
@@ -49,11 +53,12 @@ impl KeptLyrics {
             lines: found.map(|lyrics| lyrics.lines.clone()).unwrap_or_default(),
             synced: found.is_some_and(|lyrics| lyrics.synced),
             source: found.map(|lyrics| lyrics.source.clone()).unwrap_or_default(),
+            search: LYRICS_SEARCH,
         }
     }
 
     pub fn settled(&self) -> bool {
-        self.synced || age_of(self.saved_at) < LYRICS_RECHECK
+        self.synced || self.source == OWN_LYRICS || self.search == LYRICS_SEARCH && age_of(self.saved_at) < LYRICS_RECHECK
     }
 
     pub fn lyrics(self) -> Option<Lyrics> {
@@ -568,6 +573,25 @@ mod tests {
         store.write_lyrics("b", None);
         let missing = store.read_lyrics("b").unwrap();
         assert!(missing.settled() && missing.lyrics().is_none());
+    }
+
+    #[test]
+    fn songs_without_lyrics_are_asked_for_again_once_the_search_is_better() {
+        let store = store("lyrics-search", ART_LIMIT_BYTES);
+        store
+            .lyrics
+            .write("old", br#"{"saved_at":9999999999,"lines":[],"synced":false,"source":""}"#);
+        assert!(!store.read_lyrics("old").unwrap().settled());
+        store.write_lyrics("old", None);
+        assert!(store.read_lyrics("old").unwrap().settled());
+        let own = Lyrics {
+            source: OWN_LYRICS.to_owned(),
+            ..words("la", false)
+        };
+        store.write_lyrics("own", Some(&own));
+        let mut kept = store.read_lyrics("own").unwrap();
+        kept.saved_at = 0;
+        assert!(kept.settled());
     }
 
     #[test]

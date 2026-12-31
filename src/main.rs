@@ -9,6 +9,7 @@ mod captions;
 mod deal;
 mod discord;
 mod effects;
+mod finder;
 mod game;
 mod guard;
 mod hotkeys;
@@ -37,6 +38,9 @@ mod scale;
 mod scene;
 mod sight;
 mod songs;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod stage;
+mod tapping;
 mod translate;
 mod tray;
 mod ui;

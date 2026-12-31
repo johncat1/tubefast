@@ -259,8 +259,8 @@ pub mod native {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetForegroundWindow, MSG,
         MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity,
-        ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
+        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows_sys::core::w;
 
@@ -290,13 +290,26 @@ pub mod native {
         canvas: HDC,
         bitmap: HBITMAP,
         size: SIZE,
+        drawn: *mut [u8; 4],
     }
 
     impl Sheet {
         pub fn new(card: &Card) -> Option<Self> {
+            let mut sheet = Self::blank(card.size)?;
+            for (to, from) in sheet.pixels().iter_mut().zip(&card.pixels) {
+                *to = [from.b(), from.g(), from.r(), from.a()];
+            }
+            Some(sheet)
+        }
+
+        pub fn pixels(&mut self) -> &mut [[u8; 4]] {
+            unsafe { std::slice::from_raw_parts_mut(self.drawn, self.size.cx as usize * self.size.cy as usize) }
+        }
+
+        pub fn blank(size: [usize; 2]) -> Option<Self> {
             let size = SIZE {
-                cx: card.size[0] as i32,
-                cy: card.size[1] as i32,
+                cx: size[0] as i32,
+                cy: size[1] as i32,
             };
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -344,13 +357,10 @@ pub mod native {
                     canvas,
                     bitmap,
                     size,
+                    drawn: pixels.cast(),
                 };
                 if bitmap.is_null() || pixels.is_null() {
                     return None;
-                }
-                let target = std::slice::from_raw_parts_mut(pixels.cast::<[u8; 4]>(), card.pixels.len());
-                for (to, from) in target.iter_mut().zip(&card.pixels) {
-                    *to = [from.b(), from.g(), from.r(), from.a()];
                 }
                 SelectObject(canvas, bitmap);
                 Some(sheet)
@@ -381,6 +391,39 @@ pub mod native {
                     ULW_ALPHA,
                 ) != 0
             }
+        }
+
+        pub fn place_part(&self, left: f32, top: f32, part: Option<[usize; 4]>) -> bool {
+            let at = POINT {
+                x: left as i32,
+                y: top as i32,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let part = part.map(|[left, top, right, bottom]| RECT {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            });
+            let from = POINT::default();
+            let update = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: null_mut(),
+                pptDst: &at,
+                psize: &self.size,
+                hdcSrc: self.canvas,
+                pptSrc: &from,
+                crKey: 0,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: part.as_ref().map_or(null(), std::ptr::from_ref),
+            };
+            unsafe { UpdateLayeredWindowIndirect(self.window, &update) != 0 }
         }
 
         pub fn keep_out_of_captures(&self) -> bool {

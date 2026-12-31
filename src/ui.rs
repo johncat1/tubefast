@@ -20,6 +20,7 @@ use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
 use crate::songs::LIMITS;
+use crate::tapping::Tapping;
 use crate::translate;
 use crate::ytm::{Item, Layout, Section};
 use crate::{APP_NAME, VERSION};
@@ -128,6 +129,7 @@ const PRESS_IN: f32 = 0.07;
 const PRESS_OUT: f32 = 0.12;
 const LYRIC_SIZE: f32 = 24.0;
 const LYRIC_DIM: f32 = 0.5;
+const PASTE_WIDTH: f32 = 138.0;
 const LYRIC_FADE: f32 = 64.0;
 const PAGE_FADE: f64 = 0.12;
 const SETTINGS_WIDTH: f32 = 640.0;
@@ -292,6 +294,10 @@ const STYLE_ORDER: [usize; THEMES.len()] = [0, 2, 3, 1];
 
 static STILL: AtomicBool = AtomicBool::new(false);
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn accent() -> Color32 {
+    theme().accent
+}
 
 fn theme() -> &'static Theme {
     static ALL: [Theme; THEMES.len()] = THEMES;
@@ -5269,10 +5275,32 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             _ => "The line being sung floats over Roblox",
         },
         part: Some(Part::Lyrics),
-        rows: 1,
+        rows: 3,
     };
-    let low = &mut next.lyrics_low;
+    let (low, style, shown) = (&mut next.lyrics_low, &mut next.lyrics_style, now.game_lyrics);
     lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
+        let options: Vec<Choice> = crate::stage::STYLES
+            .iter()
+            .enumerate()
+            .map(|(index, text)| Choice {
+                text,
+                allowed: true,
+                lit: usize::from(*style) == index,
+            })
+            .collect();
+        if let Some(index) = choice_row(ui, size, icon::MAGIC_WAND, "Style", 66.0, &options, "") {
+            *style = index as u8;
+        }
+        note_row(
+            ui,
+            size,
+            icon::PLAY_CIRCLE,
+            if shown { "See it over this window" } else { "Turn it on to see it" },
+        );
+        let at = pos2(ui.min_rect().right() - 14.0, ui.min_rect().bottom() - size.y / 2.0);
+        if shown && text_button(ui, at, Id::new("try-lyrics"), "Try it").clicked() {
+            out.push(Action::TryLyrics);
+        }
         *low ^= switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low);
     });
     let weather = Plug {
@@ -7196,6 +7224,70 @@ fn lyric_heights_key(track: Option<&str>, width: i32, romanized: bool, translate
     Id::new(("lyrics-heights", track, width, romanized, translated_into, lines))
 }
 
+fn paste_button(ui: &Ui, at: Pos2, primary: bool, out: &mut Vec<Action>) {
+    if pill(ui, at, Id::new("paste-lyrics"), icon::CLIPBOARD_TEXT, "Paste lyrics", primary).clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    if ui.memory(|memory| memory.focused().is_none()) {
+        let pasted = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        out.extend(pasted.map(Action::PasteLyrics));
+    }
+}
+
+fn tapping_view(app: &App, ui: &mut Ui, tapping: &Tapping, out: &mut Vec<Action>) {
+    let width = ui.available_width();
+    let next = tapping.next();
+    paragraph(
+        ui,
+        "Press Space the moment each line starts. Backspace takes the last one back.",
+        sans(13.5),
+        MUTED,
+        3,
+    );
+    ui.add_space(14.0);
+    let (row, _) = ui.allocate_exact_size(vec2(width, PILL_HEIGHT), Sense::hover());
+    let at = pos2(row.left(), row.center().y);
+    let tap = pill(ui, row.min, Id::new("tap-line"), icon::MUSIC_NOTE, "Now", true);
+    if tap.clicked() {
+        out.push(Action::TapLine);
+    }
+    if text_button(ui, pos2(row.right() - 10.0, at.y), Id::new("stop-tapping"), "Stop").clicked() {
+        out.push(Action::StopTapping);
+    }
+    let count = format!("{} of {}", next + 1, tapping.lines.len());
+    label(
+        ui,
+        pos2(tap.rect.right() + 14.0, at.y),
+        Align2::LEFT_CENTER,
+        &count,
+        medium(13.0),
+        MUTED,
+        90.0,
+    );
+    ui.add_space(16.0);
+    let first = next.saturating_sub(1);
+    for (index, line) in tapping.lines.iter().enumerate().skip(first).take(6) {
+        let share = match index.cmp(&next) {
+            std::cmp::Ordering::Less => 0.28,
+            std::cmp::Ordering::Equal => 1.0,
+            std::cmp::Ordering::Greater => 0.5 - 0.07 * (index - next) as f32,
+        };
+        let lit = ui.ctx().animate_value_with_time(Id::new(("tapped", index)), share, 0.18);
+        let galley = fit(ui, line, bold(LYRIC_SIZE), theme().text, width, 3);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 14.0), Sense::hover());
+        let ink = theme().text.gamma_multiply(lit);
+        ui.painter().galley_with_override_text_color(rect.min + vec2(0.0, 7.0), galley, ink);
+    }
+    if app.playing() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
 fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let lyrics = match app.lyrics.as_ref().map(|(_, words)| words) {
         Some(Words::Ready(lyrics)) => lyrics,
@@ -7204,8 +7296,10 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
                 ui,
                 icon::SUBTITLES,
                 "No lyrics for this song",
-                "YouTube Music and lrclib do not have them yet.",
+                "Copy them from anywhere, then paste them here.",
             );
+            let at = pos2(ui.max_rect().center().x - PASTE_WIDTH / 2.0, ui.cursor().top() + 28.0);
+            paste_button(ui, at, true, out);
             return;
         }
         Some(Words::Failed) => {
@@ -7224,6 +7318,20 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             return;
         }
     };
+    if let Some(tapping) = &app.tapping {
+        tapping_view(app, ui, tapping, out);
+        return;
+    }
+    if !lyrics.synced {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PILL_HEIGHT + 16.0), Sense::hover());
+        let at = row.min;
+        let time = pill(ui, at, Id::new("time-lyrics"), icon::TIMER, "Time them", true);
+        describe(&time, "Tap along once and these lyrics follow the song from then on");
+        if time.clicked() {
+            out.push(Action::StartTapping);
+        }
+        paste_button(ui, pos2(time.rect.right() + 10.0, at.y), false, out);
+    }
     let position = app.player.position_ms();
     let sung = lyrics
         .synced
