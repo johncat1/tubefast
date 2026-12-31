@@ -12,6 +12,7 @@ mod effects;
 mod game;
 mod guard;
 mod hotkeys;
+mod icons;
 mod library;
 mod links;
 mod media;

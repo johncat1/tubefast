@@ -7,6 +7,7 @@ use crate::discord::Headline;
 use crate::effects::BANDS;
 use crate::guard::{self, Part};
 use crate::hotkeys::{self, Command};
+use crate::icons as icon;
 use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH,
     SIDEBAR_WIDTH_DEFAULT, SidebarMode, SidebarSlot, usable_sidebar_width,
@@ -30,7 +31,6 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Id, Key, Margin, Pos2, Rect,
     Response, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
-use egui_phosphor::regular as icon;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -479,10 +479,10 @@ pub fn install(ctx: &egui::Context) {
     }
     fonts
         .font_data
-        .insert("phosphor".to_owned(), Arc::new(egui_phosphor::Variant::Regular.font_data()));
+        .insert("phosphor".to_owned(), Arc::new(FontData::from_static(icon::REGULAR)));
     fonts
         .font_data
-        .insert("phosphor-fill".to_owned(), Arc::new(egui_phosphor::Variant::Fill.font_data()));
+        .insert("phosphor-fill".to_owned(), Arc::new(FontData::from_static(icon::FILLED)));
     let system: &[_] = if cfg!(target_os = "macos") {
         &[
             ("segoe", "SFNS.ttf"),
