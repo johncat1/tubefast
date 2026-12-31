@@ -2281,7 +2281,7 @@ impl App {
         self.effects.set_weather(rain, waves);
         playback.set_smart_shuffle(plugins.smart_shuffle);
         playback.player.set_crossfade(plugins.crossfade_length());
-        playback.player.set_dj(plugins.dj);
+        playback.player.set_dj(plugins.dj_length());
         let wear = captions::Wear {
             look: plugins.lyrics_look,
             size: plugins.lyrics_size,

@@ -5,6 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CROSSFADE_LONGEST: f32 = 10.0;
 const USUAL_LYRICS_SIZE: f32 = 0.33;
+pub const DJ_SHORTEST: f32 = 6.0;
+pub const DJ_LONGEST: f32 = 14.0;
 const CROSSFADE_SHORTEST: f32 = 1.0;
 const NIGHTCORE_SLOWEST: f32 = 1.1;
 const NIGHTCORE_FASTEST: f32 = 1.4;
@@ -50,6 +52,7 @@ pub struct Plugins {
     pub crossfade: bool,
     pub crossfade_seconds: f32,
     pub dj: bool,
+    pub dj_seconds: f32,
     pub weather: bool,
     pub rain: f32,
     pub waves: f32,
@@ -89,6 +92,7 @@ impl Default for Plugins {
             crossfade: false,
             crossfade_seconds: 4.0,
             dj: false,
+            dj_seconds: 10.0,
             weather: false,
             rain: 0.5,
             waves: 0.35,
@@ -137,6 +141,11 @@ impl Plugins {
             self.crossfade_seconds.clamp(CROSSFADE_SHORTEST, CROSSFADE_LONGEST).round()
         } else {
             usual.crossfade_seconds
+        };
+        self.dj_seconds = if self.dj_seconds.is_finite() {
+            self.dj_seconds.clamp(DJ_SHORTEST, DJ_LONGEST).round()
+        } else {
+            usual.dj_seconds
         };
         self
     }
@@ -194,6 +203,14 @@ impl Plugins {
             slowed: !self.slowed && !self.nightcore,
             nightcore: self.slowed,
             ..self.clone()
+        }
+    }
+
+    pub fn dj_length(&self) -> Duration {
+        if self.dj {
+            Duration::from_secs_f32(self.dj_seconds)
+        } else {
+            Duration::ZERO
         }
     }
 

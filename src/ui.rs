@@ -18,7 +18,7 @@ use crate::network::Network;
 use crate::overlay_wayland;
 use crate::pins;
 use crate::playback::{Sleep, SleepChoice};
-use crate::plugins::{CROSSFADE_LONGEST, Plugins};
+use crate::plugins::{CROSSFADE_LONGEST, DJ_LONGEST, DJ_SHORTEST, Plugins};
 use crate::popup;
 use crate::scale;
 use crate::scene::{self, Scene};
@@ -5352,9 +5352,23 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         symbol: icon::DISC,
         text: "Mixes each song into the next on the beat",
         part: None,
-        rows: 0,
+        rows: 1,
     };
-    dj.show(ui, &mut next.dj, |_, _| {});
+    let seconds = &mut next.dj_seconds;
+    dj.show(ui, &mut next.dj, |ui, size| {
+        let steps = DJ_LONGEST - DJ_SHORTEST;
+        let shown = format!("{seconds:.0} sec");
+        if let Some(fraction) = amount_row(
+            ui,
+            size,
+            icon::TIMER,
+            "Mix length",
+            ((*seconds - DJ_SHORTEST) / steps, &shown),
+            true,
+        ) {
+            *seconds = (DJ_SHORTEST + fraction * steps).round();
+        }
+    });
     let crossfade = Plug {
         title: "Crossfade",
         symbol: icon::INTERSECT,

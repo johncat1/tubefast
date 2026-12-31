@@ -22,21 +22,33 @@ const KIN: [(f64, f64); 7] = [
 ];
 const STEADY_WITHIN: f64 = 0.09;
 const AUDIBLE: f32 = 0.16;
-const FARTHEST_SPEED: f64 = 0.1;
-const LONGEST_MIX: f64 = 10.0;
+const FARTHEST_SPEED: f64 = 0.11;
 const SHORTEST_GLIDE: f64 = 1.5;
-const GLIDE: f64 = 5.0;
-const CUT_BEATS: f64 = 4.0;
-const PLAIN_MIX: f64 = 6.0;
+const GLIDE: f64 = 7.0;
+const BAR: usize = 4;
+const MOST_BARS: usize = 12;
+const SHORTEST_LOCKED: f64 = 3.5;
+const LONGER_BY: f64 = 2.5;
 const SHORTEST_MIX: f64 = 0.5;
+const LOCKED_BASS: [f32; 2] = [0.28, 0.72];
+const LOOSE_BASS: [f32; 2] = [0.18, 0.52];
+const BASS_ROUNDNESS: f32 = 0.75;
 const WHOLE_BEAT: f32 = 0.12;
 const BASS_HZ: f32 = 180.0;
 const TAPS: usize = 16;
 const PHASES: usize = 512;
 
-pub const TAIL_MS: u64 = 14_000;
 pub const LISTEN_MS: u64 = 40_000;
-pub const OPENING_MS: u64 = 12_000;
+const ROOM_BEFORE_MS: u64 = 10_000;
+const ROOM_AFTER_MS: u64 = 3_000;
+
+pub fn tail_ms(wish_ms: u64) -> u64 {
+    wish_ms + ROOM_BEFORE_MS
+}
+
+pub fn opening_ms(wish_ms: u64) -> u64 {
+    wish_ms + ROOM_AFTER_MS
+}
 
 #[derive(Clone, Copy)]
 struct OnePole {
@@ -313,14 +325,33 @@ pub struct Meeting {
     pub leave: f64,
     pub speed: f64,
     pub lasts: f64,
+    pub locked: bool,
 }
 
-pub fn meet(old: &Ear, tail: f64, arriving: Option<&Opening>) -> Meeting {
+fn phrases(period: f64, wish: f64) -> Vec<f64> {
+    let awkward = |bars: usize| match bars % 4 {
+        0 => 0.0,
+        2 => 0.3,
+        _ => 2.0,
+    };
+    let cost = |bars: usize| {
+        let off = (bars * BAR) as f64 * period - wish;
+        awkward(bars) + if off > 0.0 { off * 0.7 } else { -off }
+    };
+    let mut bars: Vec<usize> = (1..=MOST_BARS)
+        .filter(|bars| (SHORTEST_LOCKED..=wish + LONGER_BY).contains(&((bars * BAR) as f64 * period)))
+        .collect();
+    bars.sort_by(|one, other| cost(*one).total_cmp(&cost(*other)));
+    bars.into_iter().map(|bars| (bars * BAR) as f64 * period).collect()
+}
+
+pub fn meet(old: &Ear, tail: f64, arriving: Option<&Opening>, wish: f64) -> Meeting {
     let end = old.audible_end();
     let plain = Meeting {
-        leave: (end - PLAIN_MIX).max(tail),
+        leave: (end - wish).max(tail),
         speed: 1.0,
-        lasts: PLAIN_MIX.min((end - tail).max(SHORTEST_MIX)),
+        lasts: wish.min((end - tail).max(SHORTEST_MIX)),
+        locked: false,
     };
     let (Some(leaving), Some(opening)) = (old.beat(end), arriving) else {
         return plain;
@@ -333,7 +364,7 @@ pub fn meet(old: &Ear, tail: f64, arriving: Option<&Opening>) -> Meeting {
         .min_by(|one, other| one.ln().abs().total_cmp(&other.ln().abs()))
         .unwrap_or(1.0);
     let hits = old.hits(0, usize::MAX);
-    let best_of = |step: f64, speed: f64, lasts: f64, earliest: f64| {
+    let best_of = |step: f64, speed: f64, lasts: f64, earliest: f64, locked: bool| {
         let latest = ((end - lasts * speed + new.first * speed - leaving.first) / step * 2.0).floor() as i64;
         (0..8)
             .map(|back| latest - back)
@@ -344,20 +375,27 @@ pub fn meet(old: &Ear, tail: f64, arriving: Option<&Opening>) -> Meeting {
                 (agreement(&hits, &opening.hits, leave, speed, lasts) + whole, leave)
             })
             .max_by(|one, other| one.0.total_cmp(&other.0))
-            .map(|(_, leave)| Meeting { leave, speed, lasts })
+            .map(|(_, leave)| Meeting {
+                leave,
+                speed,
+                lasts,
+                locked,
+            })
     };
     let matched = || {
-        [16.0, 8.0]
-            .map(|beats| beats * new.period)
+        phrases(new.period, wish)
             .into_iter()
-            .filter(|lasts| *lasts <= LONGEST_MIX)
-            .find_map(|lasts| best_of(new.period * speed, speed, lasts, tail + SHORTEST_GLIDE))
+            .find_map(|lasts| best_of(new.period * speed, speed, lasts, tail + SHORTEST_GLIDE, true))
     };
-    let cut = || best_of(leaving.period, 1.0, CUT_BEATS * leaving.period, tail);
+    let loose = || {
+        [1.0, 0.75, 0.5]
+            .into_iter()
+            .find_map(|share| best_of(leaving.period, 1.0, wish * share, tail, false))
+    };
     (speed.ln().abs() <= FARTHEST_SPEED)
         .then(matched)
         .flatten()
-        .or_else(cut)
+        .or_else(loose)
         .unwrap_or(plain)
 }
 
@@ -434,14 +472,16 @@ impl Stretcher {
 pub struct Desk {
     arriving: Vec<OnePole>,
     leaving: Vec<OnePole>,
+    bass: [f32; 2],
 }
 
 impl Desk {
-    pub fn new(channels: usize, rate: u32) -> Self {
+    pub fn new(channels: usize, rate: u32, locked: bool) -> Self {
         let filter = vec![OnePole::new(BASS_HZ, rate); channels];
         Self {
             arriving: filter.clone(),
             leaving: filter,
+            bass: if locked { LOCKED_BASS } else { LOOSE_BASS },
         }
     }
 
@@ -451,10 +491,12 @@ impl Desk {
             share * share * (3.0 - 2.0 * share)
         };
         let turn = std::f32::consts::FRAC_PI_2;
-        let (rising, falling) = ((ease(0.0, 0.7) * turn).sin(), (ease(0.3, 1.0) * turn).cos());
-        let bass = ease(0.46, 0.54);
+        let blend = (progress + ease(0.0, 1.0)) / 2.0 * turn;
+        let (rising, falling) = (blend.sin(), blend.cos());
+        let bass = ease(self.bass[0], self.bass[1]);
+        let (new_bass, old_bass) = (bass.powf(BASS_ROUNDNESS), (1.0 - bass).powf(BASS_ROUNDNESS));
         let (new_low, old_low) = (self.arriving[side].step(arriving), self.leaving[side].step(leaving));
-        (arriving - new_low * (1.0 - bass)) * rising.max(bass) + (leaving - old_low * bass) * falling
+        (arriving - new_low) * rising + new_low * new_bass + (leaving - old_low) * falling + old_low * old_bass
     }
 }
 
@@ -514,20 +556,62 @@ mod tests {
         let ear = listen(&song);
         assert!((29.0..30.6).contains(&ear.audible_end()));
         let opening = listen(&drums(124.0, 0.0, 12.0)).opening().unwrap();
-        let meeting = meet(&ear, 22.0, Some(&opening));
+        let meeting = meet(&ear, 16.0, Some(&opening), 10.0);
         assert!(
-            meeting.leave >= 22.0 && meeting.leave + meeting.lasts * meeting.speed < 30.7,
+            meeting.locked
+                && (8.0..=12.5).contains(&meeting.lasts)
+                && meeting.leave >= 16.0
+                && meeting.leave + meeting.lasts * meeting.speed < 30.7,
             "{meeting:?}"
         );
         assert!((meeting.speed - 124.0 / 120.0).abs() < 0.003);
     }
 
     #[test]
-    fn songs_too_far_apart_in_speed_are_swapped_quickly_without_bending_them() {
+    fn songs_too_far_apart_in_speed_still_get_a_long_blend_without_bending_them() {
         let opening = listen(&drums(135.0, 0.1, 12.0)).opening().unwrap();
-        let meeting = meet(&listen(&drums(95.0, 0.0, 40.0)), 26.0, Some(&opening));
-        assert_eq!(meeting.speed, 1.0);
-        assert!(meeting.lasts < 3.0);
+        for wish in [6.0, 10.0, 14.0] {
+            let meeting = meet(&listen(&drums(95.0, 0.0, 40.0)), 40.0 - wish - 10.0, Some(&opening), wish);
+            assert_eq!((meeting.speed, meeting.lasts, meeting.locked), (1.0, wish, false));
+        }
+    }
+
+    #[test]
+    fn a_mix_is_whole_bars_close_to_the_length_you_asked_for() {
+        for bpm in [72.0, 90.0, 100.0, 120.0, 128.0, 140.0, 174.0] {
+            for wish in [6.0, 8.0, 10.0, 12.0, 14.0] {
+                let period = 60.0 / bpm;
+                let lasts = phrases(period, wish)[0];
+                assert!((lasts - wish).abs() <= LONGER_BY, "{bpm} {wish}: {lasts}");
+                let bars = lasts / period / BAR as f64;
+                assert!((bars - bars.round()).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn the_blend_stays_even_from_start_to_end() {
+        let mut seed = 5_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0 - 0.5
+        };
+        for locked in [true, false] {
+            let mut desk = Desk::new(1, RATE, locked);
+            let frames = RATE as usize * 10;
+            let mut parts = [0.0_f32; 20];
+            let mut usual = 0.0;
+            for frame in 0..frames {
+                let (new, old) = (noise(), noise());
+                let heard = desk.mix(0, new, old, frame as f32 / frames as f32);
+                parts[frame * 20 / frames] += heard * heard;
+                usual += old * old / 20.0;
+            }
+            for part in parts {
+                let decibels = 10.0 * (part / usual).log10();
+                assert!(decibels.abs() < 0.8, "{decibels}");
+            }
+        }
     }
 
     #[test]
@@ -544,7 +628,7 @@ mod tests {
 
     #[test]
     fn the_mix_starts_as_the_old_song_and_ends_as_the_new_one() {
-        let mut desk = Desk::new(1, RATE);
+        let mut desk = Desk::new(1, RATE, true);
         assert!((desk.mix(0, 0.4, 0.2, 0.0) - 0.2).abs() < 1e-6);
         assert!((desk.mix(0, 0.4, 0.2, 1.0) - 0.4).abs() < 1e-6);
     }

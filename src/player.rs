@@ -69,7 +69,7 @@ const SPLIT_FRAMES: usize = 960;
 const DAMAGED: &str = "This saved song is damaged";
 const MOST_DAMAGE: u32 = 3;
 const MOST_MISSING_MS: u64 = 5_000;
-const MISSED_MEETING_SECONDS: f64 = 1.5;
+const MISSED_MEETING_SECONDS: f64 = 4.0;
 
 fn retry_delay(retry: u32) -> Option<Duration> {
     (1..=LOAD_RETRIES).contains(&retry).then(|| Duration::from_secs(1 << (retry - 1)))
@@ -110,7 +110,7 @@ struct Shared {
     fading_out: AtomicBool,
     fade_ms: AtomicU32,
     crossfade_ms: AtomicU32,
-    dj: AtomicBool,
+    dj_ms: AtomicU32,
     tail: Mutex<Option<Tail>>,
     revision: AtomicU64,
     error: Mutex<Option<ytm::StreamError>>,
@@ -200,6 +200,7 @@ struct Tail {
 #[derive(Clone, Copy)]
 struct Appointment {
     lasts: f64,
+    locked: bool,
     revision: u64,
 }
 
@@ -224,7 +225,7 @@ struct Listening {
 }
 
 impl Listening {
-    fn arrange(self, tail: Tail, arriving: Option<&Opening>, revision: u64) -> (VecDeque<Chunk>, Tail) {
+    fn arrange(self, tail: Tail, arriving: Option<&Opening>, revision: u64, wish: f64) -> (VecDeque<Chunk>, Tail) {
         let alike = |chunk: &&Chunk| chunk.rate == self.ear.rate() && chunk.channels == tail.chunks[0].channels;
         let Some(first) = tail.chunks.front().filter(alike) else {
             return (VecDeque::new(), tail);
@@ -236,7 +237,7 @@ impl Listening {
             .flat_map(|chunk| chunk.samples.iter().copied())
             .collect();
         let (channels, rate) = (first.channels.max(1) as usize, f64::from(first.rate));
-        let meeting = mix::meet(&self.ear, self.tail_from, arriving);
+        let meeting = mix::meet(&self.ear, self.tail_from, arriving, wish);
         let leave = meeting.leave - self.tail_from;
         let stretcher = Stretcher::new();
         let (alone, at) = stretcher.glide(&samples, channels, first.rate, leave, meeting.speed);
@@ -247,11 +248,16 @@ impl Listening {
             chunks: split_sound(&together, first, leave_ms).collect(),
             meeting: Some(Appointment {
                 lasts: meeting.lasts,
+                locked: meeting.locked,
                 revision,
             }),
         };
         (split_sound(&alone, first, first.start_ms).collect(), tail)
     }
+}
+
+fn least_length(fade: u64, dj: bool) -> u64 {
+    if dj { 2 * fade } else { 3 * fade }
 }
 
 struct Blend {
@@ -283,7 +289,9 @@ impl Blend {
         };
         Some(Self {
             frames: (samples.len() / channels).min((longest * f64::from(rate)) as usize),
-            desk: (kept == Some(true)).then(|| Desk::new(channels, rate)),
+            desk: tail
+                .meeting
+                .map(|meeting| Desk::new(channels, rate, meeting.locked && kept == Some(true))),
             samples,
             channels,
             rate,
@@ -371,8 +379,8 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn decode(mut track: Track, gate: &Gate, dj: bool) -> Option<Self> {
-        let wanted_ms = if dj { mix::OPENING_MS } else { PREFIX_MS };
+    fn decode(mut track: Track, gate: &Gate, dj_ms: u64) -> Option<Self> {
+        let wanted_ms = if dj_ms > 0 { mix::opening_ms(dj_ms) } else { PREFIX_MS };
         let mut prefix = VecDeque::new();
         let mut buffered_us = 0;
         let mut drained = false;
@@ -393,7 +401,7 @@ impl Prepared {
                 Err(_) => return None,
             }
         }
-        let opening = prefix.front().filter(|_| dj).and_then(|first| {
+        let opening = prefix.front().filter(|_| dj_ms > 0).and_then(|first| {
             let mut ear = Ear::new(first.rate);
             for chunk in prefix.iter().filter(|chunk| chunk.rate == first.rate) {
                 ear.hear(&chunk.samples, chunk.channels as usize);
@@ -1463,7 +1471,7 @@ fn prepare_loop(jobs: Receiver<Job>, shared: Arc<Shared>, streams: Arc<dyn Strea
             .open(&job.video_id, 0, &gate)
             .ok()
             .flatten()
-            .and_then(|track| Prepared::decode(track, &gate, shared.dj.load(Relaxed)));
+            .and_then(|track| Prepared::decode(track, &gate, u64::from(shared.dj_ms.load(Relaxed))));
         let unwanted = shared.transition.lock().unwrap().publish(job.token, ready);
         drop(unwanted);
     }
@@ -2172,10 +2180,11 @@ fn decode_loop(
                     }
                 }
                 recovery.played(chunk.start_ms);
-                let dj = shared.dj.load(Relaxed);
+                let dj_ms = u64::from(shared.dj_ms.load(Relaxed));
+                let dj = dj_ms > 0;
                 let duration = playing.state.duration_ms.load(Relaxed);
                 let fade = if dj {
-                    mix::TAIL_MS
+                    mix::tail_ms(dj_ms)
                 } else {
                     shared.crossfade_ms.load(Relaxed) as u64
                 };
@@ -2187,13 +2196,13 @@ fn decode_loop(
                 }
                 let blending = fade > 0
                     && left <= fade
-                    && duration >= 3 * fade
+                    && duration >= least_length(fade, dj)
                     && playing.state.buffered.load(Relaxed) >= FULLY_BUFFERED
                     && shared.transition.lock().unwrap().plan.is_some();
                 if !dj || left > mix::LISTEN_MS || listening.as_ref().is_some_and(|heard| heard.epoch != epoch) {
                     listening = None;
                 }
-                if dj && left <= mix::LISTEN_MS && duration >= 3 * fade {
+                if dj && left <= mix::LISTEN_MS && duration >= least_length(fade, dj) {
                     let heard = listening.get_or_insert_with(|| Listening {
                         epoch,
                         ear: Ear::new(chunk.rate),
@@ -2230,12 +2239,13 @@ fn decode_loop(
                         meeting: None,
                     };
                     if let Some(heard) = listening.take().filter(|heard| heard.epoch == epoch) {
+                        let wish = f64::from(shared.dj_ms.load(Relaxed).max(1000)) / 1000.0;
                         let transition = shared.transition.lock().unwrap();
                         let token = transition.token(&shared, playing.generation, epoch);
                         let arriving = token.and_then(|token| transition.arriving(token));
                         let revision = shared.revision.load(Relaxed);
                         drop(transition);
-                        (outbox, ending) = heard.arrange(ending, arriving.as_deref(), revision);
+                        (outbox, ending) = heard.arrange(ending, arriving.as_deref(), revision, wish);
                     }
                     *shared.tail.lock().unwrap() = Some(ending);
                 }
@@ -2769,8 +2779,8 @@ impl Player {
         self.shared.crossfade_ms.store(over.as_millis() as u32, Relaxed);
     }
 
-    pub fn set_dj(&self, dj: bool) {
-        self.shared.dj.store(dj, Relaxed);
+    pub fn set_dj(&self, over: Duration) {
+        self.shared.dj_ms.store(over.as_millis() as u32, Relaxed);
     }
 
     pub fn forget_streams(&self) {
@@ -3423,7 +3433,7 @@ mod tests {
     fn mixing(songs: &[(&str, Song)]) -> (Player, Listener) {
         let shelf = Shelf::with(songs);
         let player = player(&shelf, || {});
-        player.set_dj(true);
+        player.set_dj(Duration::from_secs(10));
         let mut listener = Listener::of(&player);
         player.load(songs[0].0);
         player.pretend_to_play();
@@ -3490,7 +3500,7 @@ mod tests {
         assert_eq!(player.take_committed(), Some(1));
         assert!(heard[4800..].iter().all(|sample| (0.2..0.75).contains(sample)));
         let done = heard.iter().rposition(|sample| (sample - 0.25).abs() > 1e-3).unwrap();
-        assert!((40 * 48_000..45 * 48_000).contains(&done), "{done}");
+        assert!((38 * 48_000..45 * 48_000).contains(&done), "{done}");
     }
 
     #[test]
@@ -4636,7 +4646,7 @@ mod tests {
         for (seed, crossfade_ms, dj) in [(11_u32, 0, false), (23, 600, false), (47, 0, true)] {
             let (player, mut listener, _) = with_a_saved_song("presses", TONE, 2_000);
             player.set_crossfade(Duration::from_millis(crossfade_ms));
-            player.set_dj(dj);
+            player.set_dj(if dj { Duration::from_secs(10) } else { Duration::ZERO });
             player.load("streamed");
             player.pretend_to_play();
             let mut state = seed;
