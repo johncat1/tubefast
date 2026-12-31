@@ -366,7 +366,6 @@ fn share_link(item: &Item) -> String {
 pub enum Question {
     SignOut,
     ResetStats,
-    ClearSongs,
 }
 
 #[derive(Clone)]

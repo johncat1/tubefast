@@ -35,6 +35,9 @@ const FRUGAL_AHEAD_SECONDS: u64 = 30;
 const OPENING_SECONDS: u64 = 20;
 const OPENING_NEEDED_MS: u64 = 15_000;
 const MISSED_BELL: Duration = Duration::from_secs(1);
+const SEAM_MS: f32 = 2.5;
+const SEAM_CLOSED: f32 = 1e-4;
+const WIDEST_SEAM: f32 = 4.0;
 const PAUSED_POLL: Duration = Duration::from_millis(250);
 const PAUSED_POLL_LONGEST: Duration = Duration::from_secs(4);
 const FULLY_BUFFERED: u32 = 1000;
@@ -1619,6 +1622,50 @@ impl Meter {
     }
 }
 
+#[derive(Default)]
+struct Seam {
+    last: Vec<f32>,
+    gap: Vec<f32>,
+    fresh: usize,
+    side: usize,
+    calm: f32,
+}
+
+impl Seam {
+    fn open(&mut self, channels: u16, rate: u32) {
+        let channels = channels.max(1) as usize;
+        self.last.resize(channels, 0.0);
+        self.gap.resize(channels, 0.0);
+        self.gap.fill(0.0);
+        (self.fresh, self.side) = (channels, 0);
+        self.calm = (-1000.0 / (SEAM_MS * rate.max(1) as f32)).exp();
+    }
+
+    fn close(&mut self, sound: f32) -> f32 {
+        if self.last.is_empty() {
+            self.last.push(0.0);
+        }
+        let side = self.side % self.last.len();
+        self.side = side + 1;
+        if self.fresh > 0 {
+            self.fresh -= 1;
+            let gap = self.last[side] - sound;
+            self.gap[side] = if gap.abs() <= WIDEST_SEAM { gap } else { 0.0 };
+        }
+        let Some(gap) = self.gap.get_mut(side).filter(|gap| **gap != 0.0) else {
+            self.last[side] = sound;
+            return sound;
+        };
+        let smooth = sound + *gap;
+        *gap *= self.calm;
+        if gap.abs() < SEAM_CLOSED {
+            *gap = 0.0;
+        }
+        self.last[side] = smooth;
+        smooth
+    }
+}
+
 struct PcmSource {
     chunks: Chunks,
     ahead: VecDeque<Chunk>,
@@ -1642,6 +1689,8 @@ struct PcmSource {
     before_end: Option<Hook>,
     turn: u32,
     chunk_ms: f64,
+    seam: Seam,
+    joined: bool,
 }
 
 impl PcmSource {
@@ -1666,6 +1715,8 @@ impl PcmSource {
             blend: None,
             turn: 0,
             chunk_ms: 0.0,
+            seam: Seam::default(),
+            joined: false,
             shared,
             wake,
             #[cfg(test)]
@@ -1716,6 +1767,7 @@ impl PcmSource {
         };
         drop(transition);
         self.shared.ring_decoder();
+        self.joined = true;
         self.ahead = prefix;
         self.blend = self.take_tail(self.epoch).and_then(|tail| {
             let even = self.shared.even_volume.load(Relaxed);
@@ -1783,9 +1835,15 @@ impl PcmSource {
     }
 
     fn refill(&mut self) {
-        let was_silent = self.silent;
+        let (was_silent, was_in) = (self.silent, self.epoch);
         self.refill_samples();
         self.silent = self.starved.is_some();
+        let joined = std::mem::take(&mut self.joined) && !self.silent;
+        let cut_off = !was_silent && self.shared.epoch.load(Relaxed) != was_in;
+        let lands_inside = !self.silent && self.chunk_ms > 0.0 && (was_silent || was_in != self.epoch);
+        if !joined && (cut_off || lands_inside) {
+            self.seam.open(self.channels, self.rate);
+        }
         self.aim();
         if was_silent && !self.silent && !self.shared.fading_out.load(Relaxed) {
             self.level = self.target;
@@ -1909,6 +1967,7 @@ impl Iterator for PcmSource {
                 None => self.blend = None,
             }
         }
+        heard = self.seam.close(heard);
         if self.at >= self.samples.len() {
             self.look_ahead();
         }
@@ -4041,10 +4100,10 @@ mod tests {
         };
         assert!(queue(1000) && queue(2000));
         let mut first = open();
-        assert_eq!(first.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample == 0.5).count(), 4);
+        assert_eq!(first.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample > 0.0).count(), 2);
         drop(first);
         let mut second = open();
-        assert_eq!(second.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample == 0.5).count(), 4);
+        assert_eq!(second.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample > 0.0).count(), 2);
         assert_eq!(shared.position_ms.load(Relaxed), 2000);
         assert!(queue(3000));
     }
@@ -4110,6 +4169,28 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_never_ticks_and_a_songs_first_sample_is_untouched() {
+        let shared = Arc::new(Shared::default());
+        let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let mut source = PcmSource::new(Arc::new(Mutex::new(chunks)), shared.clone(), Arc::new(|| {}));
+        let tone = |epoch, start_ms, turned: f32| Chunk {
+            samples: (0..9_600).map(|at| ((at / 2) as f32 * 0.02 + turned).sin() * 0.8).collect(),
+            ..lone_chunk(epoch, start_ms)
+        };
+        pcm.try_send(tone(0, 0, 1.5)).unwrap();
+        let first = source.by_ref().nth(SILENCE_SAMPLES).unwrap();
+        assert_eq!(first, 1.5_f32.sin() * 0.8);
+        let epoch = bump_epoch(&shared.epoch, 0);
+        let mut heard: Vec<f32> = source.by_ref().take(9_600 + SILENCE_SAMPLES * 8).collect();
+        pcm.try_send(tone(epoch, 60_000, 1.5)).unwrap();
+        heard.extend(source.by_ref().take(9_600));
+        let left: Vec<f32> = heard.iter().skip(1).step_by(2).copied().collect();
+        let steepest = left.windows(2).map(|near| (near[1] - near[0]).abs()).fold(0.0, f32::max);
+        assert!(steepest < 0.03, "{steepest}");
+        assert!(left.iter().any(|sample| sample.abs() > 0.75));
+    }
+
+    #[test]
     fn recovery_drops_the_audio_already_queued() {
         let shared = Arc::new(Shared::default());
         let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
@@ -4120,7 +4201,7 @@ mod tests {
         let epoch = bump_epoch(&shared.epoch, 0);
         assert_eq!(epoch, 1);
         pcm.try_send(lone_chunk(epoch, 900)).unwrap();
-        assert_eq!(source.by_ref().take(SILENCE_SAMPLES * 2).filter(|sample| *sample == 0.5).count(), 4);
+        assert_eq!(source.by_ref().take(SILENCE_SAMPLES * 2).filter(|sample| *sample > 0.0).count(), 2);
         assert_eq!(shared.position_ms.load(Relaxed), 900);
     }
 

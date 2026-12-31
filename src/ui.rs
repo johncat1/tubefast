@@ -3957,7 +3957,7 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             row.width() - 140.0,
         );
         if !songs.nothing_to_clear() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
-            out.push(Action::Ask(Some(Question::ClearSongs)));
+            out.push(Action::ClearSongs);
         }
         ui.add_enabled_ui(limit > 0, |ui| {
             let text = format!("Keep my {} most replayed songs offline", crate::diary::REPLAYS_KEPT);
@@ -7816,17 +7816,6 @@ fn question_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             icon::ARROW_CLOCKWISE,
             "Start again",
             Action::ResetStats,
-        ),
-        Question::ClearSongs => (
-            "Clear the saved songs?",
-            if app.pins.is_empty() {
-                "Songs you play again are downloaded again, which uses data."
-            } else {
-                "Your pinned songs and top replays are cleared too. They come back slowly on Wi-Fi, up to 50 songs a day."
-            },
-            icon::MUSIC_NOTE,
-            "Clear",
-            Action::ClearSongs,
         ),
     };
     let frame = Frame::new()

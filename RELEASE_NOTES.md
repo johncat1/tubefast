@@ -10,3 +10,4 @@
 - Buttons and highlights can take their colour from the album cover, or pick your own under Settings
 - The Plugins page is grouped and shorter, and extra controls open only when something is on
 - Auto sound no longer cuts the music for a moment when you turn it on, and reverb, rain and waves fade in and out
+- Jumping around in a song no longer makes a tiny tick
