@@ -9,3 +9,4 @@
 - A ten-band equalizer with Bass Boost, Vocal Clarity and Late Night presets, remembered for each speaker or headphone
 - Buttons and highlights can take their colour from the album cover, or pick your own under Settings
 - The Plugins page is grouped and shorter, and extra controls open only when something is on
+- Auto sound no longer cuts the music for a moment when you turn it on, and reverb, rain and waves fade in and out

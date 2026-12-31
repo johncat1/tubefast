@@ -641,7 +641,11 @@ impl Client {
                 })
             });
             let home = (popular || personal).then(|| self.feed(home_order, pages, emit));
-            let finished = related.into_iter().chain(explore).map(|task| task.join().unwrap()).chain(home);
+            let finished = related
+                .into_iter()
+                .chain(explore)
+                .map(|task| task.join().unwrap_or_else(|_| Err(String::new())))
+                .chain(home);
             let mut outcome = Err(String::new());
             for result in finished {
                 if outcome.is_err() {

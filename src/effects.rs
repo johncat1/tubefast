@@ -35,6 +35,27 @@ const WEATHER_RATE: f32 = 32_000.0;
 const LOWEST_HZ: f32 = 45.0;
 const HIGHEST_HZ: f32 = 13_000.0;
 const QUIETEST_DB: f32 = -62.0;
+const GLIDE_MS: f32 = 60.0;
+const SETTLED: f32 = 1e-4;
+
+#[derive(Clone, Copy, Default)]
+struct Level {
+    at: f32,
+    to: f32,
+}
+
+impl Level {
+    fn glide(&mut self, share: f32) {
+        self.at += (self.to - self.at) * share;
+        if (self.to - self.at).abs() < SETTLED {
+            self.at = self.to;
+        }
+    }
+
+    fn silent(self) -> bool {
+        self.at == 0.0 && self.to == 0.0
+    }
+}
 
 pub struct Controls {
     pub eq: Levels,
@@ -185,6 +206,7 @@ struct Reverb {
     allpasses: [Delay; 2],
     bass: f32,
     bass_share: f32,
+    open: f32,
 }
 
 impl Reverb {
@@ -195,26 +217,49 @@ impl Reverb {
             allpasses: ALLPASSES.map(sized),
             bass: 0.0,
             bass_share: 1.0 - (-TAU * REVERB_LOW_CUT_HZ / rate.max(1) as f32).exp(),
+            open: 0.0,
         }
     }
 
-    fn step(&mut self, input: f32, wet_level: f32) -> f32 {
+    fn step(&mut self, input: f32, wet_level: f32, glide: f32) -> f32 {
+        self.open += (1.0 - self.open) * glide;
         self.bass += self.bass_share * (input - self.bass);
-        let send = (input - self.bass) * REVERB_IN;
+        let send = (input - self.bass) * REVERB_IN * self.open;
         let gathered: f32 = self.combs.iter_mut().map(|comb| comb.comb(send)).sum();
         let wet = self.allpasses.iter_mut().fold(gathered, |sound, allpass| allpass.allpass(sound));
         input * (1.0 - wet_level * DRY_GIVEN_UP) + wet * wet_level
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Filter {
     shape: [f32; 5],
+    to: [f32; 5],
+    turn: [f32; 5],
     past: [f32; 2],
 }
 
 impl Filter {
+    fn at_rest((kind, hz): (Curve, f32), rate: u32) -> Self {
+        let shape = curve(kind, hz, 0.0, rate as f32);
+        Self {
+            shape,
+            to: shape,
+            turn: [0.0; 5],
+            past: [0.0; 2],
+        }
+    }
+
+    fn become_shape(&mut self, shape: [f32; 5]) {
+        self.shape = self.to;
+        self.to = shape;
+        self.turn = std::array::from_fn(|at| (shape[at] - self.shape[at]) / WINDOW as f32);
+    }
+
     fn step(&mut self, input: f32) -> f32 {
+        for (part, turn) in self.shape.iter_mut().zip(self.turn) {
+            *part += turn;
+        }
         let [b0, b1, b2, a1, a2] = self.shape;
         let out = b0 * input + self.past[0];
         self.past[0] = b1 * input - a1 * out + self.past[1];
@@ -278,18 +323,26 @@ struct Polish {
     before: f32,
     after: f32,
     trim: f32,
+    trim_to: f32,
+    trim_turn: f32,
 }
 
 impl Polish {
-    fn new(channels: usize) -> Self {
+    fn new(channels: usize, rate: u32) -> Self {
         Self {
             heard: [0.0; TONES],
             gains: [0.0; TONES],
-            filters: vec![[Filter::default(); TONES]; channels],
+            filters: vec![TONE_CURVES.map(|tone| Filter::at_rest(tone, rate)); channels],
             before: 0.0,
             after: 0.0,
             trim: 1.0,
+            trim_to: 1.0,
+            trim_turn: 0.0,
         }
+    }
+
+    fn settled(&self) -> bool {
+        self.gains.iter().all(|gain| gain.abs() < 0.004) && (self.trim - 1.0).abs() < 0.001
     }
 
     fn listen(&mut self, tones: [f32; TONES], strength: f32, rate: u32) {
@@ -310,13 +363,15 @@ impl Polish {
         for filters in &mut self.filters {
             for (tone, filter) in filters.iter_mut().enumerate() {
                 let (kind, hz) = TONE_CURVES[tone];
-                filter.shape = curve(kind, hz, self.gains[tone], rate as f32);
+                filter.become_shape(curve(kind, hz, self.gains[tone], rate as f32));
             }
         }
+        self.trim = self.trim_to;
         if self.after > 1e-6 {
             let even = (self.before / self.after).sqrt().clamp(0.6, 1.3);
-            self.trim += (even - self.trim) * 0.08;
+            self.trim_to += (even - self.trim) * 0.08;
         }
+        self.trim_turn = (self.trim_to - self.trim) / WINDOW as f32;
         (self.before, self.after) = (self.before * 0.95, self.after * 0.95);
     }
 
@@ -325,6 +380,9 @@ impl Polish {
         let shaped = filters.iter_mut().fold(input, |sound, filter| filter.step(sound));
         self.before += input * input;
         self.after += shaped * shaped;
+        if side == 0 {
+            self.trim += self.trim_turn;
+        }
         shaped * self.trim
     }
 }
@@ -472,15 +530,16 @@ pub struct Effects<S> {
     channels: usize,
     rate: u32,
     channel: usize,
-    wet: f32,
+    wet: Level,
+    glide: f32,
     reverb: Vec<Reverb>,
     filters: Option<Filters>,
     polish: Option<Polish>,
     strength: f32,
     weather: Vec<Weather>,
     shares: [f32; 4],
-    rain: f32,
-    waves: f32,
+    rain: Level,
+    waves: Level,
     weather_level: f32,
     weather_step: f32,
     duck: f32,
@@ -501,15 +560,16 @@ impl<S: Source> Effects<S> {
             channels: 2,
             rate: 0,
             channel: 0,
-            wet: 0.0,
+            wet: Level::default(),
+            glide: 1.0,
             reverb: Vec::new(),
             filters: None,
             polish: None,
             strength: 0.0,
             weather: Vec::new(),
             shares: [0.0; 4],
-            rain: 0.0,
-            waves: 0.0,
+            rain: Level::default(),
+            waves: Level::default(),
             weather_level: 1.0,
             weather_step: 0.0,
             duck: 1.0,
@@ -540,7 +600,8 @@ impl<S: Source> Effects<S> {
         if let Some(filters) = &mut self.filters {
             filters.heard_at(heard_rate);
         }
-        self.active = self.controls.busy() || self.duck < 1.0 || self.filters.is_some();
+        let fading = !self.wet.silent() || !self.rain.silent() || !self.waves.silent() || self.polish.is_some();
+        self.active = self.controls.busy() || fading || self.duck < 1.0 || self.filters.is_some();
         if !self.active {
             self.reverb = Vec::new();
             self.weather = Vec::new();
@@ -551,25 +612,26 @@ impl<S: Source> Effects<S> {
         }
         let share = |level: &AtomicU32| level.load(Relaxed) as f32 / FULL as f32;
         let slowed = if self.controls.slowed.load(Relaxed) { SLOWED_WET } else { 0.0 };
-        self.wet = (share(&self.controls.reverb) * FULL_WET).max(slowed);
+        self.glide = 1.0 - (-1000.0 / (GLIDE_MS * rate.max(1) as f32)).exp();
+        self.wet.to = (share(&self.controls.reverb) * FULL_WET).max(slowed);
         self.strength = share(&self.controls.polish);
         if self.strength == 0.0 {
-            self.polish = None;
+            self.polish.take_if(|polish| polish.settled());
         } else if self.polish.is_none() {
-            self.polish = Some(Polish::new(channels));
+            self.polish = Some(Polish::new(channels, rate));
         }
-        if self.wet > 0.0 && self.reverb.is_empty() {
-            self.reverb = (0..channels).map(|side| Reverb::new(rate, side)).collect();
-        } else if self.wet == 0.0 {
+        if self.wet.silent() {
             self.reverb = Vec::new();
+        } else if self.reverb.is_empty() {
+            self.reverb = (0..channels).map(|side| Reverb::new(rate, side)).collect();
         }
         let loudness = |level: &AtomicU32| (level.load(Relaxed) as f32 / FULL as f32).powi(2) * 1.1;
-        (self.rain, self.waves) = (loudness(&self.controls.rain), loudness(&self.controls.waves));
-        if self.rain + self.waves > 0.0 && self.weather.is_empty() {
+        (self.rain.to, self.waves.to) = (loudness(&self.controls.rain), loudness(&self.controls.waves));
+        if self.rain.silent() && self.waves.silent() {
+            self.weather = Vec::new();
+        } else if self.weather.is_empty() {
             self.weather = (0..channels).map(|side| Weather::new(rate, side)).collect();
             self.shares = self.weather[0].shares();
-        } else if self.rain + self.waves == 0.0 {
-            self.weather = Vec::new();
         }
         let per_ms = 1000.0 / rate.max(1) as f32;
         self.weather_step = match self.controls.fade_ms.load(Relaxed) {
@@ -591,6 +653,9 @@ impl<S: Source> Effects<S> {
     }
 
     fn finish_frame(&mut self) {
+        for level in [&mut self.wet, &mut self.rain, &mut self.waves] {
+            level.glide(self.glide);
+        }
         self.duck = if self.duck_step < 0.0 {
             (self.duck + self.duck_step).max(self.duck_target)
         } else {
@@ -639,12 +704,12 @@ impl<S: Source> Iterator for Effects<S> {
             sound = soften(polish.step(side, sound));
         }
         if let Some(reverb) = self.reverb.get_mut(side) {
-            sound = soften(reverb.step(sound, self.wet));
+            sound = soften(reverb.step(sound, self.wet.at, self.glide));
         }
         sound *= self.duck;
         if let Some(weather) = self.weather.get_mut(side) {
             let level = self.weather_level * self.duck;
-            sound = soften(sound + weather.step(&self.shares, self.rain, self.waves) * level);
+            sound = soften(sound + weather.step(&self.shares, self.rain.at, self.waves.at) * level);
         }
         self.channel = (side + 1) % self.channels;
         if self.channel == 0 {
@@ -702,6 +767,32 @@ mod tests {
     fn nothing_changes_while_every_effect_is_off() {
         let song = tone(440.0, 4000);
         assert_eq!(through(&song, Arc::default()), song);
+    }
+
+    fn sharpest_turn(samples: &[f32]) -> f32 {
+        let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+        left.windows(3)
+            .map(|near| (near[0] - 2.0 * near[1] + near[2]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn turning_effects_on_and_off_never_clicks_and_leaves_the_song_as_it_was() {
+        let second = RATE as usize * 2;
+        let song = tone(80.0, RATE as usize * 12);
+        let usual = sharpest_turn(&song);
+        for turn in [Controls::set_reverb, Controls::set_polish] {
+            let controls = Arc::new(Controls::default());
+            let mut effects = Effects::new(SamplesBuffer::new(2, RATE, song.clone()), controls.clone());
+            let mut heard: Vec<f32> = effects.by_ref().take(second).collect();
+            turn(&controls, 1.0);
+            heard.extend(effects.by_ref().take(second * 3));
+            turn(&controls, 0.0);
+            heard.extend(effects.by_ref().take(second * 8));
+            assert!(sharpest_turn(&heard) < usual * 6.0, "{} against {usual}", sharpest_turn(&heard));
+            assert!(!effects.active && effects.reverb.is_empty() && effects.polish.is_none());
+            assert_eq!(heard[second * 12 - 2000..], song[second * 12 - 2000..]);
+        }
     }
 
     #[test]
