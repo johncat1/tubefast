@@ -21,6 +21,8 @@ mod media;
 #[cfg(target_os = "macos")]
 mod memory;
 mod meter;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mini;
 mod mix;
 mod moment;
 mod network;

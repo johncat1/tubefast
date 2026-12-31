@@ -41,6 +41,7 @@ impl Command {
             Command::Previous => "Previous song",
             Command::VolumeUp => "Volume up",
             Command::VolumeDown => "Volume down",
+            Command::Overlay if cfg!(windows) => "Show / hide mini-player",
             Command::Overlay => "Show / hide overlay",
             Command::LyricsEarlier => "Lyrics earlier",
             Command::LyricsLater => "Lyrics later",

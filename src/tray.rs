@@ -466,22 +466,26 @@ mod native {
         set_cloak(window, false);
     }
 
+    pub fn come_forward(window: HWND, wake: &dyn Fn()) {
+        let drawn = super::DRAWN.load(Ordering::SeqCst);
+        if super::HIDDEN.swap(false, Ordering::SeqCst) {
+            wake();
+            super::wait_for_a_picture(drawn);
+        }
+        reveal(window);
+        unsafe {
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+    }
+
     fn apply(handler: &Handler, choice: Choice) {
         let window = handler.window as HWND;
         unsafe {
             match choice {
-                Choice::Show => {
-                    let drawn = super::DRAWN.load(Ordering::SeqCst);
-                    if super::HIDDEN.swap(false, Ordering::SeqCst) {
-                        (handler.wake)();
-                        super::wait_for_a_picture(drawn);
-                    }
-                    reveal(window);
-                    if IsIconic(window) != 0 {
-                        ShowWindow(window, SW_RESTORE);
-                    }
-                    SetForegroundWindow(window);
-                }
+                Choice::Show => come_forward(window, &handler.wake),
                 Choice::Quit => {
                     begin_quit();
                     PostMessageW(window, WM_CLOSE, 0, 0);
@@ -595,6 +599,16 @@ mod native {
             DestroyWindow(window);
         }
     }
+}
+
+#[cfg(windows)]
+pub fn come_forward(window: isize) {
+    native::come_forward(window as _, &crate::wake::wake);
+}
+
+#[cfg(not(windows))]
+pub fn come_forward(_: isize) {
+    show();
 }
 
 #[cfg(windows)]

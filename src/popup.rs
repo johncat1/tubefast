@@ -25,7 +25,7 @@ const LATEST: Duration = Duration::from_secs(8);
 
 static TURN: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paper {
     pub fill: Color32,
     pub text: Color32,
@@ -101,13 +101,13 @@ pub fn words(ctx: &egui::Context, item: &Item, fonts: [egui::FontId; 2], scale: 
     }
 }
 
-fn inside(at: Pos2, rect: Rect, radius: f32) -> f32 {
+pub fn inside(at: Pos2, rect: Rect, radius: f32) -> f32 {
     let beyond = (at - rect.center()).abs() - rect.size() / 2.0 + Vec2::splat(radius);
     let distance = beyond.max(Vec2::ZERO).length() + beyond.max_elem().min(0.0) - radius;
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
-fn stretched(picture: &ColorImage, at: Vec2) -> Color32 {
+pub fn stretched(picture: &ColorImage, at: Vec2) -> Color32 {
     let [width, height] = picture.size;
     let across = (at.x * width as f32 - 0.5).clamp(0.0, width as f32 - 1.0);
     let down = (at.y * height as f32 - 0.5).clamp(0.0, height as f32 - 1.0);
@@ -279,7 +279,9 @@ pub mod native {
         WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
-    use windows_sys::core::w;
+    use windows_sys::core::{PCWSTR, w};
+
+    type Behaviour = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
     const LOOK_EVERY_MS: u32 = 200;
 
@@ -398,6 +400,11 @@ pub mod native {
         }
 
         pub fn blank(size: [usize; 2]) -> Option<Self> {
+            Self::with(size, w!("DriftSong"), w!("Drift song"), behave, true)
+        }
+
+        pub fn with(size: [usize; 2], class: PCWSTR, title: PCWSTR, behave: Behaviour, through: bool) -> Option<Self> {
+            let clicks = if through { WS_EX_TRANSPARENT } else { 0 };
             let size = SIZE {
                 cx: size[0] as i32,
                 cy: size[1] as i32,
@@ -419,14 +426,14 @@ pub mod native {
                 let kind = WNDCLASSW {
                     lpfnWndProc: Some(behave),
                     hInstance: program,
-                    lpszClassName: w!("DriftSong"),
+                    lpszClassName: class,
                     ..std::mem::zeroed()
                 };
                 RegisterClassW(&kind);
                 let window = CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                    w!("DriftSong"),
-                    w!("Drift song"),
+                    WS_EX_LAYERED | clicks | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                    class,
+                    title,
                     WS_POPUP,
                     0,
                     0,

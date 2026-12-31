@@ -38,6 +38,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/scene.rs` | The painted backgrounds: loads one picture at a time off the UI thread, moves its small sprites, drops it while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `ui.rs` sets the order shown |
 | `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |
 | `src/captions.rs`, `src/stage.rs`, `src/sign.rs` | Floating lyrics: cues, placement and the window loop; the glass card and its springs; the neon sign (English letters only, other alphabets use the glass card). `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
+| `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on; Linux and macOS keep the older overlay in `ui.rs` |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
 | `src/update.rs` | Updater: checksum-verified download, swap exe, restart with `--updated` |

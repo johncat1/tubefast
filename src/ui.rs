@@ -12,6 +12,7 @@ use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH,
     SIDEBAR_WIDTH_DEFAULT, SidebarMode, SidebarSlot, usable_sidebar_width,
 };
+use crate::mini;
 use crate::network::Network;
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
@@ -332,6 +333,42 @@ fn bold(size: f32) -> FontId {
     FontId::new(size, FAMILIES[1].clone())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mini_fonts() -> [FontId; 2] {
+    [bold(13.5), medium(11.5)]
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn icon_fonts() -> [FontFamily; 2] {
+    [FAMILIES[4].clone(), FAMILIES[3].clone()]
+}
+
+pub fn mini_view(app: &App) -> mini::View {
+    let look = theme();
+    let song = app.saved.current.and_then(|at| app.saved.queue.get(at));
+    mini::View {
+        song: song.map(|song| song.video_id.clone()).unwrap_or_default(),
+        title: song.map(|song| song.title.clone()).unwrap_or_default(),
+        credit: song.map(|song| song.credit().to_owned()).unwrap_or_default(),
+        thumb: song.map(|song| app.saved.covers.of(song).to_owned()).unwrap_or_default(),
+        playing: app.playing(),
+        paper: popup_paper(),
+        accent: look.accent,
+        on_accent: look.on_accent,
+        opacity: usable_opacity(app.saved.overlay_opacity),
+        spot: app.saved.mini_spot,
+    }
+}
+
+fn popup_paper() -> popup::Paper {
+    let look = theme();
+    popup::Paper {
+        fill: look.base.lerp_to_gamma(Color32::WHITE, 0.03).to_opaque().gamma_multiply(0.95),
+        text: look.text,
+        faint: look.text.gamma_multiply(0.68),
+    }
+}
+
 pub fn caption_font(size: f32) -> FontId {
     bold(size)
 }
@@ -561,13 +598,7 @@ pub fn install(ctx: &egui::Context) {
 }
 
 pub fn popup_words(ctx: &egui::Context, item: &Item, scale: f32) -> (popup::Paper, popup::Words) {
-    let look = theme();
-    let paper = popup::Paper {
-        fill: look.base.lerp_to_gamma(Color32::WHITE, 0.03).to_opaque().gamma_multiply(0.95),
-        text: look.text,
-        faint: look.text.gamma_multiply(0.68),
-    };
-    (paper, popup::words(ctx, item, [bold(15.0), medium(12.5)], scale))
+    (popup_paper(), popup::words(ctx, item, [bold(15.0), medium(12.5)], scale))
 }
 
 fn wear(ctx: &egui::Context, style: u8) {
@@ -3874,6 +3905,35 @@ fn overlay_unavailable() -> Option<&'static str> {
         .then_some("This desktop does not let apps stay on top of other windows on Wayland, so the overlay is not available here")
 }
 
+fn mini_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    let height = 2.0 * CARD_PAD + 2.0 * SETTING_ROW;
+    let shown = app.saved.overlay;
+    let card = section(ui, "Mini-player", height, |ui| {
+        let size = vec2(ui.available_width(), SETTING_ROW);
+        let (symbol, text) = if guard::stopped(Part::Mini) && shown {
+            (icon::WARNING, "Stopped after a problem. Turn it off and on to try again")
+        } else {
+            (icon::PICTURE_IN_PICTURE, "Show the mini-player over your other windows")
+        };
+        if switch_row(ui, size, symbol, text, shown) {
+            out.push(Action::OverlayEnabled(!shown));
+        }
+        let on = ui.ctx().animate_bool_with_time(Id::new("mini-on"), shown, 0.16);
+        ui.multiply_opacity(egui::lerp(0.4..=1.0, on));
+        let opacity = usable_opacity(app.saved.overlay_opacity);
+        if let Some(opacity) = slider_row(ui, size, icon::CIRCLE_HALF, "Opacity", opacity, shown) {
+            out.push(Action::OverlayOpacity(opacity));
+        }
+    });
+    let reset_at = pos2(card.right() - 10.0, card.top() - 15.0);
+    if app.saved.mini_spot.is_some() && text_button(ui, reset_at, Id::new("mini-reset"), "Reset position").clicked() {
+        out.push(Action::OverlayResetPosition);
+    }
+    let text = "Drag it anywhere. Point at it for more buttons, or click the cover to open Drift.";
+    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
+    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+}
+
 fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     if let Some(reason) = overlay_unavailable() {
         notice_section(ui, "Overlay", icon::PICTURE_IN_PICTURE, reason);
@@ -5556,7 +5616,11 @@ fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     translation_section(ui, app, out);
     hotkey_section(ui, app, out);
     window_section(ui, app, out);
-    overlay_section(ui, app, out);
+    if cfg!(windows) {
+        mini_section(ui, app, out);
+    } else {
+        overlay_section(ui, app, out);
+    }
     storage_section(ui, app, out);
     updates_section(ui, app, out);
 }

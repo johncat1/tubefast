@@ -15,6 +15,7 @@ use crate::library::{
 use crate::links::{self, Link};
 use crate::media::Media;
 use crate::meter::Kind;
+use crate::mini::{Mini, Pictures, Press};
 use crate::moment::{self, Moment};
 use crate::network::{self, Network};
 use crate::pins::{self, Pins};
@@ -148,6 +149,7 @@ pub struct Saved {
     pub overlay: bool,
     pub overlay_opacity: f32,
     pub overlay_position: Option<[f32; 2]>,
+    pub mini_spot: Option<[i32; 2]>,
     pub overlay_controls: bool,
     pub overlay_next_up: bool,
     pub normalize_volume: bool,
@@ -263,6 +265,7 @@ impl Default for Saved {
             overlay: false,
             overlay_opacity: OVERLAY_OPACITY_DEFAULT,
             overlay_position: None,
+            mini_spot: None,
             overlay_controls: true,
             overlay_next_up: true,
             normalize_volume: true,
@@ -455,6 +458,7 @@ pub enum Action {
 }
 
 enum Event {
+    MiniClosed,
     Network(Option<Network>),
     Page(Route, Ticket, Result<Box<Page>, String>),
     Part(Ticket, usize, Vec<Section>),
@@ -606,6 +610,7 @@ pub struct App {
     pub discord_linked: Option<bool>,
     pub hotkey_taken: Vec<Command>,
     pub recording: Option<Command>,
+    mini: Option<Mini>,
     pub overlay_open: bool,
     pub overlay_origin: Option<[f32; 2]>,
     pub overlay_snapping: bool,
@@ -815,6 +820,7 @@ impl App {
             discord_linked: None,
             hotkey_taken: Vec::new(),
             recording: None,
+            mini: None,
             overlay_open: false,
             overlay_origin: None,
             overlay_snapping: false,
@@ -1078,6 +1084,49 @@ impl App {
         }
         self.translation = None;
         self.lyrics = Some((video_id, Words::Ready(lyrics)));
+    }
+
+    fn show_mini(&mut self, shown: bool) {
+        guard::forgive(Part::Mini);
+        self.mini = None;
+        self.saved.overlay = shown;
+    }
+
+    fn mind_mini(&mut self) {
+        if !cfg!(windows) || !self.saved.overlay {
+            self.mini = None;
+            return;
+        }
+        if let Some(spot) = self.mini.as_ref().and_then(Mini::take_landed) {
+            self.saved.mini_spot = Some(spot);
+        }
+        let view = ui::mini_view(self);
+        if let Some(mini) = self.mini.as_ref().filter(|mini| !mini.ended()) {
+            mini.feed(view);
+            return;
+        }
+        let pictures = Pictures {
+            agent: self.yt.agent.clone(),
+            disk: self.disk.clone(),
+        };
+        let (playback, sender, window) = (Arc::downgrade(&self.playback), self.sender.clone(), self.window);
+        let press = move |press: Press| {
+            let action = match press {
+                Press::Previous => Action::Previous,
+                Press::Toggle => Action::Toggle,
+                Press::Next => Action::Next,
+                Press::Open => return tray::come_forward(window),
+                Press::Close => {
+                    let _ = sender.send(Event::MiniClosed);
+                    return wake::wake();
+                }
+            };
+            if let Some(playback) = playback.upgrade() {
+                playback.lock().unwrap().press(action);
+                wake::wake();
+            }
+        };
+        self.mini = Some(Mini::start(self.ctx.clone(), self.player.clone(), view, pictures, press));
     }
 
     fn feed_captions(&mut self) {
@@ -1653,7 +1702,7 @@ impl App {
     }
 
     fn progress_tick(&self, unseen: bool, watched: bool) -> Duration {
-        let overlay = self.saved.overlay && self.overlay_open;
+        let overlay = !cfg!(windows) && self.saved.overlay && self.overlay_open;
         if self.gaming() && (overlay || !unseen && watched) {
             GAMING_TICK
         } else if overlay || !unseen && watched {
@@ -1907,6 +1956,7 @@ impl App {
                         sign_in.status = message;
                     }
                 }
+                Event::MiniClosed => self.show_mini(false),
                 Event::Network(network) => {
                     self.network = network;
                     if self.follow_network() {
@@ -2516,10 +2566,12 @@ impl App {
                 self.recording = None;
                 self.restart_hotkeys();
             }
+            Action::ToggleOverlay if cfg!(windows) => self.show_mini(!self.saved.overlay),
             Action::ToggleOverlay => {
                 self.overlay_open = overlay_after_toggle(self.saved.overlay, self.overlay_open);
                 self.overlay_origin = self.saved.overlay_position;
             }
+            Action::OverlayEnabled(enabled) if cfg!(windows) => self.show_mini(enabled),
             Action::OverlayEnabled(enabled) => {
                 self.saved.overlay = enabled;
                 self.overlay_open = false;
@@ -2528,6 +2580,10 @@ impl App {
             Action::OverlayMoved(position) => self.saved.overlay_position = Some(position),
             Action::OverlayResetPosition => {
                 self.saved.overlay_position = None;
+                self.saved.mini_spot = None;
+                if let Some(mini) = &self.mini {
+                    mini.go_home();
+                }
                 self.overlay_origin = None;
                 self.overlay_snapping = self.overlay_open;
             }
@@ -3212,7 +3268,9 @@ impl eframe::App for App {
             }
             actions.extend(ui::draw(self, ctx));
         }
-        actions.extend(ui::overlay(self, ctx));
+        if !cfg!(windows) {
+            actions.extend(ui::overlay(self, ctx));
+        }
         for action in actions {
             self.apply(action, &mut playback);
         }
@@ -3234,6 +3292,7 @@ impl eframe::App for App {
         self.look_up_covers();
         self.look_up_lyrics();
         self.feed_captions();
+        self.mind_mini();
         self.mind_pins();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
@@ -3583,6 +3642,7 @@ impl App {
             discord_linked: None,
             hotkey_taken: Vec::new(),
             recording: None,
+            mini: None,
             overlay_open: false,
             overlay_origin: None,
             overlay_snapping: false,

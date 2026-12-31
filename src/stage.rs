@@ -116,18 +116,18 @@ impl Print {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Spring {
-    at: f32,
+pub struct Spring {
+    pub at: f32,
     speed: f32,
-    to: f32,
+    pub to: f32,
 }
 
 impl Spring {
-    fn resting(at: f32) -> Self {
+    pub fn resting(at: f32) -> Self {
         Self { at, speed: 0.0, to: at }
     }
 
-    fn step(&mut self, passed: f32, pull: f32, calm: f32, close: f32) -> bool {
+    pub fn step(&mut self, passed: f32, pull: f32, calm: f32, close: f32) -> bool {
         let steps = (passed / SPRING_STEP).ceil().max(1.0);
         let step = passed / steps;
         for _ in 0..steps as usize {

@@ -9,9 +9,10 @@ pub enum Part {
     Volume,
     Abyss,
     Background,
+    Mini,
 }
 
-const PARTS: usize = 5;
+const PARTS: usize = 6;
 
 static STOPPED: [AtomicBool; PARTS] = [const { AtomicBool::new(false) }; PARTS];
 
