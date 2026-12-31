@@ -412,6 +412,7 @@ pub enum Action {
     DiscordName(String),
     VolumeBy(f32),
     VolumePercent(i32),
+    Mute,
     GlobalHotkeys(bool),
     HideOnClose(bool),
     UiScale(f32),
@@ -481,6 +482,7 @@ pub struct App {
     library_asked: Option<Instant>,
     recent_likes: Vec<(Item, bool, Instant)>,
     pub volume_nudged: Option<Instant>,
+    volume_before_mute: f32,
     home_is_own: bool,
     library_mark: Option<u64>,
     saved_position_ms: u64,
@@ -677,6 +679,7 @@ impl App {
             library_asked: None,
             recent_likes: Vec::new(),
             volume_nudged: None,
+            volume_before_mute: 0.8,
             home_is_own: false,
             library_mark: None,
             saved_position_ms: 0,
@@ -2068,7 +2071,10 @@ impl App {
         let ctx_wants_keyboard = ctx.wants_keyboard_input();
         let free = !ctx_wants_keyboard && ctx.memory(|memory| memory.focused().is_none());
         ctx.input_mut(|input| {
-            if input.consume_key(Modifiers::COMMAND, Key::K) || (free && input.consume_key(Modifiers::NONE, Key::Slash)) {
+            if input.consume_key(Modifiers::COMMAND, Key::K)
+                || input.consume_key(Modifiers::COMMAND, Key::F)
+                || (free && input.consume_key(Modifiers::NONE, Key::Slash))
+            {
                 self.focus_search = true;
             }
             if !ctx_wants_keyboard && input.consume_key(Modifiers::COMMAND, Key::B) {
@@ -2098,6 +2104,10 @@ impl App {
                 if steps != 0 {
                     out.push(Action::VolumePercent(steps));
                 }
+            }
+            if free && input.consume_key(Modifiers::NONE, Key::M) {
+                self.volume_nudged = Some(Instant::now());
+                out.push(Action::Mute);
             }
             if free && input.consume_key(Modifiers::COMMAND, Key::Z) {
                 out.push(Action::Undo);
@@ -2171,6 +2181,14 @@ impl App {
                 playback.player.set_volume(self.saved.volume);
             }
             Action::VolumeBy(step) => self.apply(Action::Volume(self.saved.volume + step), playback),
+            Action::Mute => {
+                let volume = self.saved.volume;
+                if volume > 0.0 {
+                    self.volume_before_mute = volume;
+                }
+                let wanted = if volume > 0.0 { 0.0 } else { self.volume_before_mute };
+                self.apply(Action::Volume(wanted), playback);
+            }
             Action::VolumePercent(steps) => {
                 self.volume_nudged = Some(Instant::now());
                 let percent = (self.saved.volume * 100.0).round() + steps as f32;
@@ -3090,6 +3108,7 @@ impl App {
             library_asked: None,
             recent_likes: Vec::new(),
             volume_nudged: None,
+            volume_before_mute: 0.8,
             home_is_own: false,
             library_mark: None,
             saved_position_ms: 0,
@@ -3562,6 +3581,16 @@ mod tests {
         assert!((percent(&app) - 1.0).abs() < 1e-3);
         app.act(Action::VolumePercent(200));
         assert_eq!(app.saved.volume, 1.0);
+    }
+
+    #[test]
+    fn muting_twice_brings_the_same_volume_back() {
+        let mut app = App::offline(Saved::default(), None);
+        app.act(Action::Volume(0.37));
+        app.act(Action::Mute);
+        assert_eq!(app.saved.volume, 0.0);
+        app.act(Action::Mute);
+        assert_eq!(app.saved.volume, 0.37);
     }
 
     #[test]

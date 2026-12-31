@@ -14,11 +14,13 @@ const MAX_QUEUED_JOBS: usize = 32;
 const MAX_FAILED: usize = 128;
 const BUDGET_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
+const FADE: f32 = 0.16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 const LARGER_WAIT: Duration = Duration::from_secs(3);
 // ponytail: the 8 px size is the blur, stretched with linear filtering
 const FRUGAL_SIZE: u32 = 256;
-const SIZES: [u32; 5] = [8, 64, 128, 256, 512];
+const BLUR_SIZE: u32 = 8;
+const SIZES: [u32; 5] = [BLUR_SIZE, 64, 128, 256, 512];
 
 type Sized = (String, u32);
 type Job = (Sized, u64);
@@ -30,6 +32,8 @@ type Loaded = (Sized, Option<Decoded>);
 pub struct Picture {
     pub id: TextureId,
     pub tint: Color32,
+    pub shown: f32,
+    pub under: Option<TextureId>,
 }
 
 enum Slot {
@@ -40,6 +44,7 @@ enum Slot {
         tint: Color32,
         used: u64,
         bytes: usize,
+        since: Instant,
     },
 }
 
@@ -52,6 +57,25 @@ struct Cache {
 }
 
 impl Cache {
+    fn another_size(&mut self, url: &str, px: u32) -> Option<Picture> {
+        let frame = self.frame;
+        let others = SIZES.into_iter().rev().filter(|size| *size != px && *size > BLUR_SIZE);
+        others
+            .into_iter()
+            .find_map(|size| match self.slots.get_mut(&(ytm::sized(url, size), size)) {
+                Some(Slot::Ready { texture, tint, used, .. }) => {
+                    *used = frame;
+                    Some(Picture {
+                        id: texture.id(),
+                        tint: *tint,
+                        shown: 1.0,
+                        under: None,
+                    })
+                }
+                _ => None,
+            })
+    }
+
     fn follow_saver(&mut self, frugal: bool) {
         if std::mem::replace(&mut self.frugal, frugal) && !frugal {
             let bytes = &mut self.bytes;
@@ -138,6 +162,7 @@ impl Art {
                         tint,
                         used: frame,
                         bytes,
+                        since: Instant::now(),
                     }
                 }
                 None => {
@@ -180,14 +205,27 @@ impl Art {
         let mut cache = self.cache.borrow_mut();
         let frame = cache.frame;
         match cache.slots.get_mut(&key) {
-            Some(Slot::Ready { texture, tint, used, .. }) => {
+            Some(Slot::Ready {
+                texture,
+                tint,
+                used,
+                since,
+                ..
+            }) => {
                 *used = frame;
-                return Some(Picture {
+                let picture = Picture {
                     id: texture.id(),
                     tint: *tint,
-                });
+                    shown: (since.elapsed().as_secs_f32() / FADE).min(1.0),
+                    under: None,
+                };
+                if picture.shown == 1.0 {
+                    return Some(picture);
+                }
+                let under = cache.another_size(url, px).map(|other| other.id);
+                return Some(Picture { under, ..picture });
             }
-            Some(Slot::Loading) => return None,
+            Some(Slot::Loading) => return cache.another_size(url, px),
             Some(Slot::Failed(at)) if at.elapsed() < RETRY_AFTER => return None,
             _ => {}
         }
@@ -204,7 +242,7 @@ impl Art {
         {
             cache.slots.remove(&dropped);
         }
-        None
+        if px == BLUR_SIZE { None } else { cache.another_size(url, px) }
     }
 }
 
@@ -476,6 +514,7 @@ mod tests {
                 tint: NEUTRAL_TINT,
                 used: 0,
                 bytes: 100,
+                since: Instant::now(),
             };
             cache.slots.insert(("cover".to_owned(), px), slot);
             cache.bytes += 100;
@@ -485,6 +524,36 @@ mod tests {
             assert_eq!((cache.slots.len(), cache.bytes), (left, left * 100));
         }
         assert!(!cache.slots.contains_key(&("cover".to_owned(), 512)));
+    }
+
+    #[test]
+    fn a_cover_already_shown_at_another_size_stands_in_until_the_new_one_arrives() {
+        let ctx = egui::Context::default();
+        let art = Art::idle();
+        let url = "https://lh3.googleusercontent.com/cover=w120-h120";
+        let place = |px: u32, since: Instant| {
+            let texture = ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR);
+            let id = texture.id();
+            let slot = Slot::Ready {
+                texture,
+                tint: NEUTRAL_TINT,
+                used: 0,
+                bytes: 4,
+                since,
+            };
+            art.cache.borrow_mut().slots.insert((ytm::sized(url, px), px), slot);
+            id
+        };
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        assert!(art.get(&ctx, url, 64.0).is_none());
+        place(BLUR_SIZE, long_ago);
+        assert!(art.get(&ctx, url, 64.0).is_none());
+        let small = place(64, long_ago);
+        let standing_in = art.get(&ctx, url, 256.0).unwrap();
+        assert_eq!((standing_in.id, standing_in.shown), (small, 1.0));
+        let large = place(256, Instant::now());
+        let arriving = art.get(&ctx, url, 256.0).unwrap();
+        assert!(arriving.id == large && arriving.under == Some(small) && arriving.shown < 1.0);
     }
 
     fn image_of(pixels: &[([u8; 3], usize)]) -> image::RgbaImage {

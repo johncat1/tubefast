@@ -75,6 +75,8 @@ const HERO_TOP: f32 = 24.0;
 const BAR_ART: f32 = 56.0;
 const BAR_MARGIN: f32 = 20.0;
 const VOLUME_WIDTH: f32 = 96.0;
+const SKELETON_AFTER: f32 = 0.15;
+const SKELETON_FADE: f32 = 0.2;
 const VOLUME_NUDGE_SHOWN: Duration = Duration::from_millis(1200);
 const SEEK_STEP_MS: i64 = 5_000;
 const PLAYHEAD: Vec2 = vec2(3.0, 11.0);
@@ -1566,9 +1568,23 @@ fn headline(ui: &Ui, title: &str, width: f32, room: f32, lay: impl Fn(f32) -> Ar
 
 fn artwork(ui: &Ui, art: &Art, url: &str, rect: Rect, radius: impl Into<CornerRadius>) {
     match art.get(ui.ctx(), url, rect.width()) {
-        Some(picture) => egui::Image::from_texture((picture.id, rect.size()))
-            .corner_radius(radius)
-            .paint_at(ui, rect),
+        Some(picture) => {
+            let radius = radius.into();
+            let paint = |id, share: f32| {
+                egui::Image::from_texture((id, rect.size()))
+                    .corner_radius(radius)
+                    .tint(Color32::WHITE.gamma_multiply(share))
+                    .paint_at(ui, rect);
+            };
+            if picture.shown < 1.0 {
+                match picture.under {
+                    Some(under) => paint(under, 1.0),
+                    None => drop(ui.painter().rect_filled(rect, radius, theme().raised)),
+                }
+                ui.ctx().request_repaint();
+            }
+            paint(picture.id, picture.shown);
+        }
         None => drop(ui.painter().rect_filled(rect, radius, theme().raised)),
     }
 }
@@ -2381,8 +2397,22 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     play_clicked
 }
 
+fn waited(ui: &Ui, what: &str) -> f32 {
+    let (memory, frame) = (Id::new(("waiting", what)), ui.ctx().cumulative_frame_nr());
+    let now = ui.input(|input| input.time);
+    let known = ui.data(|data| data.get_temp::<(u64, f64)>(memory));
+    let since = known.filter(|(last, _)| last + 1 >= frame).map_or(now, |(_, since)| since);
+    ui.data_mut(|data| data.insert_temp(memory, (frame, since)));
+    patience((now - since) as f32)
+}
+
+fn patience(waited: f32) -> f32 {
+    ((waited - SKELETON_AFTER) / SKELETON_FADE).clamp(0.0, 1.0)
+}
+
 fn skeleton(ui: &mut Ui, lead: bool) {
-    let pulse = veil(0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32);
+    let breath = 0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32;
+    let pulse = veil(breath * waited(ui, "page"));
     ui.ctx().request_repaint_after(Duration::from_millis(60));
     let (count, side) = columns(ui.available_width(), CARD_MIN, CARD_GAP);
     for block in 0..2 {
@@ -7183,7 +7213,8 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             return;
         }
         Some(Words::Loading) | None => {
-            let pulse = veil(0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32);
+            let breath = 0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32;
+            let pulse = veil(breath * waited(ui, "lyrics"));
             ui.ctx().request_repaint_after(Duration::from_millis(60));
             for share in [0.7, 0.9, 0.55, 0.8, 0.65, 0.4] {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
@@ -8014,7 +8045,6 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     } else {
         icon::SPEAKER_HIGH
     };
-    let memory = Id::new("volume-before-mute");
     if icon_button(
         ui,
         Rect::from_center_size(pos2(right, mid), Vec2::splat(34.0)),
@@ -8026,9 +8056,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Scrub {
     )
     .clicked()
     {
-        let restored = ui.data(|data| data.get_temp::<f32>(memory)).unwrap_or(0.8);
-        ui.data_mut(|data| data.insert_temp(memory, if volume > 0.0 { volume } else { 0.8 }));
-        out.push(Action::Volume(if volume > 0.0 { 0.0 } else { restored }));
+        out.push(Action::Mute);
     }
     right -= 38.0;
     let queue_open = app.queue_shown() && !queue_dismissed(ui.ctx());
@@ -8279,6 +8307,13 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_stay_out_of_sight_when_a_page_opens_quickly() {
+        assert_eq!((patience(0.0), patience(SKELETON_AFTER)), (0.0, 0.0));
+        assert!((patience(SKELETON_AFTER + SKELETON_FADE / 2.0) - 0.5).abs() < 1e-3);
+        assert_eq!(patience(2.0), 1.0);
+    }
 
     #[test]
     fn a_second_window_keeps_the_font_atlas_of_the_first() {
