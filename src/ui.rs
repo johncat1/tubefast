@@ -3634,7 +3634,9 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             out.push(Action::ClearSongs);
         }
     });
-    let text = if limit == 0 {
+    let text = if songs.short_of_room() {
+        "Your drive is nearly full, so new songs aren't kept until there's more room."
+    } else if limit == 0 {
         "Off keeps nothing, so every replay downloads the song again."
     } else {
         "Songs you play all the way through are kept, so replays use no data."

@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ const TEMP_MARK: &str = ".part-";
 const STRAY_AGE: Duration = Duration::from_secs(3600);
 const MEGABYTE: u64 = 1_000_000;
 const LARGEST_SHARE: u64 = 4;
+const LEFT_FREE: u64 = 1_000 * MEGABYTE;
 pub const USUAL_LIMIT: u32 = 500;
 pub const LIMITS: [(u32, &str); 5] = [(0, "Off"), (250, "250 MB"), (500, "500 MB"), (1000, "1 GB"), (2000, "2 GB")];
 
@@ -39,6 +40,8 @@ pub struct Songs {
     count: AtomicU64,
     serial: AtomicU64,
     changing: Mutex<()>,
+    tight: AtomicBool,
+    room: fn(&Path) -> Option<u64>,
 }
 
 impl Songs {
@@ -57,6 +60,8 @@ impl Songs {
             count: AtomicU64::new(0),
             serial: AtomicU64::new(0),
             changing: Mutex::new(()),
+            tight: AtomicBool::new(false),
+            room: free_space,
         }
     }
 
@@ -74,6 +79,10 @@ impl Songs {
             1 => format!("1 song, {megabytes} MB"),
             count => format!("{count} songs, {megabytes} MB"),
         }
+    }
+
+    pub fn short_of_room(&self) -> bool {
+        self.tight.load(SeqCst) && self.limit.load(SeqCst) > 0
     }
 
     pub fn is_empty(&self) -> bool {
@@ -155,6 +164,14 @@ impl Songs {
                 songs.push((used, meta.len(), entry.path()));
             }
         }
+        let limit = match (self.room)(&self.folder) {
+            Some(free) => {
+                self.tight.store(free < LEFT_FREE, SeqCst);
+                let taken: u64 = songs.iter().map(|(_, size, _)| size).sum();
+                limit.min((taken + free).saturating_sub(LEFT_FREE))
+            }
+            None => limit,
+        };
         songs.sort_unstable_by(|one, other| other.cmp(one));
         let (mut held, mut count, mut full) = (0, 0, false);
         for (_, size, path) in songs {
@@ -171,6 +188,11 @@ impl Songs {
     pub fn save(self: &Arc<Self>, label: Label) -> Option<Saving> {
         let too_big = label.len == 0 || label.len > self.limit.load(SeqCst) / LARGEST_SHARE;
         if too_big || self.has(&label.video_id, label.quality) {
+            return None;
+        }
+        if (self.room)(&self.folder).is_some_and(|free| free < LEFT_FREE + label.len) {
+            self.tight.store(true, SeqCst);
+            self.tidy_later();
             return None;
         }
         Some(Saving {
@@ -210,6 +232,34 @@ impl Songs {
             self.tidy();
         }
     }
+}
+
+#[cfg(windows)]
+fn space_at(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0;
+    let known = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    (known != 0).then_some(free)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn space_at(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    let known = unsafe { libc::statvfs(path.as_ptr(), found.as_mut_ptr()) } == 0;
+    known.then(|| {
+        let found = unsafe { found.assume_init() };
+        found.f_bavail as u64 * found.f_frsize as u64
+    })
+}
+
+fn free_space(folder: &Path) -> Option<u64> {
+    folder.ancestors().find(|folder| folder.exists()).and_then(space_at)
 }
 
 fn read_label(file: &mut File, video_id: &str) -> Option<(Label, u64)> {
@@ -480,6 +530,52 @@ mod tests {
         }
         assert_eq!(songs.describe(), "Nothing saved yet");
         assert_eq!((sanitized(0), sanitized(2000), sanitized(37)), (0, 2000, USUAL_LIMIT));
+    }
+
+    #[test]
+    fn a_nearly_full_drive_stops_saving_and_gets_its_space_back() {
+        assert!(free_space(&std::env::temp_dir().join("not/there/yet")).is_some_and(|free| free > 0));
+        let mut songs = Songs::in_folder(folder_for_tests("tight"), 10_000);
+        songs.room = |_| Some(LEFT_FREE * 2);
+        let mut songs = Arc::new(songs);
+        for (at, id) in ["a", "b", "c"].into_iter().enumerate() {
+            save(&songs, id, GOOD, &[1; 600]);
+            used_at(&songs, id, 100 + at as u64);
+        }
+        assert!(!songs.short_of_room() && songs.count.load(SeqCst) == 3);
+        Arc::get_mut(&mut songs).unwrap().room = |_| Some(LEFT_FREE - 900);
+        songs.tidy();
+        assert!(songs.short_of_room());
+        assert_eq!(["a", "b", "c"].map(|id| songs.has(id, GOOD)), [false, false, true]);
+        assert!(songs.save(label("d", GOOD, 600)).is_none());
+    }
+
+    #[test]
+    fn many_songs_saved_at_once_stay_within_the_limit_and_whole() {
+        let songs = store("crowd", 20_000);
+        let workers: Vec<_> = (0..6u8)
+            .map(|worker| {
+                let songs = songs.clone();
+                std::thread::spawn(move || {
+                    for number in 0..40 {
+                        let id = format!("{worker}-{}", number % 15);
+                        let filling = worker * 40 + number;
+                        if let Some(saving) = songs.save(label(&id, GOOD, 700)) {
+                            saving
+                                .write(0, &[filling; 350])
+                                .and_then(|saving| saving.write(350, &[filling; 350]));
+                        }
+                        if let Some(bytes) = bytes_of(&songs, &id) {
+                            assert!(bytes.len() == 700 && bytes.iter().all(|byte| *byte == bytes[0]));
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().for_each(|worker| worker.join().unwrap());
+        songs.tidy();
+        assert!(songs.held.load(SeqCst) <= 20_000 && songs.count.load(SeqCst) >= 20);
+        assert_eq!(files(&songs).len() as u64, songs.count.load(SeqCst));
     }
 
     #[test]

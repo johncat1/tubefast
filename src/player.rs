@@ -65,6 +65,9 @@ const NO_OUTPUT: &str = "No audio output device was found";
 const PREPARE_AHEAD_MS: u64 = 20_000;
 const PREFIX_MS: u64 = 400;
 const SPLIT_FRAMES: usize = 960;
+const DAMAGED: &str = "This saved song is damaged";
+const MOST_DAMAGE: u32 = 3;
+const MOST_MISSING_MS: u64 = 5_000;
 const MISSED_MEETING_SECONDS: f64 = 1.5;
 
 fn retry_delay(retry: u32) -> Option<Duration> {
@@ -1077,6 +1080,8 @@ struct Track {
     finished: bool,
     gain: f32,
     saved: bool,
+    damage: u32,
+    heard_ms: u64,
     state: Arc<StreamState>,
 }
 
@@ -1239,6 +1244,8 @@ impl Track {
             finished: false,
             gain,
             saved: false,
+            damage: 0,
+            heard_ms: 0,
             state,
         })
     }
@@ -1247,7 +1254,9 @@ impl Track {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
-                Err(DecodeError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(DecodeError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return if self.cut_short() { Err(DAMAGED.to_owned()) } else { Ok(None) };
+                }
                 Err(e) => return Err(e.to_string()),
             };
             if packet.track_id() != self.id {
@@ -1255,7 +1264,13 @@ impl Track {
             }
             let decoded = match self.decoder.decode(&packet) {
                 Ok(decoded) => decoded,
-                Err(DecodeError::DecodeError(_)) => continue,
+                Err(DecodeError::DecodeError(_)) => {
+                    self.damage += 1;
+                    if self.saved && self.damage >= MOST_DAMAGE {
+                        return Err(DAMAGED.to_owned());
+                    }
+                    continue;
+                }
                 Err(e) => return Err(e.to_string()),
             };
             let spec = *decoded.spec();
@@ -1286,6 +1301,7 @@ impl Track {
                 continue;
             }
             self.state.playable.store(true, Relaxed);
+            self.heard_ms = start_ms + ((samples.len() - from) / channels) as u64 * 1000 / spec.rate as u64;
             return Ok(Some(Chunk {
                 samples: samples[from..].to_vec(),
                 start_ms,
@@ -1298,7 +1314,12 @@ impl Track {
         }
     }
 
+    fn cut_short(&self) -> bool {
+        self.saved && self.heard_ms + MOST_MISSING_MS < self.state.duration_ms.load(Relaxed)
+    }
+
     fn seek(&mut self, ms: u64) -> Result<(), String> {
+        self.heard_ms = ms;
         let from = ms.saturating_sub(PRE_ROLL_MS);
         let time = Time::new(from / 1000, (from % 1000) as f64 / 1000.0);
         self.format
@@ -2892,6 +2913,8 @@ pub mod fake {
                 finished: false,
                 gain: self.gain,
                 saved: false,
+                damage: 0,
+                heard_ms: 0,
                 state,
             }
         }
@@ -3253,7 +3276,7 @@ mod tests {
                 listener.source().ahead.front().is_some()
             });
             let source = listener.source();
-            let left = source.samples.len() - source.at + source.ahead[0].samples.len();
+            let left = (source.samples.len() - source.at + source.ahead[0].samples.len()).max(2);
             heard.extend(listener.hear(left).chunks_exact(2).map(|frame| frame[0]));
         }
         heard
@@ -4338,6 +4361,123 @@ mod tests {
         keep_tone(&songs, "a", ytm::quality_of(251), &[9; 3000]);
         assert!(Track::replay(&streams.urls, "a", 0, 5, &state_of_anything).is_none());
         assert!(songs.is_empty() && !streams.cached("a"));
+    }
+
+    #[test]
+    fn a_saved_song_that_is_damaged_inside_is_noticed_while_playing() {
+        let (streams, songs) = keeping("damaged-inside");
+        let play = |bytes: &[u8], duration_ms: u64| {
+            let label = Label {
+                video_id: "a".to_owned(),
+                quality: ytm::quality_of(251),
+                opus: true,
+                len: bytes.len() as u64,
+                duration_ms,
+                gain: 1.0,
+            };
+            songs.remove("a");
+            assert!(songs.save(label).unwrap().write(0, bytes).is_none());
+            let mut track = Track::replay(&streams.urls, "a", 0, 5, &state_of_anything).unwrap();
+            loop {
+                match track.next_chunk(0) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return true,
+                    Err(_) => return false,
+                }
+            }
+        };
+        assert!(play(TONE, 2_000));
+        assert!(!play(&TONE[..TONE.len() / 2], 60_000));
+        let mut scrambled = TONE.to_vec();
+        let from = scrambled.len() / 3;
+        for (at, byte) in scrambled[from..].iter_mut().enumerate() {
+            *byte = (at as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0];
+        }
+        assert!(!play(&scrambled, 20_000));
+    }
+
+    struct SomeSaved(YouTube, Arc<Shelf>);
+
+    impl Streams for SomeSaved {
+        fn open(&self, video_id: &str, generation: u64, gate: &Gate) -> Result<Option<Track>, ytm::StreamError> {
+            let state = || StreamState::new(gate.clone());
+            match Track::replay(&self.0.urls, video_id, 0, generation, &state) {
+                Some(track) => Ok(Some(track)),
+                None => self.1.open(video_id, generation, gate),
+            }
+        }
+
+        fn cached(&self, _: &str) -> bool {
+            true
+        }
+
+        fn warm(&self, _: &str, _: &dyn Fn() -> bool) {}
+
+        fn forget(&self, _: &str) {}
+
+        fn discard_saved(&self, video_id: &str) {
+            self.0.discard_saved(video_id);
+        }
+    }
+
+    fn with_a_saved_song(name: &str, bytes: &[u8], duration_ms: u64) -> (Player, Listener, Arc<Songs>) {
+        let (streams, songs) = keeping(name);
+        let label = Label {
+            video_id: "saved".to_owned(),
+            quality: ytm::quality_of(251),
+            opus: true,
+            len: bytes.len() as u64,
+            duration_ms,
+            gain: 1.0,
+        };
+        assert!(songs.save(label).unwrap().write(0, bytes).is_none());
+        let shelf = Shelf::with(&[
+            ("streamed", Song::level(0.3, 48_000, 96_000)),
+            ("saved", Song::level(0.3, 48_000, 48_000 * 60)),
+        ]);
+        let player = Player::with_streams(Arc::new(SomeSaved(streams, shelf)), Arc::new(|| {}));
+        let listener = Listener::of(&player);
+        (player, listener, songs)
+    }
+
+    #[test]
+    fn saved_and_streamed_songs_follow_each_other_without_a_gap() {
+        for (order, crossfade_ms) in [
+            ("saved streamed", 0),
+            ("streamed saved", 0),
+            ("saved streamed", 400),
+            ("streamed saved", 400),
+        ] {
+            let (player, mut listener, _) = with_a_saved_song("follow", TONE, 2_000);
+            let (first, second) = order.split_once(' ').unwrap();
+            player.set_crossfade(Duration::from_millis(crossfade_ms));
+            player.load(first);
+            player.pretend_to_play();
+            player.plan_next(Some((second, 1)));
+            let mut heard = hear_steadily(&mut listener, 19_200);
+            until("the next song is ready", || listener.prefix_ms().is_some());
+            heard.extend(hear_steadily(&mut listener, 96_000));
+            assert_eq!(player.take_committed(), Some(1), "{order} {crossfade_ms}");
+            let from = heard.iter().position(|sample| sample.abs() > 0.01).unwrap() + 4_800;
+            let mut quiet = 0;
+            for (at, sample) in heard.iter().enumerate().skip(from) {
+                quiet = if sample.abs() < 0.002 { quiet + 1 } else { 0 };
+                assert!(quiet < 480, "{order} {crossfade_ms}: silent at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_saved_song_is_thrown_away_and_carries_on_from_the_stream() {
+        let (player, mut listener, songs) = with_a_saved_song("carry-on", &TONE[..TONE.len() / 2], 60_000);
+        player.load("saved");
+        player.pretend_to_play();
+        until("the stream takes over", || {
+            let heard = listener.hear(1_920);
+            heard.iter().all(|sample| *sample == 0.3)
+        });
+        assert!(songs.is_empty() && !player.failed());
+        assert!((200..2_000).contains(&player.position_ms()), "{}", player.position_ms());
     }
 
     #[test]
