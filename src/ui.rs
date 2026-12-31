@@ -15,6 +15,7 @@ use crate::library::{
 use crate::network::Network;
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
+use crate::pins;
 use crate::playback::{Sleep, SleepChoice};
 use crate::plugins::{CROSSFADE_LONGEST, Plugins};
 use crate::popup;
@@ -33,6 +34,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Id, Key, Margin, Pos2, Rect,
     Response, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -145,6 +147,7 @@ const HOME_COMPACT_ART: f32 = 52.0;
 const CONTINUE_ART: f32 = 88.0;
 const CONTINUE_HEIGHT: f32 = 120.0;
 const CONTINUE_WIDTH: f32 = 560.0;
+const OFFLINE_PILL: f32 = 200.0;
 const NETWORK_NAME_SHOWN: usize = 24;
 const OVERLAY_TITLE: &str = "Drift overlay";
 const OVERLAY_CLOSE_DIM: f32 = 0.22;
@@ -664,6 +667,7 @@ struct Cx<'a> {
     disliked: &'a [String],
     single: bool,
     loading_sections: Vec<usize>,
+    offline: Option<&'a HashMap<String, (usize, usize)>>,
     out: &'a mut Vec<Action>,
 }
 
@@ -876,6 +880,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     paint_scrubber(ctx, &scrub);
     sign_in_dialog(app, ctx, &mut out);
     folder_dialog(app, ctx, &mut out);
+    sign_out_dialog(app, ctx, &mut out);
     tag_dialog(app, ctx, &mut out);
     notice(app, ctx, &mut out);
     release_notes(app, ctx, &mut out);
@@ -2377,6 +2382,16 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     {
         cx.out.push(Action::Share(item.clone()));
     }
+    if symbol.is_none() {
+        at.x = share.right() + 10.0;
+    }
+    if playable
+        && !item.is_artist
+        && !item.browse_id.is_empty()
+        && let Some(pinned) = cx.offline
+    {
+        offline_button(ui, cx.out, item, pinned.get(&item.browse_id).copied(), at, rect.right());
+    }
     bottom -= 60.0;
 
     for (text, font, color, linked) in [
@@ -2399,6 +2414,33 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, symbol: Option<&str>, playable: b
     });
     ui.painter().galley(pos2(left, bottom - title.size().y), title, theme().text);
     play_clicked
+}
+
+fn offline_button(ui: &Ui, out: &mut Vec<Action>, item: &Item, pinned: Option<(usize, usize)>, at: Pos2, right: f32) {
+    let id = ui.id().with("hero-offline");
+    let (words, hint) = match pinned {
+        None => ("Pin offline".to_owned(), "Save these songs so they play without data".to_owned()),
+        Some((saved, all)) if saved == all => ("Offline".to_owned(), "Every song is saved. Click to unpin".to_owned()),
+        Some((saved, all)) => (
+            format!("{saved} of {all} offline"),
+            format!("{saved} of {all} saved. Click to unpin"),
+        ),
+    };
+    let response = if right - at.x >= OFFLINE_PILL {
+        let symbol = if pinned.is_some() { icon::CHECK } else { icon::CLOUD_ARROW_DOWN };
+        pill(ui, at, id, symbol, &words, false).on_hover_text(hint)
+    } else {
+        let (font, tone) = if pinned.is_some() {
+            (solid(19.0), theme().accent)
+        } else {
+            (glyph(19.0), MUTED)
+        };
+        let slot = Rect::from_min_size(at, Vec2::splat(42.0));
+        icon_button(ui, slot, id, icon::CLOUD_ARROW_DOWN, font, tone, &hint)
+    };
+    if response.clicked() {
+        out.push(Action::KeepOffline(item.clone()));
+    }
 }
 
 fn waited(ui: &Ui, what: &str) -> f32 {
@@ -2495,6 +2537,7 @@ fn local(ui: &mut Ui, cx: &mut Cx, title: &str, symbol: &str, items: &[Item], em
     let header = Item {
         title: title.to_owned(),
         subtitle: count,
+        browse_id: if clearable { String::new() } else { pins::LIKED.to_owned() },
         ..Item::default()
     };
     let play_row_end = pos2(ui.max_rect().right(), ui.cursor().top() + HERO_TOP + HERO_ART - 21.0);
@@ -3109,6 +3152,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 liked: &app.saved.liked,
                 disliked: &app.saved.disliked,
                 single: matches!(route, Route::Search(_) | Route::Home),
+                offline: app.songs.as_ref().map(|_| &app.pin_progress),
                 loading_sections: app
                     .fetching_all
                     .iter()
@@ -3636,7 +3680,10 @@ fn choice_row(ui: &mut Ui, size: Vec2, symbol: &str, name: &str, each: f32, opti
 fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let Some(songs) = &app.songs else { return };
     let limit = app.saved.song_cache_mb;
-    let card = section(ui, "Saved songs", 2.0 * CARD_PAD + 2.0 * SETTING_ROW, |ui| {
+    let pinned = app.pin_progress.values().fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
+    let has_pins = !app.pin_progress.is_empty() && limit > 0;
+    let rows = if has_pins { 3 } else { 2 };
+    let card = section(ui, "Saved songs", 2.0 * CARD_PAD + rows as f32 * SETTING_ROW, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
         let options = LIMITS.map(|(megabytes, text)| Choice {
             text,
@@ -3667,6 +3714,10 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         );
         if !songs.nothing_to_clear() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
             out.push(Action::ClearSongs);
+        }
+        if has_pins {
+            let words = pins::describe(app.pins.state(), pinned, crate::cache::stamp());
+            note_row(ui, size, icon::CLOUD_ARROW_DOWN, &words);
         }
     });
     let text = if songs.short_of_room() {
@@ -4618,6 +4669,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     disliked: &app.saved.disliked,
                     single: false,
                     loading_sections: Vec::new(),
+                    offline: None,
                     out,
                 };
                 track_rows(ui, 0..songs.len(), |ui, index| track_row(ui, &mut cx, &songs, index, None));
@@ -6025,7 +6077,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
                     menu_divider(ui);
                 }
                 if menu_row(ui, icon::SIGN_OUT, glyph(16.0), MUTED, "Sign out").clicked() {
-                    out.push(Action::SignOut);
+                    out.push(Action::AskSignOut);
                     ui.close();
                 }
             });
@@ -6886,7 +6938,7 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
             );
             let slot = Rect::from_center_size(pos2(row.right() - 20.0, mid), Vec2::splat(34.0));
             if icon_button(ui, slot, Id::new("sign-out"), icon::SIGN_OUT, glyph(17.0), MUTED, "Sign out").clicked() {
-                out.push(Action::SignOut);
+                out.push(Action::AskSignOut);
             }
         }
         None => {
@@ -6927,6 +6979,47 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
                 out.push(Action::OpenSignIn);
             }
         }
+    }
+}
+
+fn sign_out_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    if !app.leaving {
+        return;
+    }
+    let frame = Frame::new()
+        .fill(rgb(0x15161A))
+        .stroke(Stroke::new(1.0, veil(0.08)))
+        .corner_radius(18)
+        .inner_margin(Margin::same(28));
+    let modal = egui::Modal::new(Id::new("sign-out-dialog"))
+        .frame(frame)
+        .backdrop_color(shade(0.6))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            let width = ui.available_width();
+            let (head, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            let title = "Sign out of YouTube Music?";
+            ui.painter()
+                .text(head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme().text);
+            ui.add_space(8.0);
+            let pinned = if app.pin_progress.is_empty() {
+                "Your playlists and Home leave this computer until you sign in again."
+            } else {
+                "Your playlists, Home and this account's offline pins leave this computer until you sign in again."
+            };
+            paragraph(ui, pinned, sans(14.0), MUTED, 3);
+            ui.add_space(22.0);
+            let (actions, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+            let leave = pill(ui, actions.min, Id::new("sign-out-yes"), icon::SIGN_OUT, "Sign out", false);
+            let at = pos2(leave.rect.right() + 10.0, actions.top());
+            let stay = pill(ui, at, Id::new("sign-out-no"), icon::X, "Cancel", true);
+            (leave.clicked(), stay.clicked())
+        });
+    let (leave, stay) = modal.inner;
+    if leave {
+        out.push(Action::SignOut);
+    } else if stay || modal.should_close() {
+        out.push(Action::KeepSignedIn);
     }
 }
 

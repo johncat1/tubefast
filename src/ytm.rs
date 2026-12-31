@@ -150,6 +150,7 @@ pub struct Page {
     pub header: Option<Item>,
     pub sections: Vec<Section>,
     pub partial: bool,
+    pub cut_short: bool,
 }
 
 impl Page {
@@ -226,6 +227,44 @@ impl From<String> for StreamError {
             message,
             unavailable: false,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refused {
+    Unavailable,
+    SlowDown,
+    Odd,
+    Offline,
+}
+
+pub fn refused(message: &str) -> Refused {
+    let Some((_, code)) = message.split_once("answered with HTTP ") else {
+        return if message.starts_with("Could not reach") {
+            Refused::Offline
+        } else {
+            Refused::Odd
+        };
+    };
+    match code.trim() {
+        "403" | "429" => Refused::SlowDown,
+        _ => Refused::Odd,
+    }
+}
+
+fn no_stream(response: &Value) -> Refused {
+    let error = stream_error(response);
+    let reason = error.message.to_ascii_lowercase();
+    if error.unavailable || reason.contains("your age") {
+        Refused::Unavailable
+    } else if response["playabilityStatus"]["status"] == "LOGIN_REQUIRED"
+        || ["bot", "unusual traffic", "captcha", "consent"]
+            .iter()
+            .any(|word| reason.contains(word))
+    {
+        Refused::SlowDown
+    } else {
+        refused(&error.message)
     }
 }
 
@@ -627,7 +666,10 @@ impl Client {
             page.partial = true;
             inherit_header(&mut page);
             progress(&page);
-            let Ok(response) = self.more(&next) else { break };
+            let Ok(response) = self.more(&next) else {
+                page.cut_short = true;
+                break;
+            };
             page.sections[at].items.extend(parse_page(&response).songs());
             token = continuation(&response);
         }
@@ -860,6 +902,27 @@ impl Client {
         audio(&response, saving)
             .map(|stream| Some(stream.issued_to(self.visitor())))
             .ok_or_else(|| stream_error(&response))
+    }
+
+    pub fn stream_once(&self, video_id: &str) -> Result<Stream, Refused> {
+        let response = self.player(video_id, &|| true).map_err(|message| refused(&message))?;
+        let response = response.ok_or(Refused::Odd)?;
+        let stream = audio(&response, Saving::Off).ok_or_else(|| no_stream(&response))?;
+        Ok(stream.issued_to(self.visitor()))
+    }
+
+    pub fn audio_bytes(&self, stream: &Stream, from: u64, to: u64) -> Result<Vec<u8>, Refused> {
+        let request = self.agent.get(&format!("{}&range={from}-{to}", stream.url));
+        let response = request
+            .set("User-Agent", &self.player_agent())
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::Status(..) => refused(&describe(error)),
+                ureq::Error::Transport(_) => Refused::Offline,
+            })?;
+        let mut bytes = Vec::new();
+        let read = response.into_reader().take(to - from + 1).read_to_end(&mut bytes);
+        read.map(|_| bytes).map_err(|_| Refused::Offline)
     }
 
     fn player(&self, video_id: &str, current: &impl Fn() -> bool) -> Result<Option<Value>, String> {
@@ -1764,6 +1827,19 @@ fn thumb(node: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_to_slow_down_is_told_apart_from_a_missing_song() {
+        assert_eq!(refused("YouTube answered with HTTP 429"), Refused::SlowDown);
+        assert_eq!(refused("YouTube answered with HTTP 403"), Refused::SlowDown);
+        assert_eq!(refused("YouTube answered with HTTP 500"), Refused::Odd);
+        assert_eq!(refused("Could not reach YouTube. Check your connection."), Refused::Offline);
+        let answer = |status: &str, reason: &str| no_stream(&json!({ "playabilityStatus": { "status": status, "reason": reason } }));
+        assert_eq!(answer("LOGIN_REQUIRED", "Sign in to confirm you're not a bot"), Refused::SlowDown);
+        assert_eq!(answer("LOGIN_REQUIRED", "Sign in to confirm your age"), Refused::Unavailable);
+        assert_eq!(answer("ERROR", "This video is unavailable"), Refused::Unavailable);
+        assert_eq!(answer("UNPLAYABLE", "Something else"), Refused::Odd);
+    }
 
     #[test]
     fn original_audio_wins_over_first_listed_and_default_dubs() {

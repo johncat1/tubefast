@@ -18,7 +18,7 @@ const FADE: f32 = 0.16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 const LARGER_WAIT: Duration = Duration::from_secs(3);
 // ponytail: the 8 px size is the blur, stretched with linear filtering
-const FRUGAL_SIZE: u32 = 256;
+pub const FRUGAL_SIZE: u32 = 256;
 const BLUR_SIZE: u32 = 8;
 const SIZES: [u32; 5] = [BLUR_SIZE, 64, 128, 256, 512];
 

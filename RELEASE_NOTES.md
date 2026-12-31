@@ -1,2 +1,4 @@
 - Data Saver turns on by itself on a hotspot and off again on Wi-Fi, and you can mark any network as a hotspot under Plugins
 - Updates try again by themselves when a download is interrupted
+- Pin a playlist or your liked songs offline: they save slowly on Wi-Fi and then play without data
+- Signing out now asks first

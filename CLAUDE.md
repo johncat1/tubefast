@@ -30,6 +30,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/songs.rs` | Played songs kept on disk: one labelled file per song, renamed into place only when whole, best quality wins, least recently played goes first, pinned songs last and in pin order (`src/pins.rs`) |
 | `src/plugins.rs` | `Plugins` settings, frugal switch. The page is `plugins_page` in `ui.rs`, applied by `App::tune_with` |
 | `src/network.rs` | Which network Windows is on and whether it is metered, told once per change. `Plugins::follow` decides when Data Saver flips |
+| `src/pins.rs` | Pinned lists and the one background worker that saves them: one song at a time, daily limit, long rests after a refusal. Keep it polite: never add parallel downloads, new identities or quick retries |
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |

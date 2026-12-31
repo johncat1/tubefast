@@ -204,7 +204,7 @@ pub fn file_name(url: &str) -> String {
     hash.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn write_atomically(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomically(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(folder)?;
     let serial = SERIAL.fetch_add(1, Ordering::SeqCst);

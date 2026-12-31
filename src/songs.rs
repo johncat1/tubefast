@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -43,7 +43,8 @@ pub struct Songs {
     serial: AtomicU64,
     pinned: Mutex<Arc<HashMap<String, usize>>>,
     pinned_held: AtomicU64,
-    pinned_count: AtomicU64,
+    pinned_kept: Mutex<Arc<HashSet<String>>>,
+    changes: AtomicU64,
     changing: Mutex<()>,
     tight: AtomicBool,
     room: fn(&Path) -> Option<u64>,
@@ -66,7 +67,8 @@ impl Songs {
             serial: AtomicU64::new(0),
             pinned: Mutex::default(),
             pinned_held: AtomicU64::new(0),
-            pinned_count: AtomicU64::new(0),
+            pinned_kept: Mutex::default(),
+            changes: AtomicU64::new(0),
             changing: Mutex::new(()),
             tight: AtomicBool::new(false),
             room: free_space,
@@ -84,6 +86,18 @@ impl Songs {
 
     fn pinned(&self) -> Arc<HashMap<String, usize>> {
         self.pinned.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn pinned_kept(&self) -> Arc<HashSet<String>> {
+        self.pinned_kept.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes.load(SeqCst)
+    }
+
+    pub fn has_room(&self, video_id: &str, size: u64) -> bool {
+        self.limit.load(SeqCst) > 0 && !self.short_of_room() && self.fits(video_id, size)
     }
 
     fn fits(&self, video_id: &str, size: u64) -> bool {
@@ -111,7 +125,7 @@ impl Songs {
 
     pub fn describe(&self) -> String {
         let megabytes = self.held.load(SeqCst).div_ceil(MEGABYTE);
-        let pinned = match self.pinned_count.load(SeqCst) {
+        let pinned = match self.pinned_kept().len() {
             0 => String::new(),
             count => format!(", {count} pinned"),
         };
@@ -135,7 +149,7 @@ impl Songs {
     }
 
     pub fn nothing_to_clear(&self) -> bool {
-        self.count.load(SeqCst) <= self.pinned_count.load(SeqCst)
+        self.count.load(SeqCst) <= self.pinned_kept().len() as u64
     }
 
     fn path(&self, video_id: &str) -> PathBuf {
@@ -228,21 +242,23 @@ impl Songs {
         };
         songs.sort_unstable();
         let (mut held, mut count, mut full) = (0, 0, false);
-        let (mut pinned_held, mut pinned_count) = (0, 0);
+        let (mut pinned_held, mut pinned_kept) = (0, HashSet::new());
         for (rank, _, size, path) in songs {
             let is_pinned = rank < usize::MAX;
             full |= held + size > if is_pinned { limit } else { limit.min(unpinned) };
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
             if !full || fs::remove_file(path).is_err() {
                 held += size;
                 count += 1;
                 if is_pinned {
                     pinned_held += size;
-                    pinned_count += 1;
+                    pinned_kept.extend(name);
                 }
             }
         }
         self.pinned_held.store(pinned_held, SeqCst);
-        self.pinned_count.store(pinned_count, SeqCst);
+        *self.pinned_kept.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(pinned_kept);
+        self.changes.fetch_add(1, SeqCst);
         self.held.store(held, SeqCst);
         self.count.store(count, SeqCst);
     }

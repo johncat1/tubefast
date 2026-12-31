@@ -17,7 +17,7 @@ use crate::media::Media;
 use crate::meter::Kind;
 use crate::moment::{self, Moment};
 use crate::network::{self, Network};
-use crate::pins::Pins;
+use crate::pins::{self, Pins};
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
@@ -386,7 +386,10 @@ pub enum Action {
     CookieSignIn,
     PickBrowser(usize),
     ClosePicker,
+    AskSignOut,
+    KeepSignedIn,
     SignOut,
+    KeepOffline(Item),
     SwitchAccount(Account),
     Undo,
     GetUpdate,
@@ -548,6 +551,10 @@ pub struct App {
     pub sleep: Sleep,
     pub sign_in: Option<SignIn>,
     pub folder_editor: Option<FolderEditor>,
+    pub leaving: bool,
+    pub pins: Arc<Pins>,
+    pub pin_progress: HashMap<String, (usize, usize)>,
+    pins_seen: (u64, u64),
     pub tag_editor: Option<TagEditor>,
     pub sidebar_filter: String,
     pub sidebar_search_open: bool,
@@ -658,7 +665,8 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let (signals, signaled) = mpsc::channel();
         crate::plugins::save_data(saved.plugins.saving());
-        let songs = Songs::open(saved.song_cache_mb, Pins::open().wanted());
+        let pins = Pins::open();
+        let songs = Songs::open(saved.song_cache_mb, pins.wanted().iter().map(String::as_str));
         let mut player = Player::saving_into(songs.clone(), yt.clone(), {
             let signals = signals.clone();
             move || {
@@ -754,6 +762,10 @@ impl App {
             sleep: Sleep::Off,
             sign_in: None,
             folder_editor: None,
+            leaving: false,
+            pins,
+            pin_progress: HashMap::new(),
+            pins_seen: (0, 0),
             tag_editor: None,
             sidebar_filter: String::new(),
             sidebar_search_open: false,
@@ -842,6 +854,8 @@ impl App {
         auth::remove_leftover_sign_in_profiles();
         app.restore_account();
         app.check_for_update(true);
+        let status = app.playback.lock().unwrap().player.status();
+        app.pins.start(&app.songs, &app.yt, &app.disk, status);
         if crate::resuming() {
             app.playback.clone().lock().unwrap().press(Action::Toggle);
         }
@@ -1304,7 +1318,10 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        self.leaving = false;
         self.saver.submit(auth::forget);
+        self.pins.leave_account();
+        self.pins_changed();
         self.leave_session();
     }
 
@@ -1356,6 +1373,7 @@ impl App {
     fn home_page_from(&self, sections: Vec<Section>, partial: bool) -> Page {
         if self.home_is_own {
             return Page {
+                cut_short: false,
                 header: None,
                 sections,
                 partial,
@@ -1369,6 +1387,7 @@ impl App {
             sections[..=at].rotate_right(1);
         }
         Page {
+            cut_short: false,
             header: None,
             sections,
             partial,
@@ -1550,6 +1569,13 @@ impl App {
             if let Some(again) = listen_again(&self.saved.recent, &self.saved.disliked) {
                 let _ = self.sender.send(Event::Part(ticket, 0, vec![again]));
             }
+        }
+        if let Route::Browse(id) = route
+            && let Some(pin) = self.pins.get(id).filter(|_| !self.pins.allowed())
+        {
+            let _ = self.sender.send(Event::Page(route.clone(), ticket, Ok(Box::new(pin.page()))));
+            wake::wake();
+            return;
         }
         let (yt, sender, route) = (self.yt.clone(), self.sender.clone(), route.clone());
         let wants = if route == Route::Home {
@@ -2043,6 +2069,14 @@ impl App {
                 let wanted = matches!(&route, Route::Search(query) if self.autoplay.as_ref() == Some(query));
                 let first = page.songs().into_iter().next().filter(|_| wanted);
                 self.grow_queue(&route, &page, playback);
+                if let Route::Browse(id) = &route
+                    && !page.partial
+                    && !page.cut_short
+                    && self.pins.allowed()
+                    && self.pins.renew(id, &page.songs())
+                {
+                    self.pins_changed();
+                }
                 self.pages.insert(route, Load::Ready(page));
                 if let Some(song) = first {
                     self.autoplay = None;
@@ -2051,7 +2085,10 @@ impl App {
             }
             (_, Err(message)) => match self.pages.get_mut(&route) {
                 Some(Load::Ready(page)) => page.partial = false,
-                _ => drop(self.pages.insert(route, Load::Failed(message))),
+                _ => {
+                    let load = self.pinned_page(&route).unwrap_or(Load::Failed(message));
+                    self.pages.insert(route, load);
+                }
             },
         }
         if current {
@@ -2093,6 +2130,60 @@ impl App {
             return;
         }
         self.tray = Tray::start(self.window, self.ctx.clone());
+    }
+
+    fn pinned_page(&self, route: &Route) -> Option<Load> {
+        let Route::Browse(id) = route else { return None };
+        self.pins.get(id).map(|pin| Load::Ready(Box::new(pin.page())))
+    }
+
+    fn pins_changed(&self) {
+        if let Some(songs) = &self.songs {
+            songs.pin(self.pins.wanted().iter().map(String::as_str));
+        }
+        let pins = self.pins.clone();
+        self.saver.submit(move || pins.save());
+    }
+
+    fn keep_offline(&mut self, list: Item, playback: &Playback) {
+        if !self.pins.has(&list.browse_id) && self.saved.song_cache_mb == 0 {
+            self.notify("Saved songs are off. Pick a size under Settings first");
+            return;
+        }
+        let songs = match self.pages.get(&Route::Browse(list.browse_id.clone())) {
+            _ if list.browse_id == pins::LIKED => self.saved.liked.clone(),
+            Some(Load::Ready(page)) => page.songs(),
+            _ => Vec::new(),
+        };
+        if self.pins.toggle(list, songs) {
+            self.notify(format!("Pinned. Songs save slowly on Wi-Fi, up to {} a day", pins::SONGS_A_DAY));
+        } else {
+            self.notify("Unpinned. Its saved songs go when space is needed");
+        }
+        self.pins_changed();
+        self.pins.start(&self.songs, &self.yt, &self.disk, playback.player.status());
+    }
+
+    fn mind_pins(&mut self) {
+        let hotspot = self
+            .network
+            .as_ref()
+            .and_then(|network| network.hotspot(&self.saved.plugins.hotspots));
+        let good_network = if cfg!(windows) {
+            hotspot == Some(false)
+        } else {
+            hotspot != Some(true)
+        };
+        self.pins.allow(good_network && !crate::plugins::frugal(), self.who());
+        if self.pins.is_stale(pins::LIKED, &self.saved.liked) && self.pins.renew(pins::LIKED, &self.saved.liked) {
+            self.pins_changed();
+        }
+        let Some(songs) = &self.songs else { return };
+        let seen = (self.pins.changes(), songs.changes());
+        if self.pins_seen != seen {
+            self.pins_seen = seen;
+            self.pin_progress = self.pins.progress(songs);
+        }
     }
 
     fn follow_network(&mut self) -> bool {
@@ -2403,11 +2494,13 @@ impl App {
                 self.saved.song_cache_mb = megabytes;
                 if let Some(songs) = &self.songs {
                     songs.set_limit(megabytes);
+                    self.pins.look_again();
                 }
             }
             Action::ClearSongs => {
                 if let Some(songs) = &self.songs {
                     songs.clear_later();
+                    self.pins.look_again();
                 }
             }
             Action::UiScale(scale) => {
@@ -2802,7 +2895,10 @@ impl App {
                 let pasted = self.sign_in.as_ref().map(|sign_in| sign_in.cookie.clone()).unwrap_or_default();
                 self.start_sign_in("Checking with YouTube.", move || auth::clean_cookie(&pasted));
             }
+            Action::AskSignOut => self.leaving = true,
+            Action::KeepSignedIn => self.leaving = false,
             Action::SignOut => self.sign_out(),
+            Action::KeepOffline(list) => self.keep_offline(list, playback),
             Action::SwitchAccount(account) => {
                 self.yt.act_as(&account.page);
                 self.saved.account = Some(account);
@@ -3138,6 +3234,7 @@ impl eframe::App for App {
         self.look_up_covers();
         self.look_up_lyrics();
         self.feed_captions();
+        self.mind_pins();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
             ctx.request_repaint_after(self.progress_tick(unseen, ui::watched(ctx)));
@@ -3397,6 +3494,10 @@ impl App {
             public_home_epoch: None,
             disk,
             songs: None,
+            leaving: false,
+            pins: Pins::in_folder(None),
+            pin_progress: HashMap::new(),
+            pins_seen: (0, 0),
             ledger: Ledger::new(),
             searches: SearchGate::new(),
             stale_results: None,
@@ -4020,6 +4121,39 @@ mod tests {
         };
         app.act(Action::Plugins(both));
         assert!(app.saved.plugins.dj && !app.saved.plugins.crossfade);
+    }
+
+    #[test]
+    fn signing_out_asks_first() {
+        let mut app = App::offline(Saved::default(), None);
+        app.act(Action::AskSignOut);
+        assert!(app.leaving);
+        app.act(Action::KeepSignedIn);
+        assert!(!app.leaving);
+        app.act(Action::AskSignOut);
+        app.act(Action::SignOut);
+        assert!(!app.leaving);
+    }
+
+    #[test]
+    fn a_pinned_playlist_opens_from_the_pin_away_from_wifi() {
+        let mut app = App::offline(Saved::default(), None);
+        let list = Item {
+            title: "Mine".to_owned(),
+            browse_id: "VLmine".to_owned(),
+            ..Item::default()
+        };
+        let track = |id: &str| Item {
+            video_id: id.to_owned(),
+            ..Item::default()
+        };
+        app.pins.toggle(list, ["a", "b"].map(track).to_vec());
+        app.pins.allow(false, Some(String::new()));
+        let route = Route::Browse("VLmine".to_owned());
+        app.act(Action::Go(route.clone()));
+        app.deliver(Event::Network(None));
+        let Some(Load::Ready(page)) = app.pages.get(&route) else { panic!() };
+        assert_eq!((page.songs().len(), page.partial), (2, false));
     }
 
     #[test]
