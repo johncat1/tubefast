@@ -4,6 +4,8 @@ mod app;
 mod art;
 mod auth;
 mod cache;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod captions;
 mod deal;
 mod discord;
 mod effects;
@@ -15,6 +17,7 @@ mod media;
 #[cfg(target_os = "macos")]
 mod memory;
 mod meter;
+mod mix;
 mod moment;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]

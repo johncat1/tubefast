@@ -322,7 +322,7 @@ fn tones(samples: &[f32], rate: u32) -> [f32; TONES] {
     })
 }
 
-fn soften(sound: f32) -> f32 {
+pub fn soften(sound: f32) -> f32 {
     let over = sound.abs() - KNEE;
     if over <= 0.0 {
         return sound;

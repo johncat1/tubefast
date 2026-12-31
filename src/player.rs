@@ -1,5 +1,6 @@
-use crate::effects::{Controls, Effects, blend_levels};
+use crate::effects::{Controls, Effects, blend_levels, soften};
 use crate::meter;
+use crate::mix::{self, Desk, Ear, Opening, Stretcher};
 use crate::opus::OpusStream;
 use crate::plugins;
 use crate::songs::{Label, Recording, Saving, Songs};
@@ -63,6 +64,8 @@ const RECOVERED_AFTER_MS: u64 = 5000;
 const NO_OUTPUT: &str = "No audio output device was found";
 const PREPARE_AHEAD_MS: u64 = 20_000;
 const PREFIX_MS: u64 = 400;
+const SPLIT_FRAMES: usize = 960;
+const MISSED_MEETING_SECONDS: f64 = 1.5;
 
 fn retry_delay(retry: u32) -> Option<Duration> {
     (1..=LOAD_RETRIES).contains(&retry).then(|| Duration::from_secs(1 << (retry - 1)))
@@ -100,6 +103,7 @@ struct Shared {
     fading_out: AtomicBool,
     fade_ms: AtomicU32,
     crossfade_ms: AtomicU32,
+    dj: AtomicBool,
     tail: Mutex<Option<Tail>>,
     revision: AtomicU64,
     error: Mutex<Option<ytm::StreamError>>,
@@ -153,9 +157,68 @@ impl Shared {
     }
 }
 
+#[derive(Default)]
 struct Tail {
     epoch: u64,
     chunks: VecDeque<Chunk>,
+    meeting: Option<Appointment>,
+}
+
+#[derive(Clone, Copy)]
+struct Appointment {
+    lasts: f64,
+    revision: u64,
+}
+
+fn split_sound(samples: &[f32], like: &Chunk, start_ms: u64) -> impl Iterator<Item = Chunk> {
+    let (epoch, rate, channels, gain) = (like.epoch, like.rate, like.channels, like.gain);
+    let size = SPLIT_FRAMES * channels.max(1) as usize;
+    samples.chunks(size).enumerate().map(move |(index, part)| Chunk {
+        samples: part.to_vec(),
+        start_ms: start_ms + (index * SPLIT_FRAMES) as u64 * 1000 / u64::from(rate.max(1)),
+        epoch,
+        rate,
+        channels,
+        gain,
+        end: false,
+    })
+}
+
+struct Listening {
+    epoch: u64,
+    ear: Ear,
+    tail_from: f64,
+}
+
+impl Listening {
+    fn arrange(self, tail: Tail, arriving: Option<&Opening>, revision: u64) -> (VecDeque<Chunk>, Tail) {
+        let alike = |chunk: &&Chunk| chunk.rate == self.ear.rate() && chunk.channels == tail.chunks[0].channels;
+        let Some(first) = tail.chunks.front().filter(alike) else {
+            return (VecDeque::new(), tail);
+        };
+        let samples: Vec<f32> = tail
+            .chunks
+            .iter()
+            .filter(alike)
+            .flat_map(|chunk| chunk.samples.iter().copied())
+            .collect();
+        let (channels, rate) = (first.channels.max(1) as usize, f64::from(first.rate));
+        let meeting = mix::meet(&self.ear, self.tail_from, arriving);
+        let leave = meeting.leave - self.tail_from;
+        let stretcher = Stretcher::new();
+        let (alone, at) = stretcher.glide(&samples, channels, first.rate, leave, meeting.speed);
+        let together = stretcher.steady(&samples, channels, at, meeting.speed);
+        let leave_ms = first.start_ms + (at * 1000.0 / rate) as u64;
+        let tail = Tail {
+            epoch: tail.epoch,
+            chunks: split_sound(&together, first, leave_ms).collect(),
+            meeting: Some(Appointment {
+                lasts: meeting.lasts,
+                revision,
+            }),
+        };
+        (split_sound(&alone, first, first.start_ms).collect(), tail)
+    }
 }
 
 struct Blend {
@@ -165,10 +228,12 @@ struct Blend {
     gain: f32,
     frame: f64,
     into_epoch: u64,
+    frames: usize,
+    desk: Option<Desk>,
 }
 
 impl Blend {
-    fn new(tail: Tail, even: bool, into_epoch: u64) -> Option<Self> {
+    fn new(tail: Tail, even: bool, into_epoch: u64, revision: u64) -> Option<Self> {
         let first = tail.chunks.front()?;
         let (channels, rate) = (first.channels.max(1) as usize, first.rate);
         let gain = if even { first.gain } else { 1.0 };
@@ -176,8 +241,17 @@ impl Blend {
             .chunks
             .iter()
             .filter(|chunk| (chunk.channels as usize, chunk.rate) == (channels, rate));
+        let samples: Vec<f32> = alike.flat_map(|chunk| chunk.samples.iter().copied()).collect();
+        let kept = tail.meeting.map(|meeting| meeting.revision + 1 == revision);
+        let longest = match (tail.meeting, kept) {
+            (Some(meeting), Some(true)) => meeting.lasts,
+            (Some(_), _) => MISSED_MEETING_SECONDS,
+            _ => f64::INFINITY,
+        };
         Some(Self {
-            samples: alike.flat_map(|chunk| chunk.samples.iter().copied()).collect(),
+            frames: (samples.len() / channels).min((longest * f64::from(rate)) as usize),
+            desk: (kept == Some(true)).then(|| Desk::new(channels, rate)),
+            samples,
             channels,
             rate,
             gain,
@@ -187,7 +261,7 @@ impl Blend {
     }
 
     fn mix(&mut self, incoming: f32, channel: usize, channels: usize, rate: u32) -> Option<f32> {
-        let frames = self.samples.len() / self.channels;
+        let frames = self.frames;
         let at = self.frame as usize;
         if at + 1 >= frames {
             return None;
@@ -198,11 +272,16 @@ impl Blend {
             self.samples[at * self.channels + side],
             self.samples[(at + 1) * self.channels + side],
         );
-        let (rising, falling) = blend_levels(at as f32 / frames as f32);
+        let leaving = (here + (next - here) * between) * self.gain;
+        let progress = at as f32 / frames as f32;
         if channel + 1 >= channels {
             self.frame += self.rate as f64 / rate.max(1) as f64;
         }
-        Some(incoming * rising + (here + (next - here) * between) * self.gain * falling)
+        if let Some(desk) = &mut self.desk {
+            return Some(soften(desk.mix(side, incoming, leaving, progress)));
+        }
+        let (rising, falling) = blend_levels(progress);
+        Some(incoming * rising + leaving * falling)
     }
 }
 
@@ -251,17 +330,19 @@ struct Job {
 }
 
 struct Prepared {
+    opening: Option<Arc<Opening>>,
     track: Track,
     prefix: VecDeque<Chunk>,
     drained: bool,
 }
 
 impl Prepared {
-    fn decode(mut track: Track, gate: &Gate) -> Option<Self> {
+    fn decode(mut track: Track, gate: &Gate, dj: bool) -> Option<Self> {
+        let wanted_ms = if dj { mix::OPENING_MS } else { PREFIX_MS };
         let mut prefix = VecDeque::new();
         let mut buffered_us = 0;
         let mut drained = false;
-        while buffered_us < PREFIX_MS * 1000 {
+        while buffered_us < wanted_ms * 1000 {
             if !gate() {
                 return None;
             }
@@ -278,7 +359,19 @@ impl Prepared {
                 Err(_) => return None,
             }
         }
-        (!prefix.is_empty()).then_some(Self { track, prefix, drained })
+        let opening = prefix.front().filter(|_| dj).and_then(|first| {
+            let mut ear = Ear::new(first.rate);
+            for chunk in prefix.iter().filter(|chunk| chunk.rate == first.rate) {
+                ear.hear(&chunk.samples, chunk.channels as usize);
+            }
+            ear.opening().map(Arc::new)
+        });
+        (!prefix.is_empty()).then_some(Self {
+            opening,
+            track,
+            prefix,
+            drained,
+        })
     }
 }
 
@@ -352,6 +445,11 @@ impl Transition {
         }
     }
 
+    fn arriving(&self, token: Token) -> Option<Arc<Opening>> {
+        let candidate = self.candidate.as_ref().filter(|candidate| candidate.token == token)?;
+        candidate.ready.as_ref()?.opening.clone()
+    }
+
     fn opening_loaded(&self) -> bool {
         let prepared = self.candidate.as_ref().and_then(|candidate| candidate.ready.as_ref());
         prepared.is_some_and(|prepared| prepared.track.state.opening_loaded())
@@ -369,6 +467,7 @@ impl Transition {
             mut track,
             mut prefix,
             drained,
+            ..
         } = *candidate.ready?;
         let generation = shared.generation.fetch_add(1, Relaxed) + 1;
         let epoch = shared.epoch.fetch_add(1, Relaxed) + 1;
@@ -1305,7 +1404,7 @@ fn prepare_loop(jobs: Receiver<Job>, shared: Arc<Shared>, streams: Arc<dyn Strea
             .open(&job.video_id, 0, &gate)
             .ok()
             .flatten()
-            .and_then(|track| Prepared::decode(track, &gate));
+            .and_then(|track| Prepared::decode(track, &gate, shared.dj.load(Relaxed)));
         let unwanted = shared.transition.lock().unwrap().publish(job.token, ready);
         drop(unwanted);
     }
@@ -1449,7 +1548,8 @@ impl PcmSource {
         self.ahead = prefix;
         self.blend = self.take_tail(self.epoch).and_then(|tail| {
             let even = self.shared.even_volume.load(Relaxed);
-            Blend::new(tail, even, self.shared.epoch.load(Relaxed))
+            let (epoch, revision) = (self.shared.epoch.load(Relaxed), self.shared.revision.load(Relaxed));
+            Blend::new(tail, even, epoch, revision)
         });
         #[cfg(feature = "capture")]
         {
@@ -1748,10 +1848,9 @@ fn decode_loop(
     let mut asked = None;
     let mut awaiting_handoff = false;
     let mut loading: Option<Arc<FirstLoad>> = None;
-    let mut tail = Tail {
-        epoch: 0,
-        chunks: VecDeque::new(),
-    };
+    let mut tail = Tail::default();
+    let mut listening: Option<Listening> = None;
+    let mut outbox: VecDeque<Chunk> = VecDeque::new();
     loop {
         if near_end && let Some(playing) = &track {
             let now = (epoch, shared.revision.load(Relaxed));
@@ -1764,6 +1863,10 @@ fn decode_loop(
                     let _ = jobs.send(job);
                 }
             }
+        }
+        if pending.is_none() && !outbox.is_empty() {
+            outbox.retain(|chunk| chunk.epoch == epoch);
+            pending = outbox.pop_front();
         }
         if let Some(chunk) = pending.take() {
             #[cfg(test)]
@@ -1783,6 +1886,9 @@ fn decode_loop(
                 }
                 Err(TrySendError::Disconnected(_)) => return,
             }
+        }
+        if pending.is_none() && !outbox.is_empty() {
+            continue;
         }
         let mut filling = false;
         if let Some(playing) = &track {
@@ -1979,7 +2085,13 @@ fn decode_loop(
                     }
                 }
                 recovery.played(chunk.start_ms);
-                let (duration, fade) = (playing.state.duration_ms.load(Relaxed), shared.crossfade_ms.load(Relaxed) as u64);
+                let dj = shared.dj.load(Relaxed);
+                let duration = playing.state.duration_ms.load(Relaxed);
+                let fade = if dj {
+                    mix::TAIL_MS
+                } else {
+                    shared.crossfade_ms.load(Relaxed) as u64
+                };
                 let left = duration.saturating_sub(chunk.start_ms);
                 near_end = left <= PREPARE_AHEAD_MS + fade;
                 if tail.epoch != epoch {
@@ -1991,6 +2103,22 @@ fn decode_loop(
                     && duration >= 3 * fade
                     && playing.state.buffered.load(Relaxed) >= FULLY_BUFFERED
                     && shared.transition.lock().unwrap().plan.is_some();
+                if !dj || left > mix::LISTEN_MS || listening.as_ref().is_some_and(|heard| heard.epoch != epoch) {
+                    listening = None;
+                }
+                if dj && left <= mix::LISTEN_MS && duration >= 3 * fade {
+                    let heard = listening.get_or_insert_with(|| Listening {
+                        epoch,
+                        ear: Ear::new(chunk.rate),
+                        tail_from: 0.0,
+                    });
+                    if tail.chunks.is_empty() {
+                        heard.tail_from = heard.ear.seconds();
+                    }
+                    if chunk.rate == heard.ear.rate() {
+                        heard.ear.hear(&chunk.samples, chunk.channels as usize);
+                    }
+                }
                 if blending || !tail.chunks.is_empty() {
                     tail.chunks.push_back(chunk);
                 } else {
@@ -2009,12 +2137,22 @@ fn decode_loop(
                 playing.finished = true;
                 near_end = true;
                 if tail.epoch == epoch && !tail.chunks.is_empty() {
-                    *shared.tail.lock().unwrap() = Some(Tail {
+                    let mut ending = Tail {
                         epoch,
                         chunks: std::mem::take(&mut tail.chunks),
-                    });
+                        meeting: None,
+                    };
+                    if let Some(heard) = listening.take().filter(|heard| heard.epoch == epoch) {
+                        let transition = shared.transition.lock().unwrap();
+                        let token = transition.token(&shared, playing.generation, epoch);
+                        let arriving = token.and_then(|token| transition.arriving(token));
+                        let revision = shared.revision.load(Relaxed);
+                        drop(transition);
+                        (outbox, ending) = heard.arrange(ending, arriving.as_deref(), revision);
+                    }
+                    *shared.tail.lock().unwrap() = Some(ending);
                 }
-                pending = Some(Chunk::end_of_track(epoch));
+                outbox.push_back(Chunk::end_of_track(epoch));
             }
             Err(message) => {
                 (near_end, awaiting_handoff) = (false, false);
@@ -2467,6 +2605,10 @@ impl Player {
         self.shared.crossfade_ms.store(over.as_millis() as u32, Relaxed);
     }
 
+    pub fn set_dj(&self, dj: bool) {
+        self.shared.dj.store(dj, Relaxed);
+    }
+
     pub fn forget_streams(&self) {
         self.streams.forget_all();
     }
@@ -2614,9 +2756,17 @@ pub mod fake {
         pub gain: f32,
         pub priming: u32,
         pub padding: u32,
+        pub drums: Option<(f64, f64)>,
     }
 
     impl Song {
+        pub fn drums(bpm: f64, first: f64, tone: f32, seconds: usize) -> Self {
+            Self {
+                drums: Some((60.0 / bpm, first)),
+                ..Self::level(tone, 48_000, 48_000 * seconds)
+            }
+        }
+
         pub fn ramp(number: u32, frames: usize) -> Self {
             Self {
                 rate: 1000,
@@ -2626,6 +2776,7 @@ pub mod fake {
                 gain: 1.0,
                 priming: 0,
                 padding: 0,
+                drums: None,
             }
         }
 
@@ -2639,6 +2790,18 @@ pub mod fake {
         }
 
         pub fn samples(&self) -> Vec<f32> {
+            if let Some((period, first)) = self.drums {
+                let rate = f64::from(self.rate);
+                let hit: Vec<f32> = (0..self.rate / 10)
+                    .map(|frame| f64::from(frame) / rate)
+                    .map(|since| 0.35 * ((-since * 40.0).exp() * (since * 2_000.0 * std::f64::consts::TAU).sin()) as f32)
+                    .collect();
+                let sound = |frame: usize| {
+                    let since = (frame as f64 / rate - first).rem_euclid(period);
+                    self.first + hit.get((since * rate) as usize).copied().unwrap_or(0.0)
+                };
+                return (0..self.frames).flat_map(|frame| [sound(frame); 2]).collect();
+            }
             (0..self.frames * 2).map(|at| self.first + self.step * at as f32).collect()
         }
 
@@ -3027,6 +3190,93 @@ mod tests {
         until("the rest of the second song is decoded", || listener.shared_end());
         let rest = listener.hear(2 * 1000);
         assert!(rest[4..].iter().all(|sample| *sample == 0.25));
+    }
+
+    fn mixing(songs: &[(&str, Song)]) -> (Player, Listener) {
+        let shelf = Shelf::with(songs);
+        let player = player(&shelf, || {});
+        player.set_dj(true);
+        let mut listener = Listener::of(&player);
+        player.load(songs[0].0);
+        player.pretend_to_play();
+        player.plan_next(Some((songs[1].0, 1)));
+        until("the first song is heard", || listener.hear(64)[63] != 0.0);
+        (player, listener)
+    }
+
+    fn hear_steadily(listener: &mut Listener, frames: usize) -> Vec<f32> {
+        let mut heard = Vec::with_capacity(frames);
+        while heard.len() < frames {
+            until("sound is waiting", || {
+                listener.source().look_ahead();
+                listener.source().ahead.front().is_some()
+            });
+            let source = listener.source();
+            let left = source.samples.len() - source.at + source.ahead[0].samples.len();
+            heard.extend(listener.hear(left).chunks_exact(2).map(|frame| frame[0]));
+        }
+        heard
+    }
+
+    fn hits(heard: &[f32]) -> Vec<f64> {
+        let mut found: Vec<f64> = Vec::new();
+        let mut slow = heard[0];
+        for (at, sample) in heard.iter().enumerate() {
+            slow += (sample - slow) * 0.002;
+            let at = at as f64 / 48_000.0;
+            if (sample - slow).abs() > 0.1 && found.last().is_none_or(|last| at - last > 0.2) {
+                found.push(at);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn dj_mode_brings_the_next_song_in_on_the_beat_at_its_own_speed() {
+        for (old, new) in [(120.0, 126.0), (124.0, 118.0), (174.0, 88.0)] {
+            let songs = [("a", Song::drums(old, 0.31, 0.0, 44)), ("b", Song::drums(new, 0.12, 0.0, 44))];
+            let (player, mut listener) = mixing(&songs);
+            let mut heard = hear_steadily(&mut listener, 48_000 * 15);
+            until("the next song is ready", || listener.prefix_ms().is_some());
+            heard.extend(hear_steadily(&mut listener, 48_000 * 42));
+            assert_eq!(player.take_committed(), Some(1));
+            let gaps: Vec<f64> = hits(&heard)[1..].windows(2).map(|pair| pair[1] - pair[0]).collect();
+            let (before, after) = (60.0 / old, 60.0 / new);
+            assert!(gaps[..40].iter().all(|gap| (gap - before).abs() < 0.004), "{gaps:?}");
+            assert!(gaps[gaps.len() - 20..].iter().all(|gap| (gap - after).abs() < 0.004), "{gaps:?}");
+            let slowest = before.max(after) + 0.012;
+            assert!(gaps.iter().all(|gap| *gap < slowest), "{gaps:?}");
+            let quickest = before.min(after).min(before.max(after) / 2.0 * 1.02) - 0.012;
+            assert!(gaps.iter().all(|gap| *gap > quickest), "{:?}", &gaps[40..]);
+        }
+    }
+
+    #[test]
+    fn dj_mode_blends_smoothly_when_a_song_has_no_beat() {
+        let songs = [
+            ("a", Song::level(0.5, 48_000, 48_000 * 44)),
+            ("b", Song::level(0.25, 48_000, 48_000 * 44)),
+        ];
+        let (player, mut listener) = mixing(&songs);
+        let heard = hear_steadily(&mut listener, 48_000 * 54);
+        assert_eq!(player.take_committed(), Some(1));
+        assert!(heard[4800..].iter().all(|sample| (0.2..0.75).contains(sample)));
+        let done = heard.iter().rposition(|sample| (sample - 0.25).abs() > 1e-3).unwrap();
+        assert!((40 * 48_000..45 * 48_000).contains(&done), "{done}");
+    }
+
+    #[test]
+    fn dj_mode_plays_a_song_to_its_end_when_nothing_follows() {
+        let songs = [("a", Song::drums(120.0, 0.2, 0.0, 44)), ("b", Song::drums(120.0, 0.2, 0.0, 44))];
+        let (player, mut listener) = mixing(&songs);
+        let mut heard = hear_steadily(&mut listener, 48_000 * 27);
+        player.withdraw_next();
+        until("the song ends", || {
+            heard.extend(listener.hear(9_600).chunks_exact(2).map(|frame| frame[0]));
+            player.take_ended()
+        });
+        assert!(heard.len() > 48_000 * 42);
+        assert_eq!(player.take_committed(), None);
     }
 
     #[test]

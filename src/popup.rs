@@ -42,11 +42,11 @@ pub struct Card {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Spot {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
+pub struct Spot {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 
 pub struct Songs {
@@ -54,11 +54,18 @@ pub struct Songs {
     pub disk: Option<Arc<Store>>,
 }
 
-fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32) -> ColorImage {
+pub fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32, width: f32, rows: usize) -> ColorImage {
     let points = ctx.pixels_per_point();
     let font = egui::FontId::new(font.size * scale / points, font.family);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::WHITE);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(TEXT_WIDTH * scale / points);
+    job.wrap = egui::text::TextWrapping {
+        max_rows: rows,
+        ..egui::text::TextWrapping::truncate_at_width(width * scale / points)
+    };
+    if rows > 1 {
+        job.wrap.break_anywhere = false;
+        job.halign = egui::Align::Center;
+    }
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
     let atlas = ctx.fonts(|fonts| fonts.image());
     let size = [
@@ -68,7 +75,7 @@ fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32) ->
     let mut drawn = ColorImage::filled(size, Color32::TRANSPARENT);
     for row in &galley.rows {
         for glyph in row.glyphs.iter().filter(|glyph| !glyph.uv_rect.is_nothing()) {
-            let corner = (row.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset) * points;
+            let corner = (row.pos - galley.rect.min.to_vec2() + glyph.pos.to_vec2() + glyph.uv_rect.offset) * points;
             let (left, top) = (corner.x.round() as i64, corner.y.round() as i64);
             for from_y in glyph.uv_rect.min[1]..glyph.uv_rect.max[1] {
                 for from_x in glyph.uv_rect.min[0]..glyph.uv_rect.max[0] {
@@ -88,8 +95,8 @@ fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32) ->
 pub fn words(ctx: &egui::Context, item: &Item, fonts: [egui::FontId; 2], scale: f32) -> Words {
     let [title, credit] = fonts;
     Words {
-        title: lettering(ctx, &item.title, title, scale),
-        credit: lettering(ctx, item.credit(), credit, scale),
+        title: lettering(ctx, &item.title, title, scale, TEXT_WIDTH, 1),
+        credit: lettering(ctx, item.credit(), credit, scale, TEXT_WIDTH, 1),
     }
 }
 
@@ -232,7 +239,7 @@ use native::present;
 pub use native::scale_of;
 
 #[cfg(windows)]
-mod native {
+pub mod native {
     use super::{Card, STAY, Spot, TURN, pose, resting_place, sideways};
     use eframe::egui::vec2;
     use std::ffi::c_void;
@@ -264,7 +271,7 @@ mod native {
         }
     }
 
-    fn inside_of(window: HWND) -> Option<Spot> {
+    pub fn inside_of(window: HWND) -> Option<Spot> {
         let mut inner = RECT::default();
         let mut origin = POINT::default();
         let found = unsafe { GetClientRect(window, &mut inner) != 0 && ClientToScreen(window, &mut origin) != 0 };
@@ -276,15 +283,15 @@ mod native {
         })
     }
 
-    pub(super) struct Sheet {
-        pub(super) window: HWND,
+    pub struct Sheet {
+        pub window: HWND,
         canvas: HDC,
         bitmap: HBITMAP,
         size: SIZE,
     }
 
     impl Sheet {
-        pub(super) fn new(card: &Card) -> Option<Self> {
+        pub fn new(card: &Card) -> Option<Self> {
             let size = SIZE {
                 cx: card.size[0] as i32,
                 cy: card.size[1] as i32,
@@ -348,7 +355,7 @@ mod native {
             }
         }
 
-        pub(super) fn place(&self, left: f32, top: f32, opacity: f32) -> bool {
+        pub fn place(&self, left: f32, top: f32, opacity: f32) -> bool {
             let at = POINT {
                 x: left.round() as i32,
                 y: top.round() as i32,
@@ -374,11 +381,11 @@ mod native {
             }
         }
 
-        pub(super) fn keep_out_of_captures(&self) -> bool {
+        pub fn keep_out_of_captures(&self) -> bool {
             unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) != 0 }
         }
 
-        pub(super) fn show(&self) {
+        pub fn show(&self) {
             unsafe { ShowWindow(self.window, SW_SHOWNOACTIVATE) };
         }
     }
@@ -393,12 +400,18 @@ mod native {
         }
     }
 
-    pub(super) fn answer_messages() {
+    pub fn answer_messages() {
         let mut message = MSG::default();
         unsafe {
             while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 DispatchMessageW(&message);
             }
+        }
+    }
+
+    pub fn next_frame() {
+        if unsafe { DwmFlush() } != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
         }
     }
 
@@ -428,8 +441,8 @@ mod native {
             }
             if away == 0.0 && leaving.is_none() {
                 unsafe { MsgWaitForMultipleObjects(0, null(), 0, LOOK_EVERY_MS, QS_ALLINPUT) };
-            } else if unsafe { DwmFlush() } != 0 {
-                std::thread::sleep(std::time::Duration::from_millis(8));
+            } else {
+                next_frame();
             }
         }
     }

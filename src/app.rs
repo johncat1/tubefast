@@ -1,6 +1,7 @@
 use crate::art::Art;
 use crate::auth;
 use crate::cache::{self, OwnHome, Store};
+use crate::captions::Captions;
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
 use crate::game::{Watch, Wishes};
@@ -505,6 +506,7 @@ pub struct App {
     tray: Option<Tray>,
     game: Option<Watch>,
     remote: Option<Remote>,
+    captions: Option<Captions>,
     pub effects: Arc<Controls>,
     window: isize,
     fitted: Option<egui::Vec2>,
@@ -700,6 +702,7 @@ impl App {
             tray: None,
             game: None,
             remote: None,
+            captions: None,
             effects,
             window: watched_window(cc),
             fitted: None,
@@ -917,7 +920,9 @@ impl App {
     }
 
     fn look_up_lyrics(&mut self) {
-        if !self.expanded || !self.saved.lyrics_open {
+        let floating = self.captions.as_ref().is_some_and(Captions::wanted);
+        let open = self.expanded && self.saved.lyrics_open;
+        if !floating && !open {
             return;
         }
         let Some(song) = self.now_playing() else {
@@ -957,6 +962,20 @@ impl App {
                 _ => send(found),
             }
         });
+    }
+
+    fn feed_captions(&mut self) {
+        let playing = self
+            .saved
+            .current
+            .and_then(|at| self.saved.queue.get(at))
+            .map(|item| item.video_id.as_str());
+        let Some(captions) = &mut self.captions else { return };
+        let song = self.lyrics.as_ref().and_then(|(video_id, words)| match words {
+            Words::Ready(lyrics) if lyrics.synced && playing == Some(video_id.as_str()) => Some((video_id.as_str(), &lyrics.lines[..])),
+            _ => None,
+        });
+        captions.feed(song);
     }
 
     fn look_up_translation(&mut self) {
@@ -1921,6 +1940,15 @@ impl App {
         self.effects.set_weather(rain, waves);
         playback.set_smart_shuffle(plugins.smart_shuffle);
         playback.player.set_crossfade(plugins.crossfade_length());
+        playback.player.set_dj(plugins.dj);
+        if plugins.game_lyrics {
+            let captions = self
+                .captions
+                .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status()));
+            captions.set_low(plugins.lyrics_low);
+        } else {
+            self.captions = None;
+        }
         if crate::plugins::save_data(plugins.saving()) {
             playback.player.forget_streams();
         }
@@ -2793,6 +2821,7 @@ impl eframe::App for App {
         drop(playback);
         self.look_up_covers();
         self.look_up_lyrics();
+        self.feed_captions();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
             ctx.request_repaint_after(self.progress_tick(unseen, ui::watched(ctx)));
@@ -3068,6 +3097,7 @@ impl App {
             tray: None,
             game: None,
             remote: None,
+            captions: None,
             effects,
             window: 0,
             fitted: None,
@@ -3553,6 +3583,18 @@ mod tests {
         assert_eq!(press(false, egui::Key::ArrowDown, none), Some(-2));
         assert_eq!(press(false, egui::Key::ArrowUp, egui::Modifiers::COMMAND), None);
         assert_eq!(press(true, egui::Key::ArrowUp, none), None);
+    }
+
+    #[test]
+    fn dj_mode_and_crossfade_are_never_on_together() {
+        let mut app = App::offline(Saved::default(), None);
+        let both = Plugins {
+            dj: true,
+            crossfade: true,
+            ..Plugins::default()
+        };
+        app.act(Action::Plugins(both));
+        assert!(app.saved.plugins.dj && !app.saved.plugins.crossfade);
     }
 
     #[test]

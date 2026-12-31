@@ -40,7 +40,7 @@ const LRCLIB_API: &str = "https://lrclib.net/api/get";
 const LRCLIB_UA: &str = concat!("Tubefast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
 const LRCLIB_WAIT: Duration = Duration::from_secs(6);
 const LRCLIB_SOURCE: &str = "Source: lrclib.net";
-const LYRICS_PAUSE: &str = "♪";
+pub const PAUSE: &str = "♪";
 const AAC_ITAG: u64 = 140;
 const OPUS_ITAG: u64 = 251;
 const SMALL_OPUS_ITAG: u64 = 250;
@@ -987,7 +987,7 @@ fn lrclib_lyrics(found: &Value) -> Option<Lyrics> {
         let (minutes, seconds) = stamp.split_once(':')?;
         let start = minutes.parse::<u64>().ok()? * 60_000 + (seconds.parse::<f64>().ok()? * 1000.0).round() as u64;
         let words = Some(words.trim()).filter(|words| !words.is_empty());
-        Some((start, words.unwrap_or(LYRICS_PAUSE).to_owned()))
+        Some((start, words.unwrap_or(PAUSE).to_owned()))
     });
     let mut lines: Vec<(u64, String)> = timed.collect();
     let synced = !lines.is_empty();

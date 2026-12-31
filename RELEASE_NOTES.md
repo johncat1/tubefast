@@ -5,3 +5,5 @@
 - Music keeps playing through short signal drops, and the data counter now shows what Drift really used
 - The up and down arrow keys change the volume by 1%
 - Plugins has a Reset all button, with Undo
+- New plugin: DJ mode mixes each song into the next on the beat
+- New plugin: Lyrics in game floats the line being sung over Roblox

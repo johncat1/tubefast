@@ -46,6 +46,7 @@ pub struct Plugins {
     pub motion: bool,
     pub crossfade: bool,
     pub crossfade_seconds: f32,
+    pub dj: bool,
     pub weather: bool,
     pub rain: f32,
     pub waves: f32,
@@ -54,6 +55,8 @@ pub struct Plugins {
     pub smart_shuffle: bool,
     pub song_popup: bool,
     pub popup_corner: u8,
+    pub game_lyrics: bool,
+    pub lyrics_low: bool,
     pub game_mode: bool,
     pub game_level: f32,
     pub smart_volume: bool,
@@ -75,6 +78,7 @@ impl Default for Plugins {
             motion: true,
             crossfade: false,
             crossfade_seconds: 4.0,
+            dj: false,
             weather: false,
             rain: 0.5,
             waves: 0.35,
@@ -83,6 +87,8 @@ impl Default for Plugins {
             smart_shuffle: true,
             song_popup: true,
             popup_corner: 3,
+            game_lyrics: false,
+            lyrics_low: false,
             game_mode: false,
             game_level: 0.35,
             smart_volume: true,
@@ -103,6 +109,7 @@ impl Plugins {
         self.nightcore_level = sound(self.nightcore_level, usual.nightcore_level);
         self.popup_corner %= crate::popup::CORNERS;
         self.nightcore &= !self.slowed;
+        self.crossfade &= !self.dj;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);
         self.game_level = sound(self.game_level, usual.game_level);
         self.crossfade_seconds = if self.crossfade_seconds.is_finite() {

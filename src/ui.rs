@@ -322,6 +322,10 @@ fn bold(size: f32) -> FontId {
     FontId::new(size, FAMILIES[1].clone())
 }
 
+pub fn caption_font(size: f32) -> FontId {
+    bold(size)
+}
+
 fn display(size: f32) -> FontId {
     FontId::new(size * DISPLAY_SCALE, FAMILIES[2].clone())
 }
@@ -5138,6 +5142,13 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     auto.show(ui, &mut next.auto_sound, |ui, size| {
         level_row(ui, size, icon::FADERS, "Strength", strength)
     });
+    let dj = Plug {
+        title: "DJ mode",
+        symbol: icon::DISC,
+        text: "Mixes each song into the next on the beat",
+        rows: 0,
+    };
+    dj.show(ui, &mut next.dj, |_, _| {});
     let crossfade = Plug {
         title: "Crossfade",
         symbol: icon::INTERSECT,
@@ -5152,6 +5163,9 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             *seconds = (1.0 + fraction * steps).round();
         }
     });
+    if next.dj && next.crossfade {
+        (next.dj, next.crossfade) = (!now.dj, !now.crossfade);
+    }
     let smart = Plug {
         title: "Smart volume",
         symbol: icon::SPEAKER_LOW,
@@ -5180,6 +5194,16 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         if corner_row(ui, size, corner) {
             out.push(Action::TryPopup);
         }
+    });
+    let lyrics = Plug {
+        title: "Lyrics in game",
+        symbol: icon::MICROPHONE_STAGE,
+        text: "The line being sung floats over Roblox",
+        rows: 1,
+    };
+    let low = &mut next.lyrics_low;
+    lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
+        *low ^= switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low);
     });
     let weather = Plug {
         title: "Rain mixer",
