@@ -405,6 +405,11 @@ impl Covered {
         self.0.insert(from, to);
     }
 
+    fn through(&self, at: u64) -> Option<u64> {
+        let (_, end) = self.0.range(..=at).next_back()?;
+        (*end > at).then_some(*end)
+    }
+
     fn all(&self, len: u64) -> bool {
         self.0.get(&0).is_some_and(|end| *end >= len)
     }
@@ -418,6 +423,20 @@ pub struct Saving {
 }
 
 impl Saving {
+    pub fn through(&self, at: u64) -> Option<u64> {
+        self.covered.through(at)
+    }
+
+    pub fn read_back(&mut self, at: u64, into: &mut [u8]) -> Option<usize> {
+        let left = self.covered.through(at)? - at;
+        let part = self.part.as_mut()?;
+        let file = part.file.as_mut()?;
+        let wanted = left.min(into.len() as u64) as usize;
+        file.seek(SeekFrom::Start(part.start + at)).ok()?;
+        file.read_exact(&mut into[..wanted]).ok()?;
+        Some(wanted)
+    }
+
     pub fn write(mut self, at: u64, bytes: &[u8]) -> Option<Self> {
         let mut part = match self.part.take() {
             Some(part) => part,
@@ -443,6 +462,15 @@ pub struct Recording {
     len: u64,
     at: u64,
     pinned: bool,
+}
+
+impl Recording {
+    pub fn read_quietly(&mut self, at: u64, into: &mut [u8]) -> Option<usize> {
+        let wanted = self.len.saturating_sub(at).min(into.len() as u64) as usize;
+        self.file.seek(SeekFrom::Start(self.start + at)).ok()?;
+        self.file.read_exact(&mut into[..wanted]).ok()?;
+        (wanted > 0).then_some(wanted)
+    }
 }
 
 impl Read for Recording {

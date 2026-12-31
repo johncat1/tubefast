@@ -204,6 +204,9 @@ fn native_options() -> eframe::NativeOptions {
         .with_icon(ui::app_icon());
     eframe::NativeOptions {
         viewport,
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
         ..Default::default()
     }
 }

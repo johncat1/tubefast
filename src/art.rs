@@ -13,6 +13,9 @@ const WORKERS: usize = 4;
 const MAX_QUEUED_JOBS: usize = 32;
 const MAX_FAILED: usize = 128;
 const BUDGET_BYTES: usize = 16 * 1024 * 1024;
+const ALWAYS_KEPT_BYTES: usize = 5 * 1024 * 1024;
+const UNSEEN_FOR: Duration = Duration::from_secs(8);
+const SWEEP_EVERY: Duration = Duration::from_secs(2);
 const MAX_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
 const FADE: f32 = 0.16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
@@ -43,6 +46,7 @@ enum Slot {
         texture: TextureHandle,
         tint: Color32,
         used: u64,
+        seen: Instant,
         bytes: usize,
         since: Instant,
     },
@@ -50,6 +54,7 @@ enum Slot {
 
 #[derive(Default)]
 struct Cache {
+    swept: Option<Instant>,
     slots: HashMap<Sized, Slot>,
     frame: u64,
     bytes: usize,
@@ -63,8 +68,11 @@ impl Cache {
         others
             .into_iter()
             .find_map(|size| match self.slots.get_mut(&(ytm::sized(url, size), size)) {
-                Some(Slot::Ready { texture, tint, used, .. }) => {
+                Some(Slot::Ready {
+                    texture, tint, used, seen, ..
+                }) => {
                     *used = frame;
+                    *seen = Instant::now();
                     Some(Picture {
                         id: texture.id(),
                         tint: *tint,
@@ -74,6 +82,35 @@ impl Cache {
                 }
                 _ => None,
             })
+    }
+
+    fn sweep(&mut self, now: Instant) -> Option<Duration> {
+        let since_last = self.swept.map_or(SWEEP_EVERY, |at| now.saturating_duration_since(at));
+        if since_last < SWEEP_EVERY {
+            return None;
+        }
+        self.swept = Some(now);
+        let mut unseen: Vec<(Instant, usize, Sized)> = Vec::new();
+        for (key, slot) in &self.slots {
+            if let Slot::Ready { used, seen, bytes, .. } = slot
+                && used + 1 < self.frame
+            {
+                unseen.push((*seen, *bytes, key.clone()));
+            }
+        }
+        unseen.sort_unstable();
+        for (seen, bytes, key) in unseen {
+            if self.bytes <= ALWAYS_KEPT_BYTES {
+                return None;
+            }
+            let away = now.saturating_duration_since(seen);
+            if away < UNSEEN_FOR {
+                return Some(UNSEEN_FOR - away + SWEEP_EVERY);
+            }
+            self.slots.remove(&key);
+            self.bytes -= bytes;
+        }
+        None
     }
 
     fn follow_saver(&mut self, frugal: bool) {
@@ -161,6 +198,7 @@ impl Art {
                         texture: ctx.load_texture(&key.0, image, TextureOptions::LINEAR),
                         tint,
                         used: frame,
+                        seen: Instant::now(),
                         bytes,
                         since: Instant::now(),
                     }
@@ -174,6 +212,11 @@ impl Art {
         }
         if failed_loaded {
             prune_failed(&mut cache);
+        }
+        if cache.bytes > ALWAYS_KEPT_BYTES
+            && let Some(wait) = cache.sweep(Instant::now())
+        {
+            ctx.request_repaint_after(wait);
         }
         if cache.bytes > budget {
             let mut idle: Vec<(u64, usize, Sized)> = cache
@@ -209,10 +252,12 @@ impl Art {
                 texture,
                 tint,
                 used,
+                seen,
                 since,
                 ..
             }) => {
                 *used = frame;
+                *seen = Instant::now();
                 let picture = Picture {
                     id: texture.id(),
                     tint: *tint,
@@ -510,6 +555,7 @@ mod tests {
         let mut cache = Cache::default();
         for px in [64, 256, 512] {
             let slot = Slot::Ready {
+                seen: Instant::now(),
                 texture: ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR),
                 tint: NEUTRAL_TINT,
                 used: 0,
@@ -535,6 +581,7 @@ mod tests {
             let texture = ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR);
             let id = texture.id();
             let slot = Slot::Ready {
+                seen: Instant::now(),
                 texture,
                 tint: NEUTRAL_TINT,
                 used: 0,
@@ -766,5 +813,33 @@ mod tests {
         assert_eq!(cover_from(&disk, SONG, 64, false, &asked), 64);
         assert_eq!(*asked.lock().unwrap(), [SONG]);
         assert!(disk.read_art(&ytm::sized(SONG, 512)).is_none());
+    }
+
+    #[test]
+    fn covers_scrolled_away_are_let_go_after_a_few_seconds_and_a_few_always_stay() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut cache = Cache {
+            frame: 100,
+            ..Cache::default()
+        };
+        let bytes = 1024 * 1024;
+        for at in 0..12_u32 {
+            let slot = Slot::Ready {
+                seen: now,
+                texture: ctx.load_texture("cover", ColorImage::filled([1, 1], Color32::RED), TextureOptions::LINEAR),
+                tint: Color32::RED,
+                used: if at < 2 { 100 } else { 50 },
+                bytes,
+                since: now,
+            };
+            cache.slots.insert((format!("{at}"), at), slot);
+            cache.bytes += bytes;
+        }
+        assert!(cache.sweep(now + Duration::from_secs(3)).is_some());
+        assert_eq!((cache.slots.len(), cache.sweep(now + Duration::from_secs(4))), (12, None));
+        assert_eq!(cache.sweep(now + Duration::from_secs(20)), None);
+        assert_eq!((cache.slots.len(), cache.bytes), (5, ALWAYS_KEPT_BYTES));
+        assert!((0..2_u32).all(|at| cache.slots.contains_key(&(format!("{at}"), at))));
     }
 }

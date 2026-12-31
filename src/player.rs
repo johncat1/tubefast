@@ -27,6 +27,7 @@ use symphonia::core::units::{Time, TimeBase};
 
 const RANGE_BYTES: u64 = 256 * 1024;
 const WINDOW_BYTES: u64 = 8 * 1024 * 1024;
+const SMALL_WINDOW_BYTES: u64 = 1536 * 1024;
 const KEPT_BEHIND: u64 = 1024 * 1024;
 const USUAL_BYTES_PER_SECOND: u64 = 16 * 1024;
 const AHEAD_SECONDS: u64 = 90;
@@ -718,12 +719,13 @@ impl Window {
         }
     }
 
-    fn make_room(&mut self, ahead: u64) {
-        while self.held() + RANGE_BYTES > WINDOW_BYTES {
+    fn make_room(&mut self, ahead: u64, most: u64) {
+        let behind_kept = if most < WINDOW_BYTES { 0 } else { KEPT_BEHIND };
+        while self.held() + RANGE_BYTES > most {
             let behind = self.pieces.iter().next().map(|(start, bytes)| (*start, start + bytes.len() as u64));
             let beyond = self.pieces.keys().next_back().copied();
             match (behind, beyond) {
-                (Some((start, end)), _) if end + KEPT_BEHIND <= self.reader => self.pieces.remove(&start),
+                (Some((start, end)), _) if end + behind_kept <= self.reader => self.pieces.remove(&start),
                 (_, Some(start)) if start > self.reader + ahead => self.pieces.remove(&start),
                 _ => return,
             };
@@ -838,7 +840,41 @@ impl AudioRoute {
     }
 }
 
+#[derive(Default)]
+enum Aside {
+    #[default]
+    Nowhere,
+    Growing(Saving),
+    Whole(Recording),
+}
+
+impl Aside {
+    fn through(&self, at: u64, len: u64) -> Option<u64> {
+        match self {
+            Self::Nowhere => None,
+            Self::Growing(saving) => saving.through(at),
+            Self::Whole(_) => (at < len).then_some(len),
+        }
+    }
+
+    fn read(&mut self, at: u64, into: &mut [u8]) -> Option<usize> {
+        match self {
+            Self::Nowhere => None,
+            Self::Growing(saving) => saving.read_back(at, into),
+            Self::Whole(recording) => recording.read_quietly(at, into),
+        }
+    }
+}
+
+struct Shelved {
+    songs: Arc<Songs>,
+    video_id: String,
+    quality: u8,
+    saving: Saving,
+}
+
 struct Fetch {
+    shelf: Option<(Arc<Songs>, String, u8)>,
     failed_hosts: FailedHosts,
     window: Mutex<Window>,
     changed: Condvar,
@@ -846,7 +882,7 @@ struct Fetch {
     usual_len: u64,
     failed: AtomicBool,
     state: Arc<StreamState>,
-    saving: Mutex<Option<Saving>>,
+    aside: Mutex<Aside>,
 }
 
 impl Fetch {
@@ -860,11 +896,16 @@ impl Fetch {
         failed_hosts: FailedHosts,
         (len, usual_len): (u64, u64),
         state: Arc<StreamState>,
-        saving: Option<Saving>,
+        shelved: Option<Shelved>,
         renew: impl FnMut() -> Option<String> + Send + 'static,
     ) -> Arc<Fetch> {
         let yt = yt.clone();
+        let (shelf, aside) = match shelved {
+            Some(kept) => (Some((kept.songs, kept.video_id, kept.quality)), Aside::Growing(kept.saving)),
+            None => (None, Aside::Nowhere),
+        };
         let fetch = Arc::new(Fetch {
+            shelf,
             failed_hosts,
             window: Mutex::default(),
             changed: Condvar::new(),
@@ -872,7 +913,7 @@ impl Fetch {
             usual_len,
             failed: AtomicBool::new(false),
             state,
-            saving: Mutex::new(saving),
+            aside: Mutex::new(aside),
         });
         let worker = fetch.clone();
         std::thread::spawn(move || {
@@ -899,13 +940,14 @@ impl Fetch {
     fn next_range(&self) -> Option<(u64, u64)> {
         let mut window = self.window.lock().unwrap();
         while self.current() {
+            let reach = self.reach(&window, window.reader);
             if window.held() >= self.len {
                 self.state.filling.store(false, Release);
                 return None;
             }
             let ahead = self.state.ahead_bytes(self.len);
-            window.make_room(ahead);
-            let from = window.loaded_until(window.reader);
+            window.make_room(ahead, self.most_held());
+            let from = reach;
             self.show_loaded(from);
             if from < self.len && from < window.reader + ahead {
                 self.state.filling.store(true, Release);
@@ -918,6 +960,50 @@ impl Fetch {
         None
     }
 
+    fn most_held(&self) -> u64 {
+        match *self.aside.lock().unwrap() {
+            Aside::Nowhere => WINDOW_BYTES,
+            _ => SMALL_WINDOW_BYTES,
+        }
+    }
+
+    fn reach(&self, window: &Window, from: u64) -> u64 {
+        let aside = self.aside.lock().unwrap();
+        let mut at = from;
+        loop {
+            at = window.loaded_until(at);
+            match aside.through(at, self.len) {
+                Some(further) => at = further,
+                None => return at,
+            }
+        }
+    }
+
+    fn read_aside(&self, at: u64, into: &mut [u8]) -> Option<usize> {
+        let mut aside = self.aside.lock().unwrap();
+        aside.through(at, self.len)?;
+        let read = aside.read(at, into);
+        if read.is_none() {
+            *aside = Aside::Nowhere;
+        }
+        read
+    }
+
+    fn set_aside(&self, at: u64, bytes: &[u8]) {
+        let mut aside = self.aside.lock().unwrap();
+        *aside = match std::mem::take(&mut *aside) {
+            Aside::Growing(saving) => match saving.write(at, bytes) {
+                Some(saving) => Aside::Growing(saving),
+                None => self
+                    .shelf
+                    .as_ref()
+                    .and_then(|(songs, video_id, quality)| songs.find(video_id, *quality))
+                    .map_or(Aside::Nowhere, |(_, recording)| Aside::Whole(recording)),
+            },
+            other => other,
+        };
+    }
+
     fn show_loaded(&self, until: u64) {
         self.state.buffered.store((until * 1000 / self.len.max(1)) as u32, Relaxed);
     }
@@ -926,23 +1012,21 @@ impl Fetch {
         if self.usual_len > self.len {
             meter::shrunk((bytes.len() as f64 * (self.usual_len as f64 / self.len as f64 - 1.0)) as u64);
         }
+        self.set_aside(at, bytes);
         let mut window = self.window.lock().unwrap();
         window.add(at, bytes);
-        let loaded = window.loaded_until(window.reader);
+        let loaded = self.reach(&window, window.reader);
         self.show_loaded(loaded);
         let reader = window.reader;
         drop(window);
         self.changed.notify_all();
-        let mut saving = self.saving.lock().unwrap();
-        *saving = saving.take().and_then(|saving| saving.write(at, bytes));
-        drop(saving);
         let next = at + bytes.len() as u64;
         (reader <= next && next <= loaded) || (next..=to).contains(&reader)
     }
 
     fn starving(&self) -> bool {
         let window = self.window.lock().unwrap();
-        window.reader < self.len && window.piece_at(window.reader).is_none()
+        window.reader < self.len && self.reach(&window, window.reader) == window.reader
     }
 
     fn rest(&self, delay: Duration) {
@@ -1052,6 +1136,13 @@ impl Read for Reader {
             if let Some(loaded) = window.piece_at(self.at) {
                 let count = loaded.len().min(out.len());
                 out[..count].copy_from_slice(&loaded[..count]);
+                self.at += count as u64;
+                window.reader = self.at;
+                drop(window);
+                self.fetch.changed.notify_all();
+                return Ok(count);
+            }
+            if let Some(count) = self.fetch.read_aside(self.at, out) {
                 self.at += count as u64;
                 window.reader = self.at;
                 drop(window);
@@ -1222,8 +1313,16 @@ impl Track {
             duration_ms,
             gain,
         };
-        let saving = urls.songs.as_ref().and_then(|songs| songs.save(label));
-        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), (len, usual_len), state.clone(), saving, renew);
+        let quality = label.quality;
+        let shelved = urls.songs.as_ref().and_then(|songs| {
+            Some(Shelved {
+                saving: songs.save(label)?,
+                songs: songs.clone(),
+                video_id: video_id.to_owned(),
+                quality,
+            })
+        });
+        let fetch = Fetch::start(yt, url, urls.failed_hosts.clone(), (len, usual_len), state.clone(), shelved, renew);
         let reader = Reader {
             fetch: fetch.clone(),
             at: 0,
@@ -4072,7 +4171,8 @@ mod tests {
             usual_len: len,
             failed: AtomicBool::new(false),
             state,
-            saving: Mutex::default(),
+            shelf: None,
+            aside: Mutex::default(),
         })
     }
 
@@ -4086,6 +4186,59 @@ mod tests {
             at: 0,
             seekable: Arc::default(),
         }
+    }
+
+    fn shelved_fetch(songs: &Arc<Songs>, label: Label, len: u64, state: Arc<StreamState>) -> Arc<Fetch> {
+        let mut fetch = Arc::into_inner(idle_fetch(b"", len, state)).unwrap();
+        fetch.shelf = Some((songs.clone(), label.video_id.clone(), label.quality));
+        fetch.aside = Mutex::new(songs.save(label).map_or(Aside::Nowhere, Aside::Growing));
+        Arc::new(fetch)
+    }
+
+    #[test]
+    fn a_song_being_kept_needs_little_memory_and_going_back_asks_for_nothing() {
+        let (bytes, state) = four_minutes();
+        let songs = Arc::new(Songs::in_folder(crate::songs::folder_for_tests("aside"), 100_000_000));
+        let label = Label {
+            video_id: "a".to_owned(),
+            quality: ytm::FULL_QUALITY,
+            opus: true,
+            len: bytes.len() as u64,
+            duration_ms: 240_000,
+            gain: 1.0,
+        };
+        let fetch = shelved_fetch(&songs, label, bytes.len() as u64, state);
+        let asked = Asked::default();
+        let (worker, source, log) = (fetch.clone(), bytes.clone(), asked.clone());
+        let download = std::thread::spawn(move || {
+            let get = |_: &str, from, to| {
+                log.lock().unwrap().push((from, to));
+                served(&source, from, to)
+            };
+            worker.download("song".to_owned(), get, || None, Renewals::new(NO_BACKOFF))
+        });
+        let mut reader = reader_of(&fetch);
+        let mut read = |from: usize, len: usize| {
+            reader.seek(SeekFrom::Start(from as u64)).unwrap();
+            let mut heard = vec![0; len];
+            reader.read_exact(&mut heard).unwrap();
+            assert!(heard == bytes[from..from + len]);
+            assert!(fetch.window.lock().unwrap().held() <= SMALL_WINDOW_BYTES + 2 * RANGE_BYTES);
+        };
+        let mega = 1024 * 1024;
+        read(0, 2 * mega);
+        full(&fetch);
+        let before = asked.lock().unwrap().len();
+        read(1000, mega);
+        full(&fetch);
+        assert_eq!(asked.lock().unwrap().len(), before);
+        read(2 * mega - 77, bytes.len() - 2 * mega + 77);
+        read(5, 3 * mega);
+        assert_eq!(every_byte_once(&asked), bytes.len() as u64);
+        assert!(songs.has("a", ytm::FULL_QUALITY));
+        assert_eq!(fetch.state.buffered.load(Relaxed), FULLY_BUFFERED);
+        drop(reader);
+        assert!(download.join().unwrap());
     }
 
     const NO_BACKOFF: [Duration; 3] = [Duration::ZERO; 3];
@@ -4434,7 +4587,7 @@ mod tests {
         let ahead = 90 * USUAL_BYTES_PER_SECOND;
         for piece in 0..200 {
             window.reader = (piece * RANGE_BYTES).saturating_sub(ahead);
-            window.make_room(ahead);
+            window.make_room(ahead, WINDOW_BYTES);
             window.add(piece * RANGE_BYTES, &vec![1; RANGE_BYTES as usize]);
             assert!(window.held() <= WINDOW_BYTES);
             assert!(window.piece_at(window.reader).is_some());
@@ -4720,8 +4873,7 @@ mod tests {
                 duration_ms: 240_000,
                 gain: 1.0,
             };
-            let fetch = idle_fetch(b"", bytes.len() as u64, state);
-            *fetch.saving.lock().unwrap() = songs.save(label);
+            let fetch = shelved_fetch(&songs, label, bytes.len() as u64, state);
             let (worker, source) = (fetch.clone(), bytes.clone());
             let download = std::thread::spawn(move || {
                 let get = |_: &str, from, to| served(&source, from, to);
