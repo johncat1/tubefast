@@ -4236,9 +4236,9 @@ mod tests {
         read(5, 3 * mega);
         assert_eq!(every_byte_once(&asked), bytes.len() as u64);
         assert!(songs.has("a", ytm::FULL_QUALITY));
-        assert_eq!(fetch.state.buffered.load(Relaxed), FULLY_BUFFERED);
         drop(reader);
         assert!(download.join().unwrap());
+        assert_eq!(fetch.state.buffered.load(Relaxed), FULLY_BUFFERED);
     }
 
     const NO_BACKOFF: [Duration; 3] = [Duration::ZERO; 3];

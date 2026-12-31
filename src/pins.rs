@@ -506,6 +506,9 @@ impl<S: Source> Worker<S> {
             return Some(self.tempo.look_again);
         }
         self.target = None;
+        if song.as_ref().is_some_and(|song| self.songs.has(&song.video_id, ytm::FULL_QUALITY)) {
+            return Some(Duration::ZERO);
+        }
         match (stale, song) {
             (Some(browse_id), _) => self.check(&browse_id),
             (None, Some(song)) => self.save(&song),
@@ -813,6 +816,21 @@ mod tests {
             busy.store(false, SeqCst);
             assert_eq!(download.join().unwrap(), Ok(Outcome::Saved));
         });
+    }
+
+    #[test]
+    fn a_song_you_listened_to_while_it_waited_is_not_asked_for_again() {
+        let (mut worker, fake, busy) = worker("pin-heard", 100_000_000, &["a"]);
+        busy.store(true, SeqCst);
+        worker.step();
+        busy.store(false, SeqCst);
+        assert_eq!(worker.download(&song("a")), Ok(Outcome::Saved));
+        fake.asked.lock().unwrap().clear();
+        assert_eq!(worker.step(), Some(Duration::ZERO));
+        worker.step();
+        assert_eq!(worker.pins.state(), State::Done);
+        assert!(fake.asked.lock().unwrap().is_empty());
+        assert!(worker.pace.asked.is_empty());
     }
 
     #[test]

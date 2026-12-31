@@ -1,8 +1,10 @@
-use crate::cache::{stamp, write_atomically};
+use crate::cache::{stamp, today, write_atomically};
 use crate::ytm::Item;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub const REPLAYS_KEPT: usize = 25;
@@ -52,6 +54,13 @@ pub struct Diary {
     changed: bool,
     written: Option<Instant>,
     counts: u64,
+    best: RefCell<Option<(u64, Rc<Best>)>>,
+}
+
+pub struct Best {
+    pub songs: Vec<Item>,
+    pub times: Vec<u32>,
+    pub artists: Vec<Artist>,
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +102,7 @@ impl Diary {
             changed: false,
             written: Some(Instant::now()),
             counts: 1,
+            best: RefCell::default(),
         }
     }
 
@@ -138,7 +148,7 @@ impl Diary {
     }
 
     fn note(&mut self, song: &Item, ms: u64, counts: bool) {
-        let today = stamp() / DAY;
+        let today = today();
         let pages = &mut self.pages;
         if pages.since == 0 {
             pages.since = stamp();
@@ -197,14 +207,31 @@ impl Diary {
         songs.into_iter().take(REPLAYS_KEPT).map(|(_, song)| song.clone()).collect()
     }
 
-    pub fn top_songs(&self, most: usize) -> Vec<&Played> {
+    pub fn best(&self, songs: usize, artists: usize) -> Rc<Best> {
+        let mut known = self.best.borrow_mut();
+        if let Some((counts, best)) = &*known
+            && *counts == self.counts
+        {
+            return best.clone();
+        }
+        let top = self.top_songs(songs);
+        let best = Rc::new(Best {
+            songs: top.iter().map(|played| played.song.clone()).collect(),
+            times: top.iter().map(|played| played.times).collect(),
+            artists: self.top_artists(artists),
+        });
+        *known = Some((self.counts, best.clone()));
+        best
+    }
+
+    fn top_songs(&self, most: usize) -> Vec<&Played> {
         let mut songs: Vec<&Played> = self.pages.songs.values().filter(|played| played.times > 0).collect();
         songs.sort_by(|one, other| (other.times, other.ms, &other.song.video_id).cmp(&(one.times, one.ms, &one.song.video_id)));
         songs.truncate(most);
         songs
     }
 
-    pub fn top_artists(&self, most: usize) -> Vec<Artist> {
+    fn top_artists(&self, most: usize) -> Vec<Artist> {
         let mut found: BTreeMap<String, Artist> = BTreeMap::new();
         for played in self.pages.songs.values() {
             for (name, browse_id) in artists_of(&played.song).into_iter().filter(|(name, _)| !name.is_empty()) {
@@ -244,7 +271,7 @@ impl Diary {
     }
 
     pub fn last_days(&self, count: u64) -> Vec<u64> {
-        let today = stamp() / DAY;
+        let today = today();
         (0..count)
             .rev()
             .map(|back| self.pages.days.get(&(today - back.min(today))).copied().unwrap_or(0))
@@ -282,6 +309,15 @@ pub fn song_for_tests(id: &str, artist: &str) -> Item {
         subtitle: artist.to_owned(),
         video_id: id.to_owned(),
         ..Item::default()
+    }
+}
+
+#[cfg(test)]
+impl Diary {
+    pub fn play_for_tests(&mut self, id: &str, times: u32) {
+        for _ in 0..times {
+            self.note(&song_for_tests(id, "One"), 60_000, true);
+        }
     }
 }
 

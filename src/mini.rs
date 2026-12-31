@@ -633,8 +633,10 @@ impl Pictures {
         std::thread::spawn(move || {
             crate::meter::this_thread_loads(crate::meter::Kind::Covers);
             let cover = art::fetch(&pictures.agent, pictures.disk.as_ref(), &url, COVER_PX);
-            *shared.cover.lock().unwrap() = Some((url, cover));
-            shared.poke();
+            if shared.view.lock().unwrap().thumb == url {
+                *shared.cover.lock().unwrap() = Some((url, cover));
+                shared.poke();
+            }
         });
     }
 }

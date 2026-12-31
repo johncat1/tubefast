@@ -1,5 +1,5 @@
 use crate::app::{
-    Accent, AccentFrom, Action, App, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Repeat, Route, Translation, Words,
+    Accent, AccentFrom, Action, App, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Question, Repeat, Route, Translation, Words,
     usable_opacity, usable_queue_width,
 };
 use crate::art::Art;
@@ -1017,7 +1017,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     paint_scrubber(ctx, &scrub);
     sign_in_dialog(app, ctx, &mut out);
     folder_dialog(app, ctx, &mut out);
-    sign_out_dialog(app, ctx, &mut out);
+    question_dialog(app, ctx, &mut out);
     tag_dialog(app, ctx, &mut out);
     notice(app, ctx, &mut out);
     release_notes(app, ctx, &mut out);
@@ -3956,7 +3956,7 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             row.width() - 140.0,
         );
         if !songs.nothing_to_clear() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
-            out.push(Action::ClearSongs);
+            out.push(Action::Ask(Some(Question::ClearSongs)));
         }
         ui.add_enabled_ui(limit > 0, |ui| {
             let text = format!("Keep my {} most replayed songs offline", crate::diary::REPLAYS_KEPT);
@@ -5639,7 +5639,7 @@ fn stats_page(ui: &mut Ui, app: &App, cx: &mut Cx) {
     }
     let reset_at = pos2(title.right(), title.bottom() - 26.0);
     if text_button(ui, reset_at, Id::new("stats-reset"), "Start again").clicked() {
-        cx.out.push(Action::ResetStats);
+        cx.out.push(Action::Ask(Some(Question::ResetStats)));
     }
     let (caption, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let since = format!("{}, kept only on this computer", since_words(diary.since(), crate::cache::stamp()));
@@ -5688,8 +5688,8 @@ fn stats_page(ui: &mut Ui, app: &App, cx: &mut Cx) {
     fortnight(ui, &diary.last_days(STATS_DAYS));
     rule(ui, 26.0);
 
-    let songs: Vec<Item> = diary.top_songs(STATS_SONGS).into_iter().map(|played| played.song.clone()).collect();
-    let times: Vec<u32> = diary.top_songs(STATS_SONGS).into_iter().map(|played| played.times).collect();
+    let best = diary.best(STATS_SONGS, STATS_ARTISTS);
+    let (songs, times) = (&best.songs, &best.times);
     if !songs.is_empty() {
         eyebrow(ui, "Most played", 0.0);
         ui.add_space(4.0);
@@ -5700,12 +5700,12 @@ fn stats_page(ui: &mut Ui, app: &App, cx: &mut Cx) {
                 format!("{} plays", times[index])
             };
             cx.aside = Some(words);
-            track_row(ui, cx, &songs, index, Some(index + 1));
+            track_row(ui, cx, songs, index, Some(index + 1));
             cx.aside = None;
         });
         rule(ui, 26.0);
     }
-    let artists = diary.top_artists(STATS_ARTISTS);
+    let artists = &best.artists;
     if !artists.is_empty() {
         eyebrow(ui, "Artists you keep coming back to", 0.0);
         ui.add_space(6.0);
@@ -6881,7 +6881,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
                     menu_divider(ui);
                 }
                 if menu_row(ui, icon::SIGN_OUT, glyph(16.0), MUTED, "Sign out").clicked() {
-                    out.push(Action::AskSignOut);
+                    out.push(Action::Ask(Some(Question::SignOut)));
                     ui.close();
                 }
             });
@@ -7743,7 +7743,7 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
             );
             let slot = Rect::from_center_size(pos2(row.right() - 20.0, mid), Vec2::splat(34.0));
             if icon_button(ui, slot, Id::new("sign-out"), icon::SIGN_OUT, glyph(17.0), MUTED, "Sign out").clicked() {
-                out.push(Action::AskSignOut);
+                out.push(Action::Ask(Some(Question::SignOut)));
             }
         }
         None => {
@@ -7787,44 +7787,68 @@ fn account(app: &App, ui: &Ui, foot: Rect, out: &mut Vec<Action>) {
     }
 }
 
-fn sign_out_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    if !app.leaving {
-        return;
-    }
+fn question_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let Some(question) = app.asking else { return };
+    let (title, words, glyph, yes, action) = match question {
+        Question::SignOut => (
+            "Sign out of YouTube Music?",
+            if app.pins.has_lists() {
+                "Your playlists and Home leave this computer until you sign in again. This account's offline pins are removed for good."
+            } else {
+                "Your playlists and Home leave this computer until you sign in again."
+            },
+            icon::SIGN_OUT,
+            "Sign out",
+            Action::SignOut,
+        ),
+        Question::ResetStats => (
+            "Start your stats again?",
+            "Every play, hour and top song counted so far is forgotten for good. Your playlists and liked songs stay as they are.",
+            icon::ARROW_CLOCKWISE,
+            "Start again",
+            Action::ResetStats,
+        ),
+        Question::ClearSongs => (
+            "Clear the saved songs?",
+            if app.pins.is_empty() {
+                "Songs you play again are downloaded again, which uses data."
+            } else {
+                "Your pinned songs and top replays are cleared too. They come back slowly on Wi-Fi, up to 50 songs a day."
+            },
+            icon::MUSIC_NOTE,
+            "Clear",
+            Action::ClearSongs,
+        ),
+    };
     let frame = Frame::new()
         .fill(rgb(0x15161A))
         .stroke(Stroke::new(1.0, veil(0.08)))
         .corner_radius(18)
         .inner_margin(Margin::same(28));
-    let modal = egui::Modal::new(Id::new("sign-out-dialog"))
+    let modal = egui::Modal::new(Id::new("question-dialog"))
         .frame(frame)
         .backdrop_color(shade(0.6))
         .show(ctx, |ui| {
             ui.set_width(360.0);
             let width = ui.available_width();
             let (head, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-            let title = "Sign out of YouTube Music?";
             ui.painter()
                 .text(head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme().text);
             ui.add_space(8.0);
-            let pinned = if !app.pins.has_lists() {
-                "Your playlists and Home leave this computer until you sign in again."
-            } else {
-                "Your playlists and Home leave this computer until you sign in again. This account's offline pins are removed for good."
-            };
-            paragraph(ui, pinned, sans(14.0), MUTED, 3);
+            paragraph(ui, words, sans(14.0), MUTED, 3);
             ui.add_space(22.0);
             let (actions, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
-            let leave = pill(ui, actions.min, Id::new("sign-out-yes"), icon::SIGN_OUT, "Sign out", false);
-            let at = pos2(leave.rect.right() + 10.0, actions.top());
-            let stay = pill(ui, at, Id::new("sign-out-no"), icon::X, "Cancel", true);
-            (leave.clicked(), stay.clicked())
+            let agree = pill(ui, actions.min, Id::new("question-yes"), glyph, yes, false);
+            let at = pos2(agree.rect.right() + 10.0, actions.top());
+            let stay = pill(ui, at, Id::new("question-no"), icon::X, "Cancel", true);
+            (agree.clicked(), stay.clicked())
         });
-    let (leave, stay) = modal.inner;
-    if leave {
-        out.push(Action::SignOut);
-    } else if stay || modal.should_close() {
-        out.push(Action::KeepSignedIn);
+    let (agree, stay) = modal.inner;
+    if agree {
+        out.push(action);
+    }
+    if agree || stay || modal.should_close() {
+        out.push(Action::Ask(None));
     }
 }
 

@@ -199,6 +199,40 @@ pub fn stamp() -> u64 {
     now_seconds()
 }
 
+#[cfg(windows)]
+fn local_seconds(at: u64) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    const TICKS: u64 = 10_000_000;
+    const FROM_1601: u64 = 11_644_473_600;
+    let ticks = (at + FROM_1601) * TICKS;
+    let everywhere = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut here = FILETIME::default();
+    if unsafe { FileTimeToLocalFileTime(&everywhere, &mut here) } == 0 {
+        return None;
+    }
+    let ticks = u64::from(here.dwHighDateTime) << 32 | u64::from(here.dwLowDateTime);
+    (ticks / TICKS).checked_sub(FROM_1601)
+}
+
+#[cfg(unix)]
+fn local_seconds(at: u64) -> Option<u64> {
+    let mut here = unsafe { std::mem::zeroed::<libc::tm>() };
+    let moment = libc::time_t::try_from(at).ok()?;
+    if unsafe { libc::localtime_r(&moment, &mut here) }.is_null() {
+        return None;
+    }
+    at.checked_add_signed(here.tm_gmtoff as i64)
+}
+
+pub fn today() -> u64 {
+    let now = stamp();
+    local_seconds(now).unwrap_or(now) / (24 * 3600)
+}
+
 pub fn file_name(url: &str) -> String {
     let hash = digest::digest(&digest::SHA256, url.as_bytes());
     hash.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
@@ -660,5 +694,14 @@ mod tests {
         assert!(!store.private.exists());
         assert!(store.read_library("me").is_none() && store.read_own_home("me").is_none());
         assert!(store.read_lyrics("song").is_some());
+    }
+
+    #[test]
+    fn a_day_starts_at_midnight_where_you_are() {
+        let now = stamp();
+        let here = local_seconds(now).unwrap();
+        assert!(here.abs_diff(now) <= 14 * 3600);
+        assert_eq!(here.abs_diff(now) % 900, 0);
+        assert!(today().abs_diff(now / (24 * 3600)) <= 1);
     }
 }

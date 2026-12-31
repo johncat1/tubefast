@@ -201,11 +201,12 @@ impl Songs {
         }
     }
 
-    pub fn clear_later(self: &Arc<Self>) {
+    pub fn clear_later(self: &Arc<Self>, then: impl FnOnce() + Send + 'static) {
         let songs = self.clone();
         std::thread::spawn(move || {
             let _held = songs.changing.lock().unwrap_or_else(PoisonError::into_inner);
             songs.keep(songs.limit.load(SeqCst), 0);
+            then();
         });
     }
 

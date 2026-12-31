@@ -362,6 +362,13 @@ fn share_link(item: &Item) -> String {
     String::new()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Question {
+    SignOut,
+    ResetStats,
+    ClearSongs,
+}
+
 #[derive(Clone)]
 pub enum Action {
     Go(Route),
@@ -426,8 +433,7 @@ pub enum Action {
     CookieSignIn,
     PickBrowser(usize),
     ClosePicker,
-    AskSignOut,
-    KeepSignedIn,
+    Ask(Option<Question>),
     SignOut,
     KeepOffline(Item),
     SwitchAccount(Account),
@@ -598,7 +604,7 @@ pub struct App {
     pub sleep: Sleep,
     pub sign_in: Option<SignIn>,
     pub folder_editor: Option<FolderEditor>,
-    pub leaving: bool,
+    pub asking: Option<Question>,
     pub pins: Arc<Pins>,
     pub pin_total: (usize, usize),
     pub diary: Diary,
@@ -818,7 +824,7 @@ impl App {
             sleep: Sleep::Off,
             sign_in: None,
             folder_editor: None,
-            leaving: false,
+            asking: None,
             pins,
             pin_total: (0, 0),
             diary,
@@ -1427,7 +1433,7 @@ impl App {
     }
 
     fn sign_out(&mut self) {
-        self.leaving = false;
+        self.asking = None;
         self.saver.submit(auth::forget);
         self.pins.leave_account();
         self.pins_changed();
@@ -2664,8 +2670,8 @@ impl App {
             Action::KeepReplays(keep) => self.saved.keep_replays = keep,
             Action::ClearSongs => {
                 if let Some(songs) = &self.songs {
-                    songs.clear_later();
-                    self.pins.look_again();
+                    let pins = self.pins.clone();
+                    songs.clear_later(move || pins.look_again());
                 }
             }
             Action::UiScale(scale) => {
@@ -3067,8 +3073,7 @@ impl App {
                 let pasted = self.sign_in.as_ref().map(|sign_in| sign_in.cookie.clone()).unwrap_or_default();
                 self.start_sign_in("Checking with YouTube.", move || auth::clean_cookie(&pasted));
             }
-            Action::AskSignOut => self.leaving = true,
-            Action::KeepSignedIn => self.leaving = false,
+            Action::Ask(question) => self.asking = question,
             Action::SignOut => self.sign_out(),
             Action::KeepOffline(list) => self.keep_offline(list, playback),
             Action::SwitchAccount(account) => {
@@ -3675,7 +3680,7 @@ impl App {
             public_home_epoch: None,
             disk,
             songs: None,
-            leaving: false,
+            asking: None,
             pins: Pins::in_folder(None),
             pin_total: (0, 0),
             diary: Diary::at(None),
@@ -4311,13 +4316,25 @@ mod tests {
     #[test]
     fn signing_out_asks_first() {
         let mut app = App::offline(Saved::default(), None);
-        app.act(Action::AskSignOut);
-        assert!(app.leaving);
-        app.act(Action::KeepSignedIn);
-        assert!(!app.leaving);
-        app.act(Action::AskSignOut);
+        app.act(Action::Ask(Some(Question::SignOut)));
+        assert_eq!(app.asking, Some(Question::SignOut));
+        app.act(Action::Ask(None));
+        assert_eq!(app.asking, None);
+        app.act(Action::Ask(Some(Question::SignOut)));
         app.act(Action::SignOut);
-        assert!(!app.leaving);
+        assert_eq!(app.asking, None);
+    }
+
+    #[test]
+    fn stats_change_on_the_page_as_soon_as_a_song_counts_and_after_a_reset() {
+        let mut app = App::offline(Saved::default(), None);
+        assert!(app.diary.best(5, 5).songs.is_empty());
+        app.diary.play_for_tests("a", 3);
+        assert_eq!(app.diary.best(5, 5).times, [3]);
+        app.diary.play_for_tests("a", 1);
+        assert_eq!(app.diary.best(5, 5).times, [4]);
+        app.act(Action::ResetStats);
+        assert!(app.diary.best(5, 5).songs.is_empty());
     }
 
     #[test]
