@@ -31,41 +31,14 @@ jobs:
           path: drift-test-arm64.exe
           retention-days: 90
 
-  try-it:
-    needs: windows-arm64
+  tests-on-arm64:
     runs-on: windows-11-arm
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github
-      - uses: actions/download-artifact@v4
-        with:
-          name: drift-test-windows-arm64
-          path: new
-      - name: Get the released version to compare with
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install Rust
         run: |
-          New-Item -ItemType Directory old | Out-Null
-          gh release download beta --repo ${{ github.repository }} --pattern drift-arm64.exe --dir old
-      - name: Search, stream, decode and seek
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          foreach ($program in "old/drift-arm64.exe", "new/drift-test-arm64.exe") {
-            $run = Start-Process $program "--selftest" -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
-            "$program finished with $($run.ExitCode)"; Get-Content out.txt, err.txt
-          }
-      - name: Open the window and measure
-        shell: pwsh
-        continue-on-error: true
-        run: ./.github/measure.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: tried-on-arm64
-          path: "*.png"
-          if-no-files-found: ignore
-          retention-days: 14
+          rustup toolchain install 1.90 --profile minimal
+          rustup default 1.90
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
