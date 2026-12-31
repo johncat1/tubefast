@@ -2,6 +2,7 @@ use flate2::read::GzDecoder;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub const UPDATED_FLAG: &str = "--updated";
 pub const RESUME_FLAG: &str = "--resume";
@@ -28,6 +29,7 @@ const MACOS_ARCHIVE: &str = "tubefast-macos-universal.zip";
 const MACOS_BUNDLE: &str = "Tubefast.app";
 const WRITE_PROBE: &str = ".tubefast-write-probe";
 const SQUEEZED: &str = ".gz";
+const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(12)];
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const PROGRAM_BYTES: u64 = 64 * 1024 * 1024;
 const SCOOP_FOLDER: &str = "\\scoop\\apps\\";
@@ -207,8 +209,24 @@ fn listed_checksum<'a>(checksums: &'a str, file: &str) -> Option<&'a str> {
     })
 }
 
-fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Result<(), String> {
-    let failed = |error: ureq::Error| format!("the download failed ({error})");
+fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path, waits: &[Duration]) -> Result<(), String> {
+    let mut outcome = fetch(agent, release, asset, into);
+    for wait in waits {
+        if outcome.is_ok() {
+            break;
+        }
+        std::thread::sleep(*wait);
+        outcome = fetch(agent, release, asset, into);
+    }
+    outcome
+}
+
+fn fetch(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Result<(), String> {
+    let failed = |error: ureq::Error| match error {
+        ureq::Error::Status(404, _) => "the new version is still being put online. Try again in a minute".to_owned(),
+        ureq::Error::Status(code, _) => format!("GitHub refused the download ({code}). Try again in a minute"),
+        ureq::Error::Transport(_) => "the connection dropped. Check your internet and try again".to_owned(),
+    };
     let checksums = agent.get(&format!("{release}/{CHECKSUMS}")).call().map_err(failed)?;
     let checksums = checksums.into_string().map_err(|e| e.to_string())?;
     let expected = listed_checksum(&checksums, asset).ok_or("the release lists no checksum for the program")?;
@@ -225,7 +243,9 @@ fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Res
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut block = [0u8; 64 * 1024];
     loop {
-        let read = body.read(&mut block).map_err(|e| e.to_string())?;
+        let read = body
+            .read(&mut block)
+            .map_err(|_| "the connection dropped. Check your internet and try again")?;
         if read == 0 {
             break;
         }
@@ -294,7 +314,7 @@ pub fn install(agent: &ureq::Agent, version: &str) -> Result<PathBuf, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let placement = placement().ok_or("this installation cannot update itself")?;
     let downloaded = placement.replace.with_extension("new");
-    download(agent, &release_folder(version), placement.asset, &downloaded)?;
+    download(agent, &release_folder(version), placement.asset, &downloaded, &RETRY_AFTER)?;
     if placement.bundle {
         let unpacked = placement.replace.with_extension("unpacked");
         let fresh = unpack(&downloaded, &unpacked)?;
@@ -453,6 +473,10 @@ mod tests {
     const WRONG_CHECKSUM: &str = "0b8c9e6c1f1b6f0d3c0f2a3a4b5c6d7e8f90123456789abcdef0123456789abc";
 
     fn serve(checksum: String, squeezed: bool) -> String {
+        serve_after(0, checksum, squeezed)
+    }
+
+    fn serve_after(mut failures: usize, checksum: String, squeezed: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -461,6 +485,15 @@ mod tests {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 reader.read_line(&mut request).unwrap();
                 while reader.read_line(&mut String::new()).unwrap() > 2 {}
+                if failures > 0 {
+                    failures -= 1;
+                    if failures.is_multiple_of(2) {
+                        stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                    }
+                    continue;
+                }
                 if request.contains(SQUEEZED) && !squeezed {
                     stream
                         .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -517,22 +550,37 @@ mod tests {
         std::fs::write(&program, b"the running version").unwrap();
         let agent = ureq::agent();
 
-        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), false), PROGRAM, &fresh);
+        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), false), PROGRAM, &fresh, &[]);
         assert!(tampered.unwrap_err().contains("checksum"));
         assert!(!fresh.exists());
         assert_eq!(std::fs::read(&program).unwrap(), b"the running version");
 
-        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), true), PROGRAM, &fresh);
+        let tampered = download(&agent, &serve(WRONG_CHECKSUM.to_owned(), true), PROGRAM, &fresh, &[]);
         assert!(tampered.is_err() && !fresh.exists());
 
-        download(&agent, &serve(sha256(NEW_PROGRAM), true), PROGRAM, &fresh).unwrap();
+        download(&agent, &serve(sha256(NEW_PROGRAM), true), PROGRAM, &fresh, &[]).unwrap();
         assert_eq!(std::fs::read(&fresh).unwrap(), NEW_PROGRAM);
-        download(&agent, &serve(sha256(NEW_PROGRAM), false), PROGRAM, &fresh).unwrap();
+        download(&agent, &serve(sha256(NEW_PROGRAM), false), PROGRAM, &fresh, &[]).unwrap();
         swap(&program, &fresh).unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), NEW_PROGRAM);
         assert_eq!(std::fs::read(folder.join("Tubefast.old")).unwrap(), b"the running version");
         assert!(!fresh.exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_download_that_stumbles_is_tried_again_and_says_plainly_when_it_gives_up() {
+        let folder = scratch_storage("retries");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (fresh, agent) = (folder.join("Drift.new"), ureq::agent());
+        let soon = [Duration::from_millis(5); 3];
+        download(&agent, &serve_after(3, sha256(NEW_PROGRAM), true), PROGRAM, &fresh, &soon).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), NEW_PROGRAM);
+        let gone = download(&agent, &serve_after(1, sha256(NEW_PROGRAM), true), PROGRAM, &fresh, &[]).unwrap_err();
+        assert!(gone.contains("still being put online") && !gone.contains("http"), "{gone}");
+        let dropped = download(&agent, "http://127.0.0.1:1", PROGRAM, &fresh, &[]).unwrap_err();
+        assert!(dropped.contains("connection dropped") && !dropped.contains("http"), "{dropped}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[cfg(windows)]

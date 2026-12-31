@@ -1,1 +1,1 @@
-- Updates install even if you renamed Drift while it was open
+- Updates try again by themselves when a download is interrupted
