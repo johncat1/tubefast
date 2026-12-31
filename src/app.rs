@@ -1633,7 +1633,7 @@ impl App {
     }
 
     fn pop_up(&self, item: &Item, window: isize) {
-        let scale = popup::scale_of(window);
+        let scale = popup::scale_over(window);
         let (paper, words) = ui::popup_words(&self.ctx, item, scale);
         let songs = popup::Songs {
             agent: self.yt.agent.clone(),
@@ -1649,9 +1649,9 @@ impl App {
         if let Some(item) = started.last()
             && self.saved.plugins.song_popup
             && !guard::stopped(Part::Popup)
-            && let Some(game) = crate::game::window_in_front()
+            && let Some(window) = popup::in_front(self.window)
         {
-            self.pop_up(item, game);
+            self.pop_up(item, window);
         }
         for item in started {
             self.saved.recent.retain(|recent| recent.video_id != item.video_id);
@@ -2314,7 +2314,7 @@ impl App {
             Action::TryPopup => {
                 let sample = Item {
                     title: "Your next song".to_owned(),
-                    subtitle: "This is how it looks in Roblox".to_owned(),
+                    subtitle: "This is how it looks".to_owned(),
                     ..Item::default()
                 };
                 self.pop_up(self.now_playing().unwrap_or(&sample), self.window);

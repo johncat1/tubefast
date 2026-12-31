@@ -1,4 +1,1 @@
-- Lyrics in game has a new look: lines glide in, light up as they're sung and match the song's colours
-- Pick a lyrics style and try it from Plugins
-- Lyrics are found for more songs, including slowed and sped-up versions and videos with captions
-- No lyrics? Paste them, then tap along once and they follow the song
+- Song pop-up now shows over any app, the desktop and full screen, not only Roblox

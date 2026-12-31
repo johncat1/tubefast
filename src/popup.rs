@@ -214,8 +214,21 @@ pub fn announce(window: isize, corner: u8, item: &Item, paper: Paper, words: Wor
     });
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn room(screen: Spot, free: Spot, window: Option<Spot>, desktop: bool) -> Spot {
+    let fills = |window: Spot| {
+        window.left <= screen.left && window.top <= screen.top && window.right >= screen.right && window.bottom >= screen.bottom
+    };
+    if !desktop && window.is_some_and(fills) { screen } else { free }
+}
+
 #[cfg(not(windows))]
-pub fn scale_of(_: isize) -> f32 {
+pub fn in_front(_: isize) -> Option<isize> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn scale_over(_: isize) -> f32 {
     1.0
 }
 
@@ -238,11 +251,11 @@ fn present(_: isize, corner: u8, card: &Card, scale: f32, _: u64) {
 #[cfg(windows)]
 use native::present;
 #[cfg(windows)]
-pub use native::scale_of;
+pub use native::{in_front, scale_over};
 
 #[cfg(windows)]
 pub mod native {
-    use super::{Card, STAY, Spot, TURN, pose, resting_place, sideways};
+    use super::{Card, STAY, Spot, TURN, pose, resting_place, room, sideways};
     use eframe::egui::vec2;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -252,15 +265,17 @@ pub mod native {
     use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
-        CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, SelectObject,
+        CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
+        MONITORINFO, MonitorFromWindow, SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetForegroundWindow, MSG,
-        MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity,
-        ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
-        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW, GetClientRect, GetForegroundWindow,
+        GetShellWindow, GetWindowRect, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
+        SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow,
+        UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows_sys::core::w;
 
@@ -271,6 +286,49 @@ pub mod native {
             0 => 1.0,
             dpi => dpi as f32 / 96.0,
         }
+    }
+
+    fn spot(rect: RECT) -> Spot {
+        Spot {
+            left: rect.left as f32,
+            top: rect.top as f32,
+            right: rect.right as f32,
+            bottom: rect.bottom as f32,
+        }
+    }
+
+    pub fn in_front(own: isize) -> Option<isize> {
+        let window = unsafe { GetForegroundWindow() } as isize;
+        (own == 0 || window != own).then_some(window)
+    }
+
+    fn screen_under(window: isize) -> HMONITOR {
+        unsafe { MonitorFromWindow(window as HWND, MONITOR_DEFAULTTOPRIMARY) }
+    }
+
+    pub fn scale_over(window: isize) -> f32 {
+        let (mut across, mut down) = (0, 0);
+        let found = unsafe { GetDpiForMonitor(screen_under(window), MDT_EFFECTIVE_DPI, &mut across, &mut down) };
+        if found >= 0 && across > 0 { across as f32 / 96.0 } else { 1.0 }
+    }
+
+    fn is_desktop(window: HWND) -> bool {
+        let mut name = [0_u16; 16];
+        let length = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) }.max(0) as usize;
+        let name = String::from_utf16_lossy(&name[..length]);
+        window.is_null() || window == unsafe { GetShellWindow() } || name == "Progman" || name == "WorkerW"
+    }
+
+    fn room_over(window: isize) -> Option<Spot> {
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let known = unsafe { GetMonitorInfoW(screen_under(window), &mut screen) } != 0;
+        let window = window as HWND;
+        let mut shape = RECT::default();
+        let shape = (unsafe { GetWindowRect(window, &mut shape) } != 0).then(|| spot(shape));
+        known.then(|| room(spot(screen.rcMonitor), spot(screen.rcWork), shape, is_desktop(window)))
     }
 
     pub fn inside_of(window: HWND) -> Option<Spot> {
@@ -461,11 +519,7 @@ pub mod native {
     }
 
     pub(super) fn present(under: isize, corner: u8, card: &Card, scale: f32, turn: u64) {
-        let under = under as HWND;
-        let in_front = || unsafe { GetForegroundWindow() } == under;
-        let Some(area) = inside_of(under).filter(|_| in_front()) else {
-            return;
-        };
+        let Some(area) = room_over(under) else { return };
         let Some(sheet) = Sheet::new(card) else { return };
         let rest = resting_place(area, vec2(card.size[0] as f32, card.size[1] as f32), corner, scale);
         sheet.keep_out_of_captures();
@@ -480,7 +534,7 @@ pub mod native {
                 sheet.show();
             }
             answer_messages();
-            let unwanted = started.elapsed().as_secs_f32() >= STAY || TURN.load(Relaxed) != turn || !in_front();
+            let unwanted = started.elapsed().as_secs_f32() >= STAY || TURN.load(Relaxed) != turn;
             if leaving.is_none() && unwanted {
                 leaving = Some(Instant::now());
             }
@@ -497,6 +551,19 @@ pub mod native {
         use super::*;
         use eframe::egui::Color32;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, IsWindow, WindowFromPoint};
+
+        #[test]
+        fn there_is_room_over_the_desktop_and_when_nothing_is_in_front() {
+            let shell = unsafe { GetShellWindow() } as isize;
+            for window in [0, shell] {
+                let area = room_over(window).unwrap();
+                assert!(area.right - area.left > 200.0 && area.bottom - area.top > 200.0);
+                assert!((0.5..6.0).contains(&scale_over(window)));
+            }
+            let front = unsafe { GetForegroundWindow() } as isize;
+            assert_eq!(in_front(0), Some(front));
+            assert!(front == 0 || in_front(front).is_none());
+        }
 
         #[test]
         fn the_card_shows_without_taking_clicks_or_focus_and_stays_out_of_captures() {
@@ -541,7 +608,22 @@ mod tests {
     }
 
     #[test]
-    fn every_corner_keeps_the_card_inside_the_game() {
+    fn full_screen_apps_use_the_whole_screen_and_everything_else_stays_off_the_taskbar() {
+        let spot = |bottom: f32, right: f32| Spot {
+            left: 0.0,
+            top: 0.0,
+            right,
+            bottom,
+        };
+        let (screen, free) = (spot(1000.0, 1500.0), spot(950.0, 1500.0));
+        assert_eq!(room(screen, free, Some(screen), false), screen);
+        assert_eq!(room(screen, free, Some(screen), true), free);
+        assert_eq!(room(screen, free, Some(spot(700.0, 900.0)), false), free);
+        assert_eq!(room(screen, free, None, false), free);
+    }
+
+    #[test]
+    fn every_corner_keeps_the_card_inside_the_screen() {
         let area = Spot {
             left: 100.0,
             top: 50.0,

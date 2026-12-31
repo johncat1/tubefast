@@ -63,11 +63,6 @@ pub fn window_in_front() -> Option<isize> {
     native::game_in_front()
 }
 
-#[cfg(not(windows))]
-pub fn window_in_front() -> Option<isize> {
-    None
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wishes {
     pub calm_in_games: bool,

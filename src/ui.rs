@@ -5253,7 +5253,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let popup = Plug {
         title: "Song pop-up",
         symbol: icon::APP_WINDOW,
-        text: "Shows the new song for a moment over Roblox",
+        text: "Shows the new song for a moment over any app, game or the desktop",
         part: Some(Part::Popup),
         rows: 1,
     };
