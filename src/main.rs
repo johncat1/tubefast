@@ -3,6 +3,7 @@
 mod app;
 mod art;
 mod auth;
+mod beat;
 mod cache;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod captions;

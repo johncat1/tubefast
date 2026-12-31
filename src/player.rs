@@ -1,3 +1,4 @@
+use crate::beat::{self, Beat};
 use crate::effects::{Controls, Effects, blend_levels, soften};
 use crate::meter;
 use crate::mix::{self, Desk, Ear, Opening, Stretcher};
@@ -94,6 +95,8 @@ struct Shared {
     generation: AtomicU64,
     epoch: AtomicU64,
     position_ms: AtomicU64,
+    beat: Beat,
+    controls: OnceLock<Arc<Controls>>,
     duration_ms: AtomicU64,
     buffered: AtomicU32,
     loading: AtomicBool,
@@ -144,9 +147,24 @@ impl Shared {
     }
 
     fn set_paused(&self, paused: bool) {
-        if self.paused.swap(paused, Relaxed) && !paused {
+        let heard = self.heard_ms();
+        let before = self.paused.swap(paused, Relaxed);
+        if paused && !before {
+            self.beat.hold(self.epoch.load(Relaxed), heard);
+        }
+        if before && !paused {
+            self.beat.let_go();
+        }
+        if before != paused {
             self.ring_waiting();
         }
+    }
+
+    fn heard_ms(&self) -> f64 {
+        let speed = self.controls.get().map_or(1.0, |controls| controls.speed());
+        let epoch = self.epoch.load(Acquire);
+        let otherwise = self.position_ms.load(Relaxed) as f64;
+        self.beat.ms_at(Instant::now(), epoch, otherwise, speed)
     }
 
     fn ring_waiting(&self) {
@@ -307,6 +325,7 @@ struct Carry {
     gain: f32,
     epoch: u64,
     ahead: VecDeque<Chunk>,
+    ms: f64,
 }
 
 struct Plan {
@@ -485,14 +504,14 @@ impl Transition {
             ..
         } = *candidate.ready?;
         let generation = shared.generation.fetch_add(1, Relaxed) + 1;
-        let epoch = shared.epoch.fetch_add(1, Relaxed) + 1;
+        shared.position_ms.store(prefix.front().map_or(0, |chunk| chunk.start_ms), Relaxed);
+        let epoch = shared.epoch.fetch_add(1, Release) + 1;
         candidate.ticket.adopted_generation.store(generation, Relaxed);
         track.state.opening.store(false, Relaxed);
         track.generation = generation;
         for chunk in &mut prefix {
             chunk.epoch = epoch;
         }
-        shared.position_ms.store(prefix.front().map_or(0, |chunk| chunk.start_ms), Relaxed);
         shared.duration_ms.store(track.state.duration_ms.load(Relaxed), Relaxed);
         shared.buffered.store(track.state.buffered.load(Relaxed), Relaxed);
         for flag in [&shared.loading, &shared.buffering, &shared.failed] {
@@ -1514,6 +1533,8 @@ struct PcmSource {
     wake: Wake,
     #[cfg(test)]
     before_end: Option<Hook>,
+    turn: u32,
+    chunk_ms: f64,
 }
 
 impl PcmSource {
@@ -1536,6 +1557,8 @@ impl PcmSource {
             target: 1.0,
             step: 0.0,
             blend: None,
+            turn: 0,
+            chunk_ms: 0.0,
             shared,
             wake,
             #[cfg(test)]
@@ -1551,6 +1574,7 @@ impl PcmSource {
                 source.channels = carry.channels;
                 source.track_gain = carry.gain;
                 source.epoch = carry.epoch;
+                source.chunk_ms = carry.ms;
                 source.silent = false;
                 source.level = 0.0;
                 source.aim();
@@ -1595,6 +1619,7 @@ impl PcmSource {
         {
             self.meter.promoted = true;
         }
+        self.shared.ring_waiting();
         (self.wake)();
         true
     }
@@ -1641,6 +1666,15 @@ impl PcmSource {
         self.step = 1.0 / ramp_samples as f32;
     }
 
+    fn mark(&self) {
+        if self.silent {
+            self.shared.beat.mark(self.epoch, self.chunk_ms, false);
+        } else {
+            let into = (self.at / self.channels.max(1) as usize) as f64 * 1000.0 / f64::from(self.rate.max(1));
+            self.shared.beat.mark(self.epoch, self.chunk_ms + into, true);
+        }
+    }
+
     fn refill(&mut self) {
         let was_silent = self.silent;
         self.refill_samples();
@@ -1681,6 +1715,8 @@ impl PcmSource {
             self.starved = None;
             self.shared.buffering.store(false, Relaxed);
             self.shared.position_ms.store(chunk.start_ms, Relaxed);
+            self.chunk_ms = chunk.start_ms as f64;
+            self.shared.beat.mark(chunk.epoch, self.chunk_ms, true);
             #[cfg(feature = "capture")]
             if let Some(pressed) = self.shared.play_pressed.lock().unwrap().take() {
                 crate::phase(&format!(
@@ -1697,6 +1733,10 @@ impl PcmSource {
             self.samples = chunk.samples;
             return;
         }
+        if self.starved.is_none() {
+            self.chunk_ms += self.samples.len() as f64 * 1000.0 / f64::from(self.rate.max(1) * u32::from(self.channels.max(1)));
+        }
+        self.shared.beat.mark(self.epoch, self.chunk_ms, false);
         self.samples.clear();
         self.samples.resize(SILENCE_SAMPLES, 0.0);
         #[cfg(feature = "capture")]
@@ -1718,7 +1758,9 @@ impl Drop for PcmSource {
             Vec::new()
         };
         if !samples.is_empty() || !self.ahead.is_empty() {
+            let played = (self.at / self.channels.max(1) as usize) as f64 * 1000.0 / f64::from(self.rate.max(1));
             *self.shared.carry.lock().unwrap() = Some(Carry {
+                ms: self.chunk_ms + played,
                 samples,
                 rate: self.rate,
                 channels: self.channels,
@@ -1736,6 +1778,11 @@ impl Iterator for PcmSource {
     fn next(&mut self) -> Option<f32> {
         if self.at >= self.samples.len() {
             self.refill();
+            self.turn = beat::turn();
+        }
+        if self.turn != beat::turn() {
+            self.turn = beat::turn();
+            self.mark();
         }
         let sample = self.samples[self.at];
         self.at += 1;
@@ -2257,6 +2304,25 @@ trait Backend: Send + 'static {
 
 struct SystemOutput;
 
+fn timed_output(notice_loss: impl FnMut(rodio::cpal::StreamError) + Send + 'static) -> Option<(rodio::mixer::Mixer, Guard)> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = rodio::cpal::default_host().default_output_device()?;
+    let usual = device.default_output_config().ok()?;
+    if usual.sample_format() != rodio::cpal::SampleFormat::F32 {
+        return None;
+    }
+    let (channels, rate) = (usual.channels(), usual.sample_rate().0);
+    let (mixer, mut sound) = rodio::mixer::mixer(channels, rate);
+    let play = move |data: &mut [f32], about: &rodio::cpal::OutputCallbackInfo| {
+        let times = about.timestamp();
+        let wait = times.playback.duration_since(&times.callback);
+        beat::fill(data, usize::from(channels), rate, wait, || sound.next().unwrap_or(0.0));
+    };
+    let stream = device.build_output_stream(&usual.config(), play, notice_loss, None).ok()?;
+    stream.play().ok()?;
+    Some((mixer, Box::new(stream)))
+}
+
 impl Backend for SystemOutput {
     fn open(&mut self, lost: Arc<dyn Fn() + Send + Sync>) -> Option<(rodio::mixer::Mixer, Guard)> {
         let notice_loss = move |error| {
@@ -2264,6 +2330,9 @@ impl Backend for SystemOutput {
                 lost();
             }
         };
+        if let Some(timed) = timed_output(notice_loss.clone()) {
+            return Some(timed);
+        }
         let stream = rodio::OutputStreamBuilder::from_default_device()
             .and_then(|device| device.with_error_callback(notice_loss).open_stream_or_fallback())
             .or_else(|_| rodio::OutputStreamBuilder::open_default_stream());
@@ -2407,6 +2476,17 @@ impl Status {
         drop(bell.wait_timeout_while(rung, longest, |rung| self.paused() && *rung == before));
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rings(&self) -> u64 {
+        *self.0.music.0.lock().unwrap()
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn wait_after(&self, ring: u64, longest: Duration) {
+        let (rung, bell) = &self.0.music;
+        drop(bell.wait_timeout_while(rung.lock().unwrap(), longest, |rung| *rung == ring));
+    }
+
     #[cfg(test)]
     pub fn of_nothing() -> Self {
         Self(Arc::default())
@@ -2421,8 +2501,26 @@ impl Status {
         self.0.ring_waiting();
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn heard(&self) -> (u64, f64) {
+        let song = self.0.generation.load(Relaxed);
+        let ms = self.0.heard_ms();
+        match self.0.generation.load(Relaxed) {
+            now if now == song => (song, ms),
+            now => (now, self.0.heard_ms()),
+        }
+    }
+
     pub fn position_ms(&self) -> u64 {
         self.0.position_ms.load(Relaxed)
+    }
+
+    pub fn heard_ms(&self) -> u64 {
+        self.0.heard_ms().max(0.0) as u64
+    }
+
+    pub fn song_number(&self) -> u64 {
+        self.0.generation.load(Relaxed)
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -2479,6 +2577,8 @@ impl Player {
         std::thread::spawn(move || prepare_loop(requested, preparer.0, preparer.1));
         let worker = (commands.clone(), shared.clone(), streams.clone(), wake.clone());
         std::thread::spawn(move || decode_loop(inbox, worker.0, pcm, jobs, worker.1, worker.2, worker.3));
+        let effects: Arc<Controls> = Arc::default();
+        let _ = shared.controls.set(effects.clone());
         Self {
             commands,
             shared,
@@ -2490,7 +2590,7 @@ impl Player {
             output: None,
             no_output: true,
             streams,
-            effects: Arc::default(),
+            effects,
         }
     }
 
@@ -2583,8 +2683,8 @@ impl Player {
         let stale = transition.replace_plan(&self.shared, None);
         transition.committed = None;
         let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
-        let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
         self.shared.position_ms.store(0, Relaxed);
+        let epoch = self.shared.epoch.fetch_add(1, Release) + 1;
         self.shared.duration_ms.store(0, Relaxed);
         self.shared.buffered.store(0, Relaxed);
         self.shared.loading.store(true, Relaxed);
@@ -2603,6 +2703,7 @@ impl Player {
             epoch,
         });
         self.set_paused(false);
+        self.shared.ring_waiting();
     }
 
     pub fn preload(&self, video_id: &str) {
@@ -2617,11 +2718,12 @@ impl Player {
     pub fn seek(&self, ms: u64) {
         let mut transition = self.shared.transition.lock().unwrap();
         let stale = transition.discard();
-        let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
         self.shared.position_ms.store(ms, Relaxed);
+        let epoch = self.shared.epoch.fetch_add(1, Release) + 1;
         drop(transition);
         drop(stale);
         self.order(Cmd::Seek { ms, epoch });
+        self.shared.ring_waiting();
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -3211,6 +3313,68 @@ mod tests {
         player.plan_next(Some((songs[1].0, 1)));
         listener.prepared();
         (player, listener, shelf)
+    }
+
+    fn play_buffers(listener: &mut Listener, count: usize, wait: Duration) {
+        let mut buffer = vec![0.0; 960];
+        for _ in 0..count {
+            let source = listener.source();
+            beat::fill(&mut buffer, 2, 48_000, Some(wait), || source.next().unwrap());
+        }
+    }
+
+    #[test]
+    fn the_heard_position_is_exact_through_playing_seeking_and_pausing() {
+        let (player, mut listener) = playing_a_long_song();
+        let status = player.status();
+        let wait = Duration::from_millis(60);
+        for _ in 0..150 {
+            until("enough is decoded", || player.shared.queued.load(SeqCst) > 4);
+            play_buffers(&mut listener, 1, wait);
+        }
+        let (song, ms) = status.heard();
+        let played = 150.0 * 10.0;
+        assert!((played - 100.0..played - 40.0).contains(&ms), "{ms}");
+        let before = status.rings();
+        player.set_paused(true);
+        assert!(status.rings() > before);
+        let held = status.heard().1;
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(status.heard(), (song, held));
+        player.seek(30_000);
+        assert_eq!(status.heard(), (song, 30_000.0));
+        player.set_paused(false);
+        assert_eq!(status.heard().1, 30_000.0);
+        until("the new place is heard", || {
+            play_buffers(&mut listener, 1, wait);
+            status.heard().1 > 30_050.0
+        });
+        assert!(status.heard().1 < 31_500.0);
+        player.effects.set_nightcore(Some(1.25));
+        play_buffers(&mut listener, 1, Duration::ZERO);
+        let (from, since) = (status.heard().1, Instant::now());
+        std::thread::sleep(Duration::from_millis(120));
+        let (moved, passed) = (status.heard().1 - from, since.elapsed().as_secs_f64() * 1000.0);
+        assert!((moved - passed * 1.25).abs() < 15.0, "{moved} {passed}");
+    }
+
+    #[test]
+    fn the_next_song_starts_from_its_own_beginning_with_its_own_number() {
+        let (player, mut listener, _) =
+            playing_first_of(&[("a", Song::level(0.5, 48_000, 9_600)), ("b", Song::level(0.25, 48_000, 48_000 * 4))]);
+        let status = player.status();
+        let first = status.song_number();
+        until("the second song plays", || {
+            play_buffers(&mut listener, 1, Duration::ZERO);
+            let (number, ms) = status.heard();
+            assert!(number != first || ms <= 260.0, "{number} {ms}");
+            number != first && ms > 0.0
+        });
+        assert!(status.heard().1 < 500.0, "{:?}", status.heard());
+        for skip in 0..30 {
+            player.load(if skip % 2 == 0 { "a" } else { "b" });
+            assert_eq!(status.heard(), (status.song_number(), 0.0));
+        }
     }
 
     fn playing_a_long_song() -> (Player, Listener) {

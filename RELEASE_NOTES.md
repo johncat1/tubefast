@@ -1,1 +1,4 @@
-- Lyrics in game are now a realistic neon sign, and each word lights up as it's sung
+- Floating lyrics come in five styles: Glass, Neon, Bubble, Clean and Caption. Drag them anywhere and resize them
+- Lyrics now follow the sound you actually hear, also after seeking, pausing, crossfades and with nightcore on
+- More lyrics for remixes, mashups, edits and small songs, plus a search box when they are wrong or missing
+- Lyrics out of time? Nudge them by half a second and Drift remembers it for that song

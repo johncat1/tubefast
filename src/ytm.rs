@@ -40,6 +40,7 @@ const LYRICS_UA: &str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U
 const LRCLIB_API: &str = "https://lrclib.net/api/get";
 const LRCLIB_UA: &str = concat!("Tubefast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
 const LRCLIB_WAIT: Duration = Duration::from_secs(6);
+const MASHUP_PARTS: usize = 2;
 const LRCLIB_SEARCH_API: &str = "https://lrclib.net/api/search";
 const CAPTIONS_KEPT: usize = 8;
 pub const PAUSE: &str = "♪";
@@ -681,9 +682,12 @@ impl Client {
         Ok(parse_page(&self.music("next", body, &[])?).songs())
     }
 
-    pub fn lyrics(&self, song: &Item, seconds: u64) -> Result<Option<Lyrics>, String> {
+    pub fn lyrics(&self, song: &Item, seconds: u64, current: &dyn Fn() -> bool) -> Result<Option<Lyrics>, String> {
         let known = self.youtube_lyrics(&song.video_id);
         if matches!(&known, Ok(Some(lyrics)) if lyrics.synced) {
+            return known;
+        }
+        if !current() {
             return known;
         }
         let seconds = match seconds {
@@ -692,18 +696,39 @@ impl Client {
         };
         let wanted = Wanted::of(song, seconds);
         let mut words = None;
-        let tries: [&dyn Fn() -> Option<Lyrics>; 4] = [
-            &|| self.exact_lyrics(song, seconds),
-            &|| self.search_lyrics(&wanted, &[("track_name", &wanted.title), ("artist_name", &wanted.artist)]),
-            &|| self.search_lyrics(&wanted, &[("q", &format!("{} {}", wanted.title, wanted.artist))]),
-            &|| self.caption_lyrics(&song.video_id),
-        ];
-        for find in tries {
-            match find() {
-                Some(found) if found.synced => return Ok(Some(found)),
-                Some(found) => words = words.or(Some(found)),
-                None => {}
+        let mut settle = |found: Option<Lyrics>| {
+            let found = found?;
+            if found.synced {
+                return Some(found);
             }
+            words = words.take().or(Some(found));
+            None
+        };
+        if let Some(timed) = settle(self.exact_lyrics(song, seconds)) {
+            return Ok(Some(timed));
+        }
+        let questions = wanted.questions();
+        let (first, rest) = questions.split_at(questions.len().min(2));
+        for question in first.iter().filter(|_| current()) {
+            if let Some(timed) = settle(self.search_lyrics(&wanted, question)) {
+                return Ok(Some(timed));
+            }
+        }
+        if current()
+            && let Some(timed) = settle(self.caption_lyrics(&song.video_id))
+        {
+            return Ok(Some(timed));
+        }
+        for question in rest.iter().filter(|_| current()) {
+            if let Some(timed) = settle(self.search_lyrics(&wanted, question)) {
+                return Ok(Some(timed));
+            }
+        }
+        if current() && words.is_none() && !matches!(known, Ok(Some(_))) {
+            words = wanted.parts.iter().take(MASHUP_PARTS).find_map(|part| {
+                let found = self.ask_lrclib(LRCLIB_SEARCH_API, &[("q", part.clone())])?;
+                wanted.best_of_part(part, &found)
+            });
         }
         match (known, words) {
             (Ok(None) | Err(_), Some(words)) => Ok(Some(words)),
@@ -711,7 +736,11 @@ impl Client {
         }
     }
 
-    fn ask_lrclib(&self, api: &str, about: &[(&str, &str)]) -> Option<Value> {
+    pub fn lyrics_named(&self, words: &str, seconds: u64) -> Option<Lyrics> {
+        finder::asked_for(words, seconds, &self.ask_lrclib(LRCLIB_SEARCH_API, &[("q", words.to_owned())])?)
+    }
+
+    fn ask_lrclib(&self, api: &str, about: &[(&str, String)]) -> Option<Value> {
         let request = self.agent.get(api).set("User-Agent", LRCLIB_UA).timeout(LRCLIB_WAIT);
         let request = about.iter().fold(request, |request, (name, value)| request.query(name, value));
         let found = request.clone().call().or_else(|refused| match refused {
@@ -727,11 +756,15 @@ impl Client {
             None => song.subtitle.split(" • ").next()?,
         };
         let length = seconds.to_string();
-        let about = [("track_name", song.title.as_str()), ("artist_name", artist), ("duration", &length)];
+        let about = [
+            ("track_name", song.title.clone()),
+            ("artist_name", artist.to_owned()),
+            ("duration", length),
+        ];
         finder::from_lrclib(&self.ask_lrclib(LRCLIB_API, &about)?)
     }
 
-    fn search_lyrics(&self, wanted: &Wanted, about: &[(&str, &str)]) -> Option<Lyrics> {
+    fn search_lyrics(&self, wanted: &Wanted, about: &[(&str, String)]) -> Option<Lyrics> {
         wanted.best_of(&self.ask_lrclib(LRCLIB_SEARCH_API, about)?)
     }
 
@@ -1517,6 +1550,14 @@ fn tidy(it: &mut Item) {
         }
     }
     it.subtitle = parts.join(" • ");
+}
+
+pub fn seconds_of(clock: &str) -> Option<u64> {
+    let mut whole = 0;
+    for part in clock.trim().split(':') {
+        whole = whole * 60 + part.parse::<u64>().ok()?;
+    }
+    (whole > 0).then_some(whole)
 }
 
 /// Drops the "(Official Video)" style noise from a song title and returns the

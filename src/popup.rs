@@ -259,9 +259,9 @@ pub mod native {
     use eframe::egui::vec2;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
@@ -271,11 +271,13 @@ pub mod native {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW, GetClientRect, GetForegroundWindow,
-        GetShellWindow, GetWindowRect, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
-        SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow,
-        UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetForegroundWindow,
+        GetShellWindow, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_TOPMOST, IDC_SIZEALL, LoadCursorW, MA_NOACTIVATE, MSG,
+        MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
+        UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WM_EXITSIZEMOVE,
+        WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows_sys::core::w;
 
@@ -319,7 +321,11 @@ pub mod native {
         window.is_null() || window == unsafe { GetShellWindow() } || name == "Progman" || name == "WorkerW"
     }
 
-    fn room_over(window: isize) -> Option<Spot> {
+    pub fn screen_of(window: isize) -> isize {
+        screen_under(window) as isize
+    }
+
+    pub fn room_over(window: isize) -> Option<Spot> {
         let mut screen = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -341,6 +347,33 @@ pub mod native {
             right: (origin.x + inner.right) as f32,
             bottom: (origin.y + inner.bottom) as f32,
         })
+    }
+
+    static MOVED: AtomicBool = AtomicBool::new(false);
+    static WHEEL: AtomicI32 = AtomicI32::new(0);
+
+    pub fn take_move() -> (bool, i32) {
+        (MOVED.swap(false, Relaxed), WHEEL.swap(0, Relaxed))
+    }
+
+    unsafe extern "system" fn behave(window: HWND, message: u32, wide: WPARAM, long: LPARAM) -> LRESULT {
+        match message {
+            WM_NCHITTEST => HTCAPTION as LRESULT,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            WM_SETCURSOR => {
+                unsafe { SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL)) };
+                1
+            }
+            WM_MOUSEWHEEL => {
+                WHEEL.fetch_add(i32::from((wide >> 16) as u16 as i16), Relaxed);
+                0
+            }
+            WM_EXITSIZEMOVE => {
+                MOVED.store(true, Relaxed);
+                0
+            }
+            _ => unsafe { DefWindowProcW(window, message, wide, long) },
+        }
     }
 
     pub struct Sheet {
@@ -384,7 +417,7 @@ pub mod native {
             unsafe {
                 let program = GetModuleHandleW(null());
                 let kind = WNDCLASSW {
-                    lpfnWndProc: Some(DefWindowProcW),
+                    lpfnWndProc: Some(behave),
                     hInstance: program,
                     lpszClassName: w!("DriftSong"),
                     ..std::mem::zeroed()
@@ -451,7 +484,7 @@ pub mod native {
             }
         }
 
-        pub fn place_part(&self, left: f32, top: f32, part: Option<[usize; 4]>) -> bool {
+        pub fn place_part(&self, left: f32, top: f32, opacity: f32, part: Option<[usize; 4]>) -> bool {
             let at = POINT {
                 x: left as i32,
                 y: top as i32,
@@ -459,7 +492,7 @@ pub mod native {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0) as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let part = part.map(|[left, top, right, bottom]| RECT {
@@ -486,6 +519,28 @@ pub mod native {
 
         pub fn keep_out_of_captures(&self) -> bool {
             unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) != 0 }
+        }
+
+        pub fn let_be_moved(&self, movable: bool) {
+            unsafe {
+                let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+                let through = WS_EX_TRANSPARENT as isize;
+                let wanted = if movable { style & !through } else { style | through };
+                if wanted != style {
+                    SetWindowLongPtrW(self.window, GWL_EXSTYLE, wanted);
+                }
+            }
+        }
+
+        pub fn middle(&self) -> Option<(f32, f32)> {
+            let mut shape = RECT::default();
+            let known = unsafe { GetWindowRect(self.window, &mut shape) } != 0;
+            known.then(|| ((shape.left + shape.right) as f32 / 2.0, (shape.top + shape.bottom) as f32 / 2.0))
+        }
+
+        pub fn raise(&self) {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            unsafe { SetWindowPos(self.window, HWND_TOPMOST, 0, 0, 0, 0, flags) };
         }
 
         pub fn show(&self) {

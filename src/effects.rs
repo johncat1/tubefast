@@ -79,7 +79,7 @@ impl Controls {
         self.nightcore.store(speed, Relaxed);
     }
 
-    fn speed(&self) -> f32 {
+    pub fn speed(&self) -> f32 {
         if self.slowed.load(Relaxed) {
             SLOWED_SPEED
         } else {

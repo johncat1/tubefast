@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CROSSFADE_LONGEST: f32 = 10.0;
+const USUAL_LYRICS_SIZE: f32 = 0.33;
 const CROSSFADE_SHORTEST: f32 = 1.0;
 const NIGHTCORE_SLOWEST: f32 = 1.1;
 const NIGHTCORE_FASTEST: f32 = 1.4;
@@ -58,6 +59,10 @@ pub struct Plugins {
     pub popup_corner: u8,
     pub game_lyrics: bool,
     pub lyrics_low: bool,
+    pub lyrics_look: u8,
+    pub lyrics_size: f32,
+    pub lyrics_spot: Option<[f32; 2]>,
+    pub lyrics_everywhere: bool,
     pub game_mode: bool,
     pub game_level: f32,
     pub smart_volume: bool,
@@ -90,6 +95,10 @@ impl Default for Plugins {
             popup_corner: 3,
             game_lyrics: false,
             lyrics_low: false,
+            lyrics_look: 0,
+            lyrics_size: USUAL_LYRICS_SIZE,
+            lyrics_spot: None,
+            lyrics_everywhere: true,
             game_mode: false,
             game_level: 0.35,
             smart_volume: true,
@@ -109,6 +118,9 @@ impl Plugins {
         self.reverb_amount = sound(self.reverb_amount, usual.reverb_amount);
         self.nightcore_level = sound(self.nightcore_level, usual.nightcore_level);
         self.popup_corner %= crate::popup::CORNERS;
+        self.lyrics_look %= crate::captions::STYLES.len() as u8;
+        self.lyrics_size = sound(self.lyrics_size, usual.lyrics_size);
+        self.lyrics_spot = self.lyrics_spot.filter(|spot| spot.iter().all(|share| (0.0..=1.0).contains(share)));
         self.nightcore &= !self.slowed;
         self.crossfade &= !self.dj;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);
