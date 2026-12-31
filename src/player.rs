@@ -4468,6 +4468,43 @@ mod tests {
     }
 
     #[test]
+    fn random_presses_never_leave_the_player_stuck() {
+        for (seed, crossfade_ms, dj) in [(11_u32, 0, false), (23, 600, false), (47, 0, true)] {
+            let (player, mut listener, _) = with_a_saved_song("presses", TONE, 2_000);
+            player.set_crossfade(Duration::from_millis(crossfade_ms));
+            player.set_dj(dj);
+            player.load("streamed");
+            player.pretend_to_play();
+            let mut state = seed;
+            let mut roll = |sides: u32| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 16) % sides
+            };
+            for _ in 0..400 {
+                let song = if roll(2) == 0 { "streamed" } else { "saved" };
+                match roll(8) {
+                    0 => player.load(song),
+                    1 => player.seek(u64::from(roll(2_400))),
+                    2 => player.plan_next(Some((song, 1))),
+                    3 => drop(player.withdraw_next()),
+                    4 => player.shared.set_paused(roll(2) == 0),
+                    5 => listener.reconnect(),
+                    _ => {
+                        let heard = listener.hear(roll(9_000) as usize * 2);
+                        assert!(heard.iter().all(|sample| sample.is_finite() && sample.abs() <= 1.5));
+                    }
+                }
+                let _ = (player.take_committed(), player.take_ended());
+            }
+            player.withdraw_next();
+            player.shared.set_paused(false);
+            player.load("streamed");
+            until("music plays again", || listener.hear(960).contains(&0.3));
+            assert!(!player.failed() && player.take_error().is_none());
+        }
+    }
+
+    #[test]
     fn a_damaged_saved_song_is_thrown_away_and_carries_on_from_the_stream() {
         let (player, mut listener, songs) = with_a_saved_song("carry-on", &TONE[..TONE.len() / 2], 60_000);
         player.load("saved");

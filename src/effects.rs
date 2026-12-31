@@ -802,6 +802,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a speed measurement, run it in release"]
+    fn every_effect_at_once_costs_little() {
+        let song: Vec<f32> = (0..48_000 * 2 * 60).map(|at| 0.4 * (at as f32 * 0.031).sin()).collect();
+        for everything in [false, true] {
+            let controls = Arc::new(Controls::default());
+            if everything {
+                controls.set_slowed(true);
+                controls.set_reverb(0.8);
+                controls.set_polish(1.0);
+                controls.set_weather(1.0, 1.0);
+                controls.set_duck(0.4);
+                controls.watch(true);
+            }
+            let started = std::time::Instant::now();
+            let heard = through(&song, controls).len();
+            let share = started.elapsed().as_secs_f64() / 60.0 * 100.0;
+            println!("effects on: {everything}, {heard} samples, {share:.2}% of one core");
+            assert!(share < 10.0);
+        }
+    }
+
+    #[test]
     fn a_crossfade_keeps_the_same_loudness_throughout() {
         for step in 0..=10 {
             let (rising, falling) = blend_levels(step as f32 / 10.0);

@@ -4035,6 +4035,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a speed measurement, run it in release"]
+    fn saving_a_large_library_does_not_hold_up_the_window() {
+        let song = |at: usize| Item {
+            title: format!("A song with a usual title {at}"),
+            subtitle: "Some Artist • Some Album".to_owned(),
+            thumb: format!("https://lh3.googleusercontent.com/{at}=w120-h120-l90-rj"),
+            video_id: format!("video{at}"),
+            ..Item::default()
+        };
+        let saved = Saved {
+            liked: (0..3_000).map(song).collect(),
+            queue: (0..500).map(song).collect(),
+            ..Saved::default()
+        };
+        let started = Instant::now();
+        let mut storage = MemoryStorage(HashMap::new());
+        eframe::set_value(&mut storage, eframe::APP_KEY, &saved);
+        println!("saving took {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    #[test]
     fn an_unreadable_save_is_reported_as_unreadable_instead_of_empty() {
         let storage = stored("(volume: not_a_number");
         assert!(eframe::get_value::<Saved>(&storage, eframe::APP_KEY).is_none());
