@@ -86,19 +86,22 @@ struct Shared {
     quiet_for_others: AtomicBool,
     in_front: AtomicBool,
     level: AtomicU32,
+    #[cfg(all(test, windows))]
+    turns: AtomicU32,
 }
 
 pub struct Watch {
     shared: Arc<Shared>,
     controls: Arc<Controls>,
+    music: Status,
 }
 
 impl Watch {
-    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn start(controls: Arc<Controls>, music: Status, wishes: Wishes) -> Self {
         let watch = Self {
             shared: Arc::default(),
             controls,
+            music: music.clone(),
         };
         watch.wish(wishes);
         #[cfg(windows)]
@@ -123,6 +126,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
+        self.music.stop_waiting();
         self.controls.set_duck(1.0);
     }
 }
@@ -131,6 +135,7 @@ impl Drop for Watch {
 mod native {
     use super::{Controls, Listening, Program, Shared, belongs_to_drift, is_game};
     use crate::player::Status;
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::{Duration, Instant};
@@ -150,7 +155,8 @@ mod native {
 
     const LISTEN_EVERY: Duration = Duration::from_millis(120);
     const WAIT_FOR_SOUND: Duration = Duration::from_millis(500);
-    const WAIT_FOR_MUSIC: Duration = Duration::from_secs(1);
+    const WAIT_FOR_MUSIC: Duration = Duration::from_secs(60);
+    const WAIT_BETWEEN_LOOKS: Duration = Duration::from_secs(1);
     const LOOK_EVERY: Duration = Duration::from_secs(2);
 
     fn program_of(process: u32) -> Option<String> {
@@ -167,11 +173,22 @@ mod native {
         }
     }
 
+    thread_local! {
+        static LAST_IN_FRONT: Cell<(isize, u32, bool)> = const { Cell::new((0, 0, false)) };
+    }
+
     pub fn game_in_front() -> Option<isize> {
         let mut process = 0;
         let window = unsafe { GetForegroundWindow() };
         unsafe { GetWindowThreadProcessId(window, &mut process) };
-        (process != 0 && program_of(process).is_some_and(|program| is_game(&program))).then_some(window as isize)
+        let window = window as isize;
+        let (last, owner, game) = LAST_IN_FRONT.get();
+        if (last, owner) == (window, process) {
+            return game.then_some(window);
+        }
+        let game = process != 0 && program_of(process).is_some_and(|program| is_game(&program));
+        LAST_IN_FRONT.set((window, process, game));
+        game.then_some(window)
     }
 
     fn running_programs() -> HashMap<u32, Program> {
@@ -264,6 +281,8 @@ mod native {
         let mut looked: Option<Instant> = None;
         let mut listening = Listening::default();
         while !shared.stop.load(Relaxed) {
+            #[cfg(test)]
+            shared.turns.fetch_add(1, Relaxed);
             let now = Instant::now();
             let quiet = shared.quiet_for_others.load(Relaxed);
             let listen = quiet && !music.paused();
@@ -276,7 +295,7 @@ mod native {
                     sounds = other_sounds(&mut own_family).unwrap_or_default();
                 }
             }
-            let mut wait = WAIT_FOR_MUSIC;
+            let mut wait = WAIT_BETWEEN_LOOKS;
             if listen {
                 let playing: Vec<&Sound> = sounds.iter().filter(|sound| sound.playing()).collect();
                 let peak = playing.iter().map(|sound| sound.peak()).fold(0.0, f32::max);
@@ -295,7 +314,14 @@ mod native {
             if shared.stop.load(Relaxed) {
                 break;
             }
-            std::thread::sleep(wait);
+            if music.paused() {
+                (sounds, looked, listening) = (Vec::new(), None, Listening::default());
+                shared.in_front.store(false, Relaxed);
+                controls.set_duck(1.0);
+                music.wait_for_music(WAIT_FOR_MUSIC);
+            } else {
+                std::thread::sleep(wait);
+            }
         }
         controls.set_duck(1.0);
         drop(sounds);
@@ -318,6 +344,23 @@ mod native {
                     .all(|sound| unsafe { sound.session.GetProcessId() }.is_ok_and(|process| process != std::process::id()))
             );
             assert!(program_of(std::process::id()).is_some_and(|program| !is_game(&program)));
+        }
+
+        #[test]
+        fn nothing_is_watched_while_the_music_is_paused() {
+            let wishes = super::super::Wishes {
+                calm_in_games: true,
+                quiet_for_others: true,
+                level: 0.4,
+            };
+            let music = Status::of_nothing();
+            music.pause_for_test(true);
+            let watch = super::super::Watch::start(Default::default(), music.clone(), wishes);
+            std::thread::sleep(Duration::from_millis(2_500));
+            assert_eq!(watch.shared.turns.load(Relaxed), 1);
+            music.pause_for_test(false);
+            std::thread::sleep(Duration::from_millis(1_500));
+            assert!(watch.shared.turns.load(Relaxed) > 1);
         }
 
         #[test]

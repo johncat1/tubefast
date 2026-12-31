@@ -37,7 +37,7 @@ const PAUSED_POLL: Duration = Duration::from_millis(250);
 const PAUSED_POLL_LONGEST: Duration = Duration::from_secs(4);
 const FULLY_BUFFERED: u32 = 1000;
 const WINDOW_POLL: Duration = Duration::from_millis(200);
-const IDLE_POLL: Duration = Duration::from_secs(1);
+const RESTING_POLL: Duration = Duration::from_secs(30);
 const RETRY_STEP: Duration = Duration::from_millis(400);
 const RETRY_LONGEST: Duration = Duration::from_secs(2);
 const MAX_STALLS: u32 = 5;
@@ -96,6 +96,7 @@ struct Shared {
     loading: AtomicBool,
     buffering: AtomicBool,
     paused: AtomicBool,
+    music: (Mutex<u64>, Condvar),
     ended: AtomicU64,
     handed_off: AtomicBool,
     failed: AtomicBool,
@@ -137,6 +138,17 @@ impl Shared {
 
     fn wants_more(&self) -> bool {
         self.queued.load(SeqCst) < REFILL_BELOW
+    }
+
+    fn set_paused(&self, paused: bool) {
+        if self.paused.swap(paused, Relaxed) && !paused {
+            self.ring_waiting();
+        }
+    }
+
+    fn ring_waiting(&self) {
+        *self.music.0.lock().unwrap() += 1;
+        self.music.1.notify_all();
     }
 
     fn publish_end(&self, epoch: u64) {
@@ -868,7 +880,7 @@ impl Fetch {
                 return Some((from, to - 1));
             }
             self.state.filling.store(false, Release);
-            window = self.changed.wait_timeout(window, IDLE_POLL).unwrap().0;
+            window = self.changed.wait_timeout(window, RESTING_POLL).unwrap().0;
         }
         None
     }
@@ -2359,6 +2371,28 @@ impl Status {
         self.0.paused.load(Relaxed)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn wait_for_music(&self, longest: Duration) {
+        let (rung, bell) = &self.0.music;
+        let rung = rung.lock().unwrap();
+        let before = *rung;
+        drop(bell.wait_timeout_while(rung, longest, |rung| self.paused() && *rung == before));
+    }
+
+    #[cfg(test)]
+    pub fn of_nothing() -> Self {
+        Self(Arc::default())
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn pause_for_test(&self, paused: bool) {
+        self.0.set_paused(paused);
+    }
+
+    pub fn stop_waiting(&self) {
+        self.0.ring_waiting();
+    }
+
     pub fn position_ms(&self) -> u64 {
         self.0.position_ms.load(Relaxed)
     }
@@ -2461,7 +2495,7 @@ impl Player {
                 Event::Failed => {
                     self.no_output = true;
                     self.sink = None;
-                    self.shared.paused.store(true, Relaxed);
+                    self.shared.set_paused(true);
                     self.fail(NO_OUTPUT);
                 }
             }
@@ -2476,7 +2510,7 @@ impl Player {
         let source = PcmSource::new(self.chunks.clone(), self.shared.clone(), self.wake.clone());
         sink.append(Effects::new(source, self.effects.clone()));
         let paused = self.wanted_paused.load(Relaxed);
-        self.shared.paused.store(paused, Relaxed);
+        self.shared.set_paused(paused);
         if !paused {
             sink.play();
         }
@@ -2568,7 +2602,7 @@ impl Player {
         if !paused && self.shared.paused.load(Relaxed) {
             self.shared.play_pressed.lock().unwrap().get_or_insert_with(Instant::now);
         }
-        self.shared.paused.store(paused || self.no_output, Relaxed);
+        self.shared.set_paused(paused || self.no_output);
         if let Some(output) = &self.output {
             let _ = output.orders.send(if paused { Order::Pause } else { Order::Play });
         }
@@ -2642,7 +2676,7 @@ impl Player {
 
     #[cfg(test)]
     pub fn pretend_to_play(&self) {
-        self.shared.paused.store(false, Relaxed);
+        self.shared.set_paused(false);
     }
 
     #[cfg(test)]
@@ -3635,6 +3669,27 @@ mod tests {
     }
 
     #[test]
+    fn helpers_sleep_through_a_pause_and_wake_the_moment_music_plays() {
+        let status = Status::of_nothing();
+        status.0.set_paused(true);
+        let helper = status.clone();
+        let (done, woke) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 {
+                helper.wait_for_music(Duration::from_secs(20));
+                done.send(helper.paused()).unwrap();
+            }
+        });
+        assert!(woke.recv_timeout(Duration::from_millis(300)).is_err());
+        status.stop_waiting();
+        assert_eq!(woke.recv_timeout(Duration::from_secs(2)), Ok(true));
+        std::thread::sleep(Duration::from_millis(50));
+        status.0.set_paused(false);
+        assert_eq!(woke.recv_timeout(Duration::from_secs(2)), Ok(false));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn stale_preload_does_not_resolve_or_cache_a_stream() {
         let yt = ytm::Client::new(String::new());
         let urls = Urls::default();
@@ -4078,7 +4133,7 @@ mod tests {
         let ahead = 90 * USUAL_BYTES_PER_SECOND;
         let before = every_byte_once(&asked);
         assert!((ahead..ahead + RANGE_BYTES).contains(&before), "{before}");
-        std::thread::sleep(3 * IDLE_POLL / 2);
+        std::thread::sleep(Duration::from_millis(1_500));
         assert_eq!(every_byte_once(&asked), before);
         assert!(fetch.state.buffered.load(Relaxed) < FULLY_BUFFERED);
 

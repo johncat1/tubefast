@@ -2,9 +2,17 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static COVERED: AtomicBool = AtomicBool::new(false);
 static SCREEN_OFF: AtomicBool = AtomicBool::new(false);
+static MOVING: AtomicBool = AtomicBool::new(false);
 
 pub fn out_of_sight() -> bool {
     COVERED.load(Relaxed) || SCREEN_OFF.load(Relaxed)
+}
+
+pub fn moving(moving: bool) {
+    if MOVING.swap(moving, Relaxed) != moving {
+        #[cfg(windows)]
+        native::look_again();
+    }
 }
 
 #[cfg(windows)]
@@ -90,7 +98,7 @@ fn hidden_behind(window: Area, covers: impl IntoIterator<Item = Area>) -> bool {
 
 #[cfg(windows)]
 mod native {
-    use super::{Area, COVERED, SCREEN_OFF, hidden_behind};
+    use super::{Area, COVERED, MOVING, SCREEN_OFF, hidden_behind};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::null_mut;
@@ -100,11 +108,13 @@ mod native {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, PowerSettingRegisterNotification};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, GW_HWNDPREV, GWL_EXSTYLE,
         GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MSG,
-        PBT_POWERSETTINGCHANGE, SetTimer, WINEVENT_OUTOFCONTEXT, WM_TIMER, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+        PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_TIMER, WS_EX_LAYERED,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
     };
     use windows_sys::core::GUID;
 
@@ -115,6 +125,7 @@ mod native {
     const SEE_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
 
     static WAKE: OnceLock<eframe::egui::Context> = OnceLock::new();
+    static THREAD: OnceLock<u32> = OnceLock::new();
 
     struct Watcher {
         window: HWND,
@@ -192,9 +203,10 @@ mod native {
         WATCHER.with_borrow_mut(|watcher| unsafe {
             let window = watcher.window;
             let elsewhere = GetForegroundWindow() != window && IsWindowVisible(window) != 0 && IsIconic(window) == 0 && !cloaked(window);
-            if elsewhere && watcher.timer == 0 {
+            let watchful = elsewhere && MOVING.load(Relaxed);
+            if watchful && watcher.timer == 0 {
                 watcher.timer = SetTimer(null_mut(), 0, LOOK_AGAIN_MS, None);
-            } else if !elsewhere && watcher.timer != 0 {
+            } else if !watchful && watcher.timer != 0 {
                 KillTimer(null_mut(), watcher.timer);
                 watcher.timer = 0;
             }
@@ -203,6 +215,12 @@ mod native {
                 wake();
             }
         });
+    }
+
+    pub fn look_again() {
+        if let Some(thread) = THREAD.get() {
+            unsafe { PostThreadMessageW(*thread, WM_TIMER, 0, 0) };
+        }
     }
 
     unsafe extern "system" fn front_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
@@ -235,8 +253,10 @@ mod native {
             for event in [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND] {
                 SetWinEventHook(event, event, null_mut(), Some(front_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
             }
-            look();
             let mut message = MSG::default();
+            PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
+            let _ = THREAD.set(GetCurrentThreadId());
+            look();
             while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
                 if message.message == WM_TIMER {
                     look();

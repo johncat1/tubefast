@@ -58,7 +58,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(45 * 60);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
-const UNSEEN_TICK: Duration = Duration::from_secs(1);
+const UNSEEN_TICK: Duration = Duration::from_secs(5);
 const COVERED_TICK: Duration = Duration::from_secs(30);
 const REST_AFTER: Duration = Duration::from_secs(5);
 const GAMING_TICK: Duration = Duration::from_secs(1);
@@ -1467,6 +1467,7 @@ impl App {
     fn note_unseen(&mut self, ctx: &egui::Context, unseen: bool) {
         let watched = !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion) && ui::watched(ctx);
         self.effects.watch(watched);
+        crate::sight::moving(!unseen && self.playing());
         if !unseen {
             self.unseen_since = None;
             self.resting = false;
@@ -1487,9 +1488,10 @@ impl App {
     }
 
     fn progress_tick(&self, unseen: bool, watched: bool) -> Duration {
-        if self.gaming() {
+        let overlay = self.saved.overlay && self.overlay_open;
+        if self.gaming() && (overlay || !unseen && watched) {
             GAMING_TICK
-        } else if self.saved.overlay && self.overlay_open || !unseen && watched {
+        } else if overlay || !unseen && watched {
             PROGRESS_TICK
         } else if unseen {
             UNSEEN_TICK

@@ -10,6 +10,7 @@ const EARLY_MS: u64 = 120;
 const LONGEST_SHOWN_MS: u64 = 9_000;
 const LOOK: Duration = Duration::from_millis(250);
 const LOOK_FOR_GAME: Duration = Duration::from_secs(1);
+const WAIT_FOR_MUSIC: Duration = Duration::from_secs(60);
 const FADE: f32 = 0.18;
 const RISE: f32 = 7.0;
 const TEXT_SIZE: f32 = 23.0;
@@ -35,19 +36,21 @@ struct Shared {
 
 pub struct Captions {
     shared: Arc<Shared>,
+    music: Status,
     fed: Option<(String, usize)>,
 }
 
 impl Captions {
-    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn start(ctx: egui::Context, music: Status) -> Self {
         let shared = Arc::new(Shared::default());
         #[cfg(windows)]
         {
-            let shared = shared.clone();
+            let (shared, music) = (shared.clone(), music.clone());
             std::thread::spawn(move || native::run(&shared, &ctx, &music));
         }
-        Self { shared, fed: None }
+        #[cfg(not(windows))]
+        drop(ctx);
+        Self { shared, music, fed: None }
     }
 
     pub fn wanted(&self) -> bool {
@@ -74,6 +77,7 @@ impl Drop for Captions {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
         self.shared.bell.notify_all();
+        self.music.stop_waiting();
     }
 }
 
@@ -152,7 +156,7 @@ fn opacity(shown_for: f32, leaving_for: Option<f32>) -> f32 {
 
 #[cfg(windows)]
 mod native {
-    use super::{FADE, LOOK, LOOK_FOR_GAME, Lines, RISE, Shared, Sheet as Wanted, WIDEST, draw, opacity, sung};
+    use super::{FADE, LOOK, LOOK_FOR_GAME, Lines, RISE, Shared, Sheet as Wanted, WAIT_FOR_MUSIC, WIDEST, draw, opacity, sung};
     use crate::player::Status;
     use crate::popup::native::{Sheet, answer_messages, inside_of, next_frame, scale_of};
     use eframe::egui;
@@ -260,8 +264,14 @@ mod native {
                 next_frame();
                 continue;
             }
+            if music.paused() && shown.is_empty() {
+                shared.in_game.store(false, Relaxed);
+                music.wait_for_music(WAIT_FOR_MUSIC);
+                continue;
+            }
             let rest = match game {
                 None => LOOK_FOR_GAME,
+                Some(_) if lines.is_empty() => LOOK_FOR_GAME,
                 Some(_) => until.map_or(LOOK, |until| LOOK.min(Duration::from_millis(until * 2 / 3 + 5))),
             };
             let sheet = shared.sheet.lock().unwrap();
@@ -354,6 +364,7 @@ mod tests {
     fn only_a_new_song_replaces_the_lines() {
         let mut captions = Captions {
             shared: Arc::default(),
+            music: Status::of_nothing(),
             fed: None,
         };
         let lines = lines();
