@@ -1452,6 +1452,83 @@ mod tests {
     }
 
     #[test]
+    fn thousands_of_random_edits_never_lose_a_song_or_change_the_one_playing() {
+        let sorted = |queue: &[Item]| {
+            let mut ids: Vec<char> = order(queue).chars().collect();
+            ids.sort_unstable();
+            ids
+        };
+        for seed in 1..=60_u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |most: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % most.max(1) as u64) as usize
+            };
+            let saved = Saved {
+                queue: songs("abcdeabf"),
+                current: Some(roll(8)),
+                repeat: Repeat::All,
+                ..Saved::default()
+            };
+            let (mut playback, _inbox) = silent_playback(&saved);
+            playback.radio = no_radio;
+            let mut story = Vec::new();
+            for _ in 0..120 {
+                let (before, at) = (sorted(playback.queue()), playback.current().unwrap());
+                let on = playing(&playback).to_owned();
+                let added = song(&char::from(b'a' + roll(20) as u8).to_string());
+                let len = playback.queue().len();
+                let step = roll(8);
+                story.push(step);
+                let mut wanted = before.clone();
+                match step {
+                    0 => {
+                        wanted.push(added.video_id.chars().next().unwrap());
+                        playback.play_next(added.clone());
+                        assert_eq!(
+                            playback.queue()[playback.current().unwrap() + 1].video_id,
+                            added.video_id,
+                            "{seed} {story:?}"
+                        );
+                    }
+                    1 => {
+                        wanted.push(added.video_id.chars().next().unwrap());
+                        playback.enqueue(added);
+                    }
+                    2 => {
+                        let index = roll(len);
+                        if index != at && len > 3 {
+                            let gone = playback.queue()[index].video_id.chars().next().unwrap();
+                            wanted.remove(wanted.iter().position(|id| *id == gone).unwrap());
+                        }
+                        if len > 3 {
+                            playback.remove(index);
+                        }
+                    }
+                    3 | 4 => playback.toggle_shuffle(),
+                    5 => playback.reorder(roll(len), roll(len + 1)),
+                    _ => {
+                        let index = roll(len);
+                        let chosen = playback.queue()[index].video_id.clone();
+                        playback.play_index(index);
+                        assert_eq!(playing(&playback), chosen, "{seed} {story:?}");
+                        assert_eq!(sorted(playback.queue()), wanted, "{seed} {story:?}");
+                        continue;
+                    }
+                }
+                wanted.sort_unstable();
+                assert_eq!(sorted(playback.queue()), wanted, "{seed} {story:?}");
+                assert_eq!(playing(&playback), on, "{seed} {story:?}");
+                if playback.shuffle() {
+                    assert_eq!(sorted(playback.unshuffled()), wanted, "{seed} {story:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reorders_only_the_upcoming_part_of_the_queue() {
         let order = |queue: &[Item]| queue.iter().map(|item| item.video_id.as_str()).collect::<String>();
         let mut queue: Vec<Item> = "abcde".chars().map(|id| song(&id.to_string())).collect();
