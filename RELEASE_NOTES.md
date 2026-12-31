@@ -8,3 +8,4 @@
 - A new stats page shows your most played songs and artists, hours listened, and the data Drift used and saved on hotspots, all kept on your computer
 - A ten-band equalizer with Bass Boost, Vocal Clarity and Late Night presets, remembered for each speaker or headphone
 - Buttons and highlights can take their colour from the album cover, or pick your own under Settings
+- The Plugins page is grouped and shorter, and extra controls open only when something is on

@@ -50,7 +50,7 @@ pub struct Diary {
     pages: Pages,
     now: Option<Now>,
     changed: bool,
-    written: Instant,
+    written: Option<Instant>,
     counts: u64,
 }
 
@@ -91,7 +91,7 @@ impl Diary {
             file,
             now: None,
             changed: false,
-            written: Instant::now(),
+            written: Some(Instant::now()),
             counts: 1,
         }
     }
@@ -256,16 +256,17 @@ impl Diary {
         self.now = None;
         self.changed = true;
         self.counts += 1;
-        self.written = Instant::now().checked_sub(WRITE_EVERY).unwrap_or(self.written);
+        self.written = None;
     }
 
     pub fn page_to_write(&mut self, closing: bool) -> Option<impl FnOnce() + Send + 'static> {
-        if !self.changed || !closing && self.written.elapsed() < WRITE_EVERY {
+        let lately = self.written.is_some_and(|at| at.elapsed() < WRITE_EVERY);
+        if !self.changed || !closing && lately {
             return None;
         }
         let file = self.file.clone()?;
         let bytes = serde_json::to_vec(&self.pages).ok()?;
-        (self.changed, self.written) = (false, Instant::now());
+        (self.changed, self.written) = (false, Some(Instant::now()));
         Some(move || {
             if let Some(folder) = file.parent() {
                 let _ = write_atomically(folder, FILE, &bytes);

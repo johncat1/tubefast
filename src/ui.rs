@@ -136,7 +136,7 @@ const LYRIC_SIZE: f32 = 24.0;
 const LYRIC_DIM: f32 = 0.5;
 const PASTE_WIDTH: f32 = 138.0;
 const LYRIC_FADE: f32 = 64.0;
-const PAGE_FADE: f64 = 0.12;
+const PAGE_FADE: f64 = 0.16;
 const SETTINGS_WIDTH: f32 = 640.0;
 const SETTING_ROW: f32 = 48.0;
 const HOTKEY_ROW: f32 = 56.0;
@@ -159,7 +159,11 @@ const TIDE_LUMINANCE: f32 = 0.5;
 const TIDE_TURN: f32 = 0.014;
 const STYLE_SHARE: f32 = 0.28;
 const GREY_BELOW: f32 = 0.16;
+const FOOTNOTE_GAP: f32 = 18.0;
+const PAGE_RISE: f32 = 10.0;
 const DRAWER_TIME: f32 = 0.18;
+const DRAWER_FOOT: f32 = 6.0;
+const PLUG_ROW: f32 = 60.0;
 const COLOUR_WIDTH: f32 = 300.0;
 const TINGE_TIME: f32 = 0.5;
 const NETWORK_NAME_SHOWN: usize = 24;
@@ -1782,11 +1786,7 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
 fn switch_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, on: bool) -> bool {
     let response = wide_row(ui, size, symbol, glyph(17.0), MUTED, text);
     let lit = ui.ctx().animate_bool_with_time(response.id.with("switch"), on, HOVER_TIME);
-    let track = Rect::from_center_size(pos2(response.rect.right() - 27.0, response.rect.center().y), vec2(30.0, 18.0));
-    ui.painter().rect_filled(track, 9.0, veil(0.16).lerp_to_gamma(theme().accent, lit));
-    let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, lit), track.center().y);
-    ui.painter()
-        .circle_filled(knob, 6.0, theme().text.lerp_to_gamma(theme().on_accent, lit));
+    switch(ui, pos2(response.rect.right() - 27.0, response.rect.center().y), lit);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, text));
     response.clicked()
 }
@@ -3265,7 +3265,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     let margin = Margin {
         left: PAGE_MARGIN,
         right: PAGE_MARGIN,
-        top: 8,
+        top: 8 + ((1.0 - shown) * PAGE_RISE) as i8,
         bottom: 56,
     };
     let scrolled = egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
@@ -3376,6 +3376,12 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         };
         out.push(Action::Play(songs, 0));
     }
+}
+
+fn footnote(ui: &mut Ui, card: Rect, text: &str) {
+    let at = pos2(card.left() + 4.0, card.bottom() + 16.0);
+    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    ui.add_space(FOOTNOTE_GAP);
 }
 
 fn section(ui: &mut Ui, title: &str, height: f32, body: impl FnOnce(&mut Ui)) -> Rect {
@@ -3595,8 +3601,7 @@ fn translation_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         });
     });
     let text = "Your own DeepL key. Lyrics go to DeepL only while Show translation is on in the lyrics panel.";
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn notice_section(ui: &mut Ui, title: &str, symbol: &str, reason: &str) {
@@ -3641,8 +3646,7 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     } else {
         "Hotkeys keep working while Drift is minimized. Each one needs Ctrl, Alt or Shift."
     };
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
@@ -3653,8 +3657,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         }
     });
     let text = "Turns loud songs down so every song plays at a similar volume.";
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn style_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
@@ -3815,8 +3818,7 @@ fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         }
     });
     let text = "Window scale is relative to your desktop's scaling.";
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn scale_row(ui: &mut Ui, size: Vec2, chosen: f32, fit: f32) -> Option<f32> {
@@ -3952,8 +3954,7 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     } else {
         "Songs you play all the way through are kept, so replays use no data."
     };
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn update_status(app: &App, ui: &mut Ui, size: Vec2, out: &mut Vec<Action>) {
@@ -4038,8 +4039,7 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     } else {
         "Drift only looks for new versions when it starts, and downloads them when you ask.".to_owned()
     };
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, &text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, &text);
 }
 
 fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, enabled: bool) -> Option<f32> {
@@ -4122,8 +4122,7 @@ fn mini_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         out.push(Action::OverlayResetPosition);
     }
     let text = "Drag it anywhere. Point at it for more buttons, or click the cover to open Drift.";
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
@@ -4161,8 +4160,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         out.push(Action::OverlayResetPosition);
     }
     let text = "Opens with the Show / hide overlay hotkey, which needs global hotkeys on. Drag it to move it.";
-    let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
-    label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+    footnote(ui, card, text);
 }
 
 fn library_card(ui: &Ui, app: &App, item: &Item, cell: Rect, id: Id, out: &mut Vec<Action>) {
@@ -5377,6 +5375,7 @@ struct Plug<'a> {
     text: &'a str,
     part: Option<Part>,
     rows: usize,
+    always_open: bool,
 }
 
 impl Plug<'_> {
@@ -5387,12 +5386,91 @@ impl Plug<'_> {
         } else {
             (self.symbol, self.text)
         };
-        section(ui, self.title, 2.0 * CARD_PAD + (1 + self.rows) as f32 * SETTING_ROW, |ui| {
-            let size = vec2(ui.available_width(), SETTING_ROW);
-            *on ^= switch_row(ui, size, symbol, text, *on);
-            more(ui, size);
+        *on ^= plug_row(ui, symbol, self.title, text, *on);
+        let open = self.always_open || *on;
+        drawer(ui, self.title, open, self.rows as f32 * SETTING_ROW, |ui| {
+            more(ui, vec2(ui.available_width(), SETTING_ROW));
         });
     }
+}
+
+fn plug_row(ui: &mut Ui, symbol: &str, title: &str, text: &str, on: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PLUG_ROW), Sense::click());
+    let first = rect.top() <= ui.max_rect().top() + 1.0;
+    if !first {
+        let line = rect.left() + 46.0..=rect.right() - 14.0;
+        ui.painter().hline(line, rect.top(), Stroke::new(1.0_f32, veil(0.05)));
+    }
+    let hover = hover_of(ui, &response);
+    ui.painter()
+        .rect_filled(rect.shrink2(vec2(0.0, 2.0)), ROW_RADIUS, veil(0.045 * hover));
+    focus_ring(ui, &response, rect.shrink2(vec2(0.0, 2.0)), ROW_RADIUS);
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("switch"), on, HOVER_TIME);
+    let tone = MUTED.lerp_to_gamma(theme().accent, lit);
+    let middle = rect.center().y;
+    ui.painter()
+        .text(pos2(rect.left() + 22.0, middle), Align2::CENTER_CENTER, symbol, glyph(18.0), tone);
+    let width = rect.width() - 46.0 - 66.0;
+    let left = rect.left() + 46.0;
+    label(
+        ui,
+        pos2(left, middle - 9.0),
+        Align2::LEFT_CENTER,
+        title,
+        medium(14.0),
+        theme().text,
+        width,
+    );
+    label(ui, pos2(left, middle + 10.0), Align2::LEFT_CENTER, text, sans(12.5), MUTED, width);
+    switch(ui, pos2(rect.right() - 27.0, middle), lit);
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, title));
+    response.clicked()
+}
+
+fn switch(ui: &Ui, middle: Pos2, lit: f32) {
+    let track = Rect::from_center_size(middle, vec2(30.0, 18.0));
+    ui.painter().rect_filled(track, 9.0, veil(0.16).lerp_to_gamma(theme().accent, lit));
+    let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, lit), track.center().y);
+    ui.painter()
+        .circle_filled(knob, 6.0, theme().text.lerp_to_gamma(theme().on_accent, lit));
+}
+
+fn drawer(ui: &mut Ui, name: &str, open: bool, height: f32, more: impl FnOnce(&mut Ui)) {
+    if height <= 0.0 {
+        return;
+    }
+    let along = ui.ctx().animate_bool_with_time(Id::new(("drawer", name)), open, DRAWER_TIME);
+    if along <= 0.0 {
+        return;
+    }
+    let eased = 1.0 - (1.0 - along).powi(3);
+    let whole = height + DRAWER_FOOT;
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), whole * eased), Sense::hover());
+    let inside = Rect::from_min_size(pos2(slot.left(), slot.bottom() - whole), vec2(slot.width(), height));
+    let mut inner = ui.new_child(UiBuilder::new().id_salt(("drawer", name)).max_rect(inside));
+    inner.set_clip_rect(slot.intersect(ui.clip_rect()));
+    inner.set_opacity(eased);
+    more(&mut inner);
+}
+
+fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    let full = ui.available_width();
+    let width = full.min(SETTINGS_WIDTH);
+    let inset = (full - width) / 2.0;
+    eyebrow(ui, title, inset + 4.0);
+    let paper = ui.painter().add(Shape::Noop);
+    let corner = pos2(ui.cursor().left() + inset, ui.cursor().top());
+    let room = Rect::from_min_size(corner + Vec2::splat(CARD_PAD), vec2(width - 2.0 * CARD_PAD, f32::INFINITY));
+    let mut inner = ui.new_child(UiBuilder::new().id_salt(title).max_rect(room));
+    body(&mut inner);
+    let bottom = inner.min_rect().bottom() + CARD_PAD;
+    let card = Rect::from_min_max(corner, pos2(corner.x + width, bottom));
+    ui.painter().set(paper, RectShape::filled(card, CARD_RADIUS, veil(0.05)));
+    ui.allocate_rect(
+        Rect::from_min_max(ui.cursor().min, pos2(ui.cursor().left() + full, bottom)),
+        Sense::hover(),
+    );
+    ui.add_space(SECTION_GAP);
 }
 
 fn level_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, level: &mut f32) {
@@ -5752,25 +5830,21 @@ fn spending_line(ui: &mut Ui, name: &str, spent: &crate::plugins::Spending) {
     }
 }
 
-fn equalizer_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+fn equalizer_plug(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let on = app.saved.equalizer.on;
     let device = app.device();
     let tune = app.saved.equalizer.tune(&device);
-    let height = 2.0 * CARD_PAD + 2.0 * SETTING_ROW + EQ_TALL;
-    section(ui, "Equalizer", height, |ui| {
-        let size = vec2(ui.available_width(), SETTING_ROW);
-        let words = if device.is_empty() {
-            "Shape the sound, kept for each speaker or headphone".to_owned()
-        } else {
-            format!("Shape the sound on {}", short(&device))
-        };
-        if switch_row(ui, size, icon::FADERS, &words, on) {
-            out.push(Action::Equalize(!on));
-        }
-        let lit = ui.ctx().animate_bool_with_time(Id::new("eq-on"), on, 0.16);
-        ui.multiply_opacity(egui::lerp(0.45..=1.0, lit));
-        preset_row(ui, size, &tune, on, out);
-        let (area, _) = ui.allocate_exact_size(vec2(size.x, EQ_TALL), Sense::hover());
+    let words = if device.is_empty() {
+        "Ten bands, kept for each speaker or headphone".to_owned()
+    } else {
+        format!("Ten bands, kept for {}", short(&device))
+    };
+    if plug_row(ui, icon::FADERS, "Equalizer", &words, on) {
+        out.push(Action::Equalize(!on));
+    }
+    drawer(ui, "Equalizer", on, SETTING_ROW + EQ_TALL, |ui| {
+        preset_row(ui, vec2(ui.available_width(), SETTING_ROW), &tune, on, out);
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), EQ_TALL), Sense::hover());
         band_sliders(ui, area.shrink2(vec2(10.0, 6.0)), &tune, out);
     });
 }
@@ -5887,287 +5961,316 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         out.push(Action::ResetPlugins);
     }
     let mut next = now.clone();
-    let slowed = Plug {
-        title: "Slowed + reverb",
-        symbol: icon::WAVES,
-        text: "Slower and deeper, with an echo",
-        part: None,
-        rows: 0,
-    };
-    slowed.show(ui, &mut next.slowed, |_, _| {});
-    let nightcore = Plug {
-        title: "Nightcore",
-        symbol: icon::LIGHTNING,
-        text: "Faster and higher, for more energy",
-        part: None,
-        rows: 1,
-    };
-    let speed = format!("{:.2}x", next.nightcore_speed());
-    let level = &mut next.nightcore_level;
-    nightcore.show(ui, &mut next.nightcore, |ui, size| {
-        if let Some(moved) = amount_row(ui, size, icon::GAUGE, "Speed", (*level, &speed), true) {
-            *level = moved;
-        }
-    });
-    if next.slowed && next.nightcore {
-        (next.slowed, next.nightcore) = (!now.slowed, !now.nightcore);
-    }
-    let reverb = Plug {
-        title: "Reverb",
-        symbol: icon::SPEAKER_HIFI,
-        text: "Like hearing it in a bigger room",
-        part: None,
-        rows: 1,
-    };
-    let amount = &mut next.reverb_amount;
-    reverb.show(ui, &mut next.reverb, |ui, size| {
-        level_row(ui, size, icon::ARROWS_OUT, "Room size", amount)
-    });
-    let auto = Plug {
-        title: "Auto sound",
-        symbol: icon::MAGIC_WAND,
-        text: "Tunes bass, vocals and treble to suit each song",
-        part: None,
-        rows: 1,
-    };
-    let strength = &mut next.auto_strength;
-    auto.show(ui, &mut next.auto_sound, |ui, size| {
-        level_row(ui, size, icon::FADERS, "Strength", strength)
-    });
-    let dj = Plug {
-        title: "DJ mode",
-        symbol: icon::DISC,
-        text: "Mixes each song into the next on the beat",
-        part: None,
-        rows: 1,
-    };
-    let seconds = &mut next.dj_seconds;
-    dj.show(ui, &mut next.dj, |ui, size| {
-        let steps = DJ_LONGEST - DJ_SHORTEST;
-        let shown = format!("{seconds:.0} sec");
-        if let Some(fraction) = amount_row(
-            ui,
-            size,
-            icon::TIMER,
-            "Mix length",
-            ((*seconds - DJ_SHORTEST) / steps, &shown),
-            true,
-        ) {
-            *seconds = (DJ_SHORTEST + fraction * steps).round();
-        }
-    });
-    equalizer_section(ui, app, out);
-    let crossfade = Plug {
-        title: "Crossfade",
-        symbol: icon::INTERSECT,
-        text: "Blend the end of a song into the next",
-        part: None,
-        rows: 1,
-    };
-    let seconds = &mut next.crossfade_seconds;
-    crossfade.show(ui, &mut next.crossfade, |ui, size| {
-        let steps = CROSSFADE_LONGEST - 1.0;
-        let shown = format!("{seconds:.0} sec");
-        if let Some(fraction) = amount_row(ui, size, icon::TIMER, "Length", ((*seconds - 1.0) / steps, &shown), true) {
-            *seconds = (1.0 + fraction * steps).round();
-        }
-    });
-    if next.dj && next.crossfade {
-        (next.dj, next.crossfade) = (!now.dj, !now.crossfade);
-    }
-    let smart = Plug {
-        title: "Smart volume",
-        symbol: icon::SPEAKER_LOW,
-        text: if now.smart_volume && app.playing() && app.effects.quieted() {
-            "Music is turned down now, because something else has sound"
-        } else {
-            "Turns the music down while a video, game or call has sound"
-        },
-        part: Some(Part::Volume),
-        rows: 1,
-    };
-    let level = &mut next.game_level;
-    smart.show(ui, &mut next.smart_volume, |ui, size| {
-        level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
-    });
-    let shuffle = Plug {
-        title: "Smart shuffle",
-        symbol: icon::SHUFFLE,
-        text: "Spreads artists out and saves songs you just heard for later",
-        part: None,
-        rows: 0,
-    };
-    shuffle.show(ui, &mut next.smart_shuffle, |_, _| {});
-    let popup = Plug {
-        title: "Song pop-up",
-        symbol: icon::APP_WINDOW,
-        text: "Shows the new song for a moment over any app",
-        part: Some(Part::Popup),
-        rows: 1,
-    };
-    let corner = &mut next.popup_corner;
-    popup.show(ui, &mut next.song_popup, |ui, size| {
-        if corner_row(ui, size, corner) {
-            out.push(Action::TryPopup);
-        }
-    });
-    let lyrics = Plug {
-        title: "Floating lyrics",
-        symbol: icon::MICROPHONE_STAGE,
-        text: match &app.lyrics {
-            Some((_, Words::Ready(lyrics))) if now.game_lyrics && !lyrics.synced => "No timing for this song, so they scroll at a guess",
-            Some((_, Words::Missing)) if now.game_lyrics => "This song has no lyrics",
-            Some((_, Words::Failed)) if now.game_lyrics => "Couldn't load this song's lyrics",
-            _ => "Lyrics that float over your games and apps",
-        },
-        part: Some(Part::Lyrics),
-        rows: 6,
-    };
-    let shown = now.game_lyrics;
-    let (look, low, spot) = (&mut next.lyrics_look, &mut next.lyrics_low, &mut next.lyrics_spot);
-    let (everywhere, big) = (&mut next.lyrics_everywhere, &mut next.lyrics_size);
-    lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
-        let options: Vec<Choice> = crate::captions::STYLES
-            .iter()
-            .enumerate()
-            .map(|(index, text)| Choice {
-                text,
-                allowed: true,
-                lit: usize::from(*look) == index,
-            })
-            .collect();
-        if let Some(index) = choice_row(ui, size, icon::MAGIC_WAND, "Style", 62.0, &options, "") {
-            *look = index as u8;
-        }
-        note_row(
-            ui,
-            size,
-            icon::PLAY_CIRCLE,
-            if shown { "See it over this window" } else { "Turn it on to see it" },
-        );
-        let beside = |ui: &Ui| pos2(ui.min_rect().right() - 14.0, ui.min_rect().bottom() - size.y / 2.0);
-        if shown && text_button(ui, beside(ui), Id::new("try-lyrics"), "Try it").clicked() {
-            out.push(Action::TryLyrics);
-        }
-        let moving = app.moving_lyrics;
-        let words = if moving {
-            "Drag the lyrics on your screen. Scroll on them to resize"
-        } else {
-            "Put them anywhere on your screen"
+    group(ui, "Sound", |ui| {
+        equalizer_plug(ui, app, out);
+        let auto = Plug {
+            title: "Auto sound",
+            symbol: icon::MAGIC_WAND,
+            text: "Tunes bass, vocals and treble to suit each song",
+            part: None,
+            rows: 1,
+            always_open: false,
         };
-        note_row(ui, size, icon::DOTS_SIX_VERTICAL, words);
-        if shown && text_button(ui, beside(ui), Id::new("move-lyrics"), if moving { "Done" } else { "Move" }).clicked() {
-            out.push(Action::MoveLyrics(!moving));
-        }
-        level_row(ui, size, icon::ARROWS_OUT_SIMPLE, "Size", big);
-        *everywhere ^= switch_row(ui, size, icon::APP_WINDOW, "Over every app, not only Roblox", *everywhere);
-        if switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low) {
-            *low = !*low;
-            *spot = None;
-        }
-    });
-    let weather = Plug {
-        title: "Rain mixer",
-        symbol: icon::CLOUD_RAIN,
-        text: "Rain and waves under your music",
-        part: None,
-        rows: 2,
-    };
-    let (rain, waves) = (&mut next.rain, &mut next.waves);
-    weather.show(ui, &mut next.weather, |ui, size| {
-        level_row(ui, size, icon::DROP, "Rain", rain);
-        level_row(ui, size, icon::BOAT, "Waves", waves);
-    });
-    let visualizer = Plug {
-        title: "Visualizer",
-        symbol: icon::CHART_BAR,
-        text: "Bars that move with the music",
-        part: None,
-        rows: 0,
-    };
-    visualizer.show(ui, &mut next.visualizer, |_, _| {});
-    let motion = Plug {
-        title: "Moving background",
-        symbol: icon::WIND,
-        text: "The scene moves while music plays, and rests when you can't see it",
-        part: Some(Part::Background),
-        rows: 0,
-    };
-    motion.show(ui, &mut next.motion, |_, _| {});
-    let skipped = match app.saved.disliked.len() {
-        0 => "Thumbs-down a song and it won't come up again".to_owned(),
-        1 => "1 disliked song won't come up again".to_owned(),
-        count => format!("{count} disliked songs won't come up again"),
-    };
-    let dislikes = Plug {
-        title: "Skip disliked songs",
-        symbol: icon::THUMBS_DOWN,
-        text: &skipped,
-        part: None,
-        rows: 0,
-    };
-    dislikes.show(ui, &mut next.skip_disliked, |_, _| {});
-    let game = Plug {
-        title: "Game mode",
-        symbol: icon::GAME_CONTROLLER,
-        text: "No animations while Roblox is in front",
-        part: None,
-        rows: 0,
-    };
-    game.show(ui, &mut next.game_mode, |_, _| {});
-    let follows = cfg!(windows) || app.network.is_some();
-    let saver = Plug {
-        title: "Data Saver",
-        symbol: icon::CELL_TOWER,
-        text: if now.chosen_by_hand() {
-            "Your choice, until you move between hotspot and Wi-Fi"
-        } else {
-            "Smaller audio and covers, from the next song"
-        },
-        part: None,
-        rows: if follows { 6 } else { 4 },
-    };
-    let used = app.saved.data_used.with(&crate::meter::used());
-    let (went_on, spared) = (used.went_on(), used.spared());
-    let (saving, network) = (now.hotspot_saver, app.network.as_ref().filter(|network| !network.name.is_empty()));
-    let (mut extreme, mut auto, mut marked) = (now.extreme_saver, now.auto_saver, None);
-    saver.show(ui, &mut next.hotspot_saver, |ui, size| {
-        ui.scope(|ui| {
-            if !saving {
-                ui.disable();
-            }
-            extreme ^= switch_row(ui, size, icon::ARROWS_IN, "Extreme, with noticeably lower sound quality", extreme);
+        let strength = &mut next.auto_strength;
+        auto.show(ui, &mut next.auto_sound, |ui, size| {
+            level_row(ui, size, icon::FADERS, "Strength", strength)
         });
-        if follows {
-            auto ^= switch_row(ui, size, icon::WIFI_HIGH, "Turn on by itself on a hotspot, and off on Wi-Fi", auto);
-            hotspot_row(ui, size, network, now, &mut marked);
+        let slowed = Plug {
+            title: "Slowed + reverb",
+            symbol: icon::WAVES,
+            text: "Slower and deeper, with an echo",
+            part: None,
+            rows: 0,
+            always_open: false,
+        };
+        slowed.show(ui, &mut next.slowed, |_, _| {});
+        let nightcore = Plug {
+            title: "Nightcore",
+            symbol: icon::LIGHTNING,
+            text: "Faster and higher, for more energy",
+            part: None,
+            rows: 1,
+            always_open: false,
+        };
+        let speed = format!("{:.2}x", next.nightcore_speed());
+        let level = &mut next.nightcore_level;
+        nightcore.show(ui, &mut next.nightcore, |ui, size| {
+            if let Some(moved) = amount_row(ui, size, icon::GAUGE, "Speed", (*level, &speed), true) {
+                *level = moved;
+            }
+        });
+        if next.slowed && next.nightcore {
+            (next.slowed, next.nightcore) = (!now.slowed, !now.nightcore);
         }
-        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mid = row.center().y;
-        ui.painter()
-            .text(pos2(row.left() + 22.0, mid), Align2::CENTER_CENTER, icon::GAUGE, glyph(17.0), MUTED);
-        let used = used.describe();
-        let at = pos2(row.left() + 46.0, mid);
-        label(ui, at, Align2::LEFT_CENTER, &used, medium(13.5), theme().text, row.width() - 140.0);
-        if text_button(ui, pos2(row.right() - 10.0, mid), Id::new("data-reset"), "Reset").clicked() {
-            out.push(Action::ResetData);
+        let reverb = Plug {
+            title: "Reverb",
+            symbol: icon::SPEAKER_HIFI,
+            text: "Like hearing it in a bigger room",
+            part: None,
+            rows: 1,
+            always_open: false,
+        };
+        let amount = &mut next.reverb_amount;
+        reverb.show(ui, &mut next.reverb, |ui, size| {
+            level_row(ui, size, icon::ARROWS_OUT, "Room size", amount)
+        });
+        let weather = Plug {
+            title: "Rain mixer",
+            symbol: icon::CLOUD_RAIN,
+            text: "Rain and waves under your music",
+            part: None,
+            rows: 2,
+            always_open: false,
+        };
+        let (rain, waves) = (&mut next.rain, &mut next.waves);
+        weather.show(ui, &mut next.weather, |ui, size| {
+            level_row(ui, size, icon::DROP, "Rain", rain);
+            level_row(ui, size, icon::BOAT, "Waves", waves);
+        });
+    });
+    group(ui, "Between songs", |ui| {
+        let dj = Plug {
+            title: "DJ mode",
+            symbol: icon::DISC,
+            text: "Mixes each song into the next on the beat",
+            part: None,
+            rows: 1,
+            always_open: false,
+        };
+        let seconds = &mut next.dj_seconds;
+        dj.show(ui, &mut next.dj, |ui, size| {
+            let steps = DJ_LONGEST - DJ_SHORTEST;
+            let shown = format!("{seconds:.0} sec");
+            if let Some(fraction) = amount_row(
+                ui,
+                size,
+                icon::TIMER,
+                "Mix length",
+                ((*seconds - DJ_SHORTEST) / steps, &shown),
+                true,
+            ) {
+                *seconds = (DJ_SHORTEST + fraction * steps).round();
+            }
+        });
+        let crossfade = Plug {
+            title: "Crossfade",
+            symbol: icon::INTERSECT,
+            text: "Blend the end of a song into the next",
+            part: None,
+            rows: 1,
+            always_open: false,
+        };
+        let seconds = &mut next.crossfade_seconds;
+        crossfade.show(ui, &mut next.crossfade, |ui, size| {
+            let steps = CROSSFADE_LONGEST - 1.0;
+            let shown = format!("{seconds:.0} sec");
+            if let Some(fraction) = amount_row(ui, size, icon::TIMER, "Length", ((*seconds - 1.0) / steps, &shown), true) {
+                *seconds = (1.0 + fraction * steps).round();
+            }
+        });
+        if next.dj && next.crossfade {
+            (next.dj, next.crossfade) = (!now.dj, !now.crossfade);
         }
-        for (symbol, words) in [(icon::CHART_PIE_SLICE, went_on), (icon::PIGGY_BANK, spared)] {
-            note_row(ui, size, symbol, &words);
+        let shuffle = Plug {
+            title: "Smart shuffle",
+            symbol: icon::SHUFFLE,
+            text: "Spreads artists out and saves songs you just heard for later",
+            part: None,
+            rows: 0,
+            always_open: false,
+        };
+        shuffle.show(ui, &mut next.smart_shuffle, |_, _| {});
+        let skipped = match app.saved.disliked.len() {
+            0 => "Thumbs-down a song and it won't come up again".to_owned(),
+            1 => "1 disliked song won't come up again".to_owned(),
+            count => format!("{count} disliked songs won't come up again"),
+        };
+        let dislikes = Plug {
+            title: "Skip disliked songs",
+            symbol: icon::THUMBS_DOWN,
+            text: &skipped,
+            part: None,
+            rows: 0,
+            always_open: false,
+        };
+        dislikes.show(ui, &mut next.skip_disliked, |_, _| {});
+    });
+    group(ui, "On your screen", |ui| {
+        let lyrics = Plug {
+            title: "Floating lyrics",
+            symbol: icon::MICROPHONE_STAGE,
+            text: match &app.lyrics {
+                Some((_, Words::Ready(lyrics))) if now.game_lyrics && !lyrics.synced => {
+                    "No timing for this song, so they scroll at a guess"
+                }
+                Some((_, Words::Missing)) if now.game_lyrics => "This song has no lyrics",
+                Some((_, Words::Failed)) if now.game_lyrics => "Couldn't load this song's lyrics",
+                _ => "Lyrics that float over your games and apps",
+            },
+            part: Some(Part::Lyrics),
+            rows: 6,
+            always_open: false,
+        };
+        let shown = now.game_lyrics;
+        let (look, low, spot) = (&mut next.lyrics_look, &mut next.lyrics_low, &mut next.lyrics_spot);
+        let (everywhere, big) = (&mut next.lyrics_everywhere, &mut next.lyrics_size);
+        lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
+            let options: Vec<Choice> = crate::captions::STYLES
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Choice {
+                    text,
+                    allowed: true,
+                    lit: usize::from(*look) == index,
+                })
+                .collect();
+            if let Some(index) = choice_row(ui, size, icon::MAGIC_WAND, "Style", 62.0, &options, "") {
+                *look = index as u8;
+            }
+            note_row(
+                ui,
+                size,
+                icon::PLAY_CIRCLE,
+                if shown { "See it over this window" } else { "Turn it on to see it" },
+            );
+            let beside = |ui: &Ui| pos2(ui.min_rect().right() - 14.0, ui.min_rect().bottom() - size.y / 2.0);
+            if shown && text_button(ui, beside(ui), Id::new("try-lyrics"), "Try it").clicked() {
+                out.push(Action::TryLyrics);
+            }
+            let moving = app.moving_lyrics;
+            let words = if moving {
+                "Drag the lyrics on your screen. Scroll on them to resize"
+            } else {
+                "Put them anywhere on your screen"
+            };
+            note_row(ui, size, icon::DOTS_SIX_VERTICAL, words);
+            if shown && text_button(ui, beside(ui), Id::new("move-lyrics"), if moving { "Done" } else { "Move" }).clicked() {
+                out.push(Action::MoveLyrics(!moving));
+            }
+            level_row(ui, size, icon::ARROWS_OUT_SIMPLE, "Size", big);
+            *everywhere ^= switch_row(ui, size, icon::APP_WINDOW, "Over every app, not only Roblox", *everywhere);
+            if switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low) {
+                *low = !*low;
+                *spot = None;
+            }
+        });
+        let popup = Plug {
+            title: "Song pop-up",
+            symbol: icon::APP_WINDOW,
+            text: "Shows the new song for a moment over any app",
+            part: Some(Part::Popup),
+            rows: 1,
+            always_open: false,
+        };
+        let corner = &mut next.popup_corner;
+        popup.show(ui, &mut next.song_popup, |ui, size| {
+            if corner_row(ui, size, corner) {
+                out.push(Action::TryPopup);
+            }
+        });
+        let visualizer = Plug {
+            title: "Visualizer",
+            symbol: icon::CHART_BAR,
+            text: "Bars that move with the music",
+            part: None,
+            rows: 0,
+            always_open: false,
+        };
+        visualizer.show(ui, &mut next.visualizer, |_, _| {});
+        let motion = Plug {
+            title: "Moving background",
+            symbol: icon::WIND,
+            text: "The scene moves while music plays, and rests when you can't see it",
+            part: Some(Part::Background),
+            rows: 0,
+            always_open: false,
+        };
+        motion.show(ui, &mut next.motion, |_, _| {});
+    });
+    group(ui, "With games and other apps", |ui| {
+        let smart = Plug {
+            title: "Smart volume",
+            symbol: icon::SPEAKER_LOW,
+            text: if now.smart_volume && app.playing() && app.effects.quieted() {
+                "Music is turned down now, because something else has sound"
+            } else {
+                "Turns the music down while a video, game or call has sound"
+            },
+            part: Some(Part::Volume),
+            rows: 1,
+            always_open: false,
+        };
+        let level = &mut next.game_level;
+        smart.show(ui, &mut next.smart_volume, |ui, size| {
+            level_row(ui, size, icon::SPEAKER_LOW, "Music level", level);
+        });
+        let game = Plug {
+            title: "Game mode",
+            symbol: icon::GAME_CONTROLLER,
+            text: "No animations while Roblox is in front",
+            part: None,
+            rows: 0,
+            always_open: false,
+        };
+        game.show(ui, &mut next.game_mode, |_, _| {});
+        let abyss = Plug {
+            title: "Abyss controls",
+            symbol: icon::PUZZLE_PIECE,
+            text: "Play, pause and skip from Abyss",
+            part: Some(Part::Abyss),
+            rows: 0,
+            always_open: false,
+        };
+        abyss.show(ui, &mut next.abyss, |_, _| {});
+    });
+    group(ui, "Data", |ui| {
+        let follows = cfg!(windows) || app.network.is_some();
+        let saver = Plug {
+            title: "Data Saver",
+            symbol: icon::CELL_TOWER,
+            text: if now.chosen_by_hand() {
+                "Your choice, until you move between hotspot and Wi-Fi"
+            } else {
+                "Smaller audio and covers, from the next song"
+            },
+            part: None,
+            rows: if follows { 6 } else { 4 },
+            always_open: true,
+        };
+        let used = app.saved.data_used.with(&crate::meter::used());
+        let (went_on, spared) = (used.went_on(), used.spared());
+        let (saving, network) = (now.hotspot_saver, app.network.as_ref().filter(|network| !network.name.is_empty()));
+        let (mut extreme, mut auto, mut marked) = (now.extreme_saver, now.auto_saver, None);
+        saver.show(ui, &mut next.hotspot_saver, |ui, size| {
+            ui.scope(|ui| {
+                if !saving {
+                    ui.disable();
+                }
+                extreme ^= switch_row(ui, size, icon::ARROWS_IN, "Extreme, with noticeably lower sound quality", extreme);
+            });
+            if follows {
+                auto ^= switch_row(ui, size, icon::WIFI_HIGH, "Turn on by itself on a hotspot, and off on Wi-Fi", auto);
+                hotspot_row(ui, size, network, now, &mut marked);
+            }
+            let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+            let mid = row.center().y;
+            ui.painter()
+                .text(pos2(row.left() + 22.0, mid), Align2::CENTER_CENTER, icon::GAUGE, glyph(17.0), MUTED);
+            let used = used.describe();
+            let at = pos2(row.left() + 46.0, mid);
+            label(ui, at, Align2::LEFT_CENTER, &used, medium(13.5), theme().text, row.width() - 140.0);
+            if text_button(ui, pos2(row.right() - 10.0, mid), Id::new("data-reset"), "Reset").clicked() {
+                out.push(Action::ResetData);
+            }
+            for (symbol, words) in [(icon::CHART_PIE_SLICE, went_on), (icon::PIGGY_BANK, spared)] {
+                note_row(ui, size, symbol, &words);
+            }
+        });
+        (next.extreme_saver, next.auto_saver) = (extreme, auto);
+        if let Some(name) = marked {
+            next.mark_hotspot(name);
         }
     });
-    (next.extreme_saver, next.auto_saver) = (extreme, auto);
-    if let Some(name) = marked {
-        next.mark_hotspot(name);
-    }
-    let abyss = Plug {
-        title: "Abyss controls",
-        symbol: icon::PUZZLE_PIECE,
-        text: "Play, pause and skip from Abyss",
-        part: Some(Part::Abyss),
-        rows: 0,
-    };
-    abyss.show(ui, &mut next.abyss, |_, _| {});
     if next != *now {
         out.push(Action::Plugins(next));
     }
