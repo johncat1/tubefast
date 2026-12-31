@@ -37,6 +37,8 @@ mod romanize;
 mod scale;
 mod scene;
 mod sight;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod sign;
 mod songs;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod stage;

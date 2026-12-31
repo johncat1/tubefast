@@ -520,7 +520,6 @@ pub struct App {
     game: Option<Watch>,
     remote: Option<Remote>,
     captions: Option<Captions>,
-    lyrics_accent: egui::Color32,
     pub tapping: Option<Tapping>,
     pub effects: Arc<Controls>,
     window: isize,
@@ -719,7 +718,6 @@ impl App {
             game: None,
             remote: None,
             captions: None,
-            lyrics_accent: egui::Color32::WHITE,
             tapping: None,
             effects,
             window: watched_window(cc),
@@ -995,14 +993,6 @@ impl App {
         self.lyrics = Some((video_id, Words::Ready(lyrics)));
     }
 
-    fn color_captions(&mut self) {
-        let cover = self.now_playing().and_then(|song| self.art.get(&self.ctx, &song.thumb, 64.0));
-        self.lyrics_accent = cover.map_or_else(ui::accent, |cover| cover.tint);
-        if let Some(captions) = &self.captions {
-            captions.dress(self.saved.plugins.lyrics_low, self.saved.plugins.lyrics_style, self.lyrics_accent);
-        }
-    }
-
     fn feed_captions(&mut self) {
         let playing_now = self.now_playing().map(|song| song.video_id.as_str());
         if self
@@ -1011,9 +1001,6 @@ impl App {
             .is_some_and(|tapping| Some(tapping.video_id.as_str()) != playing_now)
         {
             self.tapping = None;
-        }
-        if self.captions.as_ref().is_some_and(Captions::wanted) {
-            self.color_captions();
         }
         let playing = self
             .saved
@@ -2015,7 +2002,7 @@ impl App {
             let captions = self
                 .captions
                 .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status()));
-            captions.dress(plugins.lyrics_low, plugins.lyrics_style, self.lyrics_accent);
+            captions.hang(plugins.lyrics_low);
         } else {
             self.captions = None;
         }
@@ -2320,7 +2307,6 @@ impl App {
                 self.pop_up(self.now_playing().unwrap_or(&sample), self.window);
             }
             Action::TryLyrics => {
-                self.color_captions();
                 if let Some(captions) = &self.captions {
                     captions.try_over(self.window);
                 }
@@ -3233,7 +3219,6 @@ impl App {
             game: None,
             remote: None,
             captions: None,
-            lyrics_accent: egui::Color32::WHITE,
             tapping: None,
             effects,
             window: 0,

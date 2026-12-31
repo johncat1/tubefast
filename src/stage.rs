@@ -1,10 +1,9 @@
-use eframe::egui::{Color32, ColorImage, ecolor::Hsva};
+use eframe::egui::{Color32, ColorImage};
 use std::rc::Rc;
 
 pub const TEXT_SIZE: f32 = 29.0;
 pub const WIDEST: f32 = 700.0;
 pub const ROWS: usize = 2;
-pub const STYLES: [&str; 3] = ["Glow", "Neon", "Clean"];
 const PAD: f32 = 22.0;
 const SHADE_REACH: f32 = 3.0;
 const AURA_REACH: f32 = 6.5;
@@ -18,56 +17,11 @@ const LIFT: f32 = 40.0;
 const MAKE_ROOM: f32 = 0.06;
 const HIDE: f32 = 0.2;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
-    top: Color32,
-    bottom: Color32,
-    waiting: f32,
-    aura: Color32,
-    aura_level: f32,
-    shade_level: f32,
-}
-
-fn vivid(accent: Color32, saturation: f32) -> Color32 {
-    let mut color = Hsva::from(accent);
-    if color.s > 0.08 {
-        color.s = color.s.clamp(saturation, 0.85);
-    }
-    color.v = 1.0;
-    color.into()
-}
-
-impl Look {
-    pub fn of(style: u8, accent: Color32) -> Self {
-        let bright = vivid(accent, 0.4);
-        match style {
-            1 => Self {
-                top: Color32::WHITE.lerp_to_gamma(bright, 0.35),
-                bottom: bright,
-                waiting: 0.58,
-                aura: vivid(accent, 0.65),
-                aura_level: 1.0,
-                shade_level: 0.62,
-            },
-            2 => Self {
-                top: Color32::WHITE,
-                bottom: Color32::WHITE,
-                waiting: 0.62,
-                aura: Color32::WHITE,
-                aura_level: 0.0,
-                shade_level: 0.8,
-            },
-            _ => Self {
-                top: Color32::WHITE,
-                bottom: Color32::WHITE.lerp_to_gamma(bright, 0.42),
-                waiting: 0.6,
-                aura: bright,
-                aura_level: 0.5,
-                shade_level: 0.72,
-            },
-        }
-    }
-}
+const LIGHT: Color32 = Color32::from_rgb(255, 214, 232);
+const PINK: Color32 = Color32::from_rgb(255, 122, 182);
+const HALO: Color32 = Color32::from_rgb(255, 58, 140);
+const WAITING: f32 = 0.58;
+const SHADE_LEVEL: f32 = 0.62;
 
 struct Row {
     from: usize,
@@ -86,7 +40,7 @@ pub struct Print {
     length: f32,
 }
 
-fn blurred(ink: &[u16], [width, height]: [usize; 2], reach: usize) -> Vec<u16> {
+pub fn blurred(ink: &[u16], [width, height]: [usize; 2], reach: usize) -> Vec<u16> {
     let share = 65_536 / (2 * reach as u32 + 1);
     let mut across = vec![0_u16; ink.len()];
     for (from, to) in ink.chunks_exact(width).zip(across.chunks_exact_mut(width)) {
@@ -236,7 +190,6 @@ pub struct Canvas<'a> {
 pub struct Stage {
     pub size: [usize; 2],
     scale: f32,
-    look: Look,
     actors: Vec<Actor>,
     current: Option<usize>,
     drawn: Option<f32>,
@@ -244,23 +197,17 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(widest: f32, scale: f32, look: Look) -> Self {
+    pub fn new(widest: f32, scale: f32) -> Self {
         let line = TEXT_SIZE * 1.35;
         let tall = PAD * 2.0 + line * ROWS as f32 * (1.0 + NEXT_SCALE) + NEXT_GAP + 10.0;
         Self {
             size: [((widest + PAD * 2.0) * scale).ceil() as usize, (tall * scale).ceil() as usize],
             scale,
-            look,
             actors: Vec::new(),
             current: None,
             drawn: None,
             settled: false,
         }
-    }
-
-    pub fn dress(&mut self, look: Look) {
-        self.settled &= self.look == look;
-        self.look = look;
     }
 
     pub fn current(&self) -> Option<usize> {
@@ -401,16 +348,7 @@ impl Stage {
             row[part.left..part.right].fill([0; 4]);
         }
         for actor in &self.actors {
-            draw(
-                canvas,
-                self.size,
-                &actor.print,
-                actor.path.at(now),
-                actor.front,
-                soft,
-                &self.look,
-                part,
-            );
+            draw(canvas, self.size, &actor.print, actor.path.at(now), actor.front, soft, part);
         }
         Some(part)
     }
@@ -517,7 +455,7 @@ impl Paint {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(canvas: &mut Canvas, size: [usize; 2], print: &Print, place: Place, front: f32, soft: f32, look: &Look, part: Part) {
+fn draw(canvas: &mut Canvas, size: [usize; 2], print: &Print, place: Place, front: f32, soft: f32, part: Part) {
     let (mut left, mut top) = corner(print, place, size);
     let still = place.scale == 1.0;
     if still {
@@ -527,13 +465,13 @@ fn draw(canvas: &mut Canvas, size: [usize; 2], print: &Print, place: Place, fron
     let from_y = part.top.max(top.max(0.0) as usize);
     let to_y = part.bottom.min((top + height as f32 * place.scale).ceil().max(0.0) as usize);
     let paint = Paint {
-        shade: weight(look.shade_level * place.level),
-        aura: weight(look.aura_level * 0.62 * place.level),
-        waiting: weight(look.waiting * place.level),
-        singing: weight((1.0 - look.waiting) * place.level),
-        aura_ink: inks(look.aura),
+        shade: weight(SHADE_LEVEL * place.level),
+        aura: weight(0.62 * place.level),
+        waiting: weight(WAITING * place.level),
+        singing: weight((1.0 - WAITING) * place.level),
+        aura_ink: inks(HALO),
     };
-    let (first, second) = (inks(look.top), inks(look.bottom));
+    let (first, second) = (inks(LIGHT), inks(PINK));
     let mut lit = vec![0_u32; canvas.width];
     let mut lit_for = usize::MAX;
     for y in from_y..to_y {
@@ -603,7 +541,7 @@ mod tests {
     }
 
     fn stage() -> (Stage, Vec<[u8; 4]>) {
-        let stage = Stage::new(WIDEST, 1.0, Look::of(2, Color32::RED));
+        let stage = Stage::new(WIDEST, 1.0);
         let pixels = vec![[0; 4]; stage.size[0] * stage.size[1]];
         (stage, pixels)
     }
@@ -616,10 +554,9 @@ mod tests {
     #[test]
     fn a_partial_redraw_leaves_exactly_what_a_full_one_would() {
         for (width, rows) in [(400, 1), (300, 2)] {
-            for style in 0..STYLES.len() as u8 {
+            {
                 let play = |steps: usize| {
                     let (mut stage, mut pixels) = stage();
-                    stage.dress(Look::of(style, Color32::from_rgb(90, 160, 255)));
                     stage.show(0.0, 0, Some(1), &mut |_| block(width, rows));
                     paint(&mut stage, &mut pixels, 5.0, 0.0);
                     let mut parts = 0;
@@ -687,14 +624,14 @@ mod tests {
         let row = (stage.floor() as usize - 19) * stage.size[0];
         let middle = stage.size[0] / 2;
         let (left, right) = (pixels[row + middle - 150], pixels[row + middle + 150]);
-        assert!(left[0] > 240 && right[0] < 225, "{left:?} {right:?}");
+        assert!(left[2] == 255 && left[1] > right[1] + 8, "{left:?} {right:?}");
         assert!(pixels.iter().all(|pixel| pixel[..3].iter().all(|ink| *ink <= pixel[3])));
     }
 
     #[test]
     #[ignore = "a speed measurement, run it in release"]
     fn painting_is_cheap() {
-        let mut stage = Stage::new(WIDEST, 1.5, Look::of(0, Color32::RED));
+        let mut stage = Stage::new(WIDEST, 1.5);
         let mut pixels = vec![[0; 4]; stage.size[0] * stage.size[1]];
         let words = ColorImage::filled([1_000, 114], Color32::WHITE);
         let started = std::time::Instant::now();

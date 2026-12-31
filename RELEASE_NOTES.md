@@ -1,1 +1,1 @@
-- Song pop-up now shows over any app, the desktop and full screen, not only Roblox
+- Lyrics in game are now a realistic neon sign, and each word lights up as it's sung

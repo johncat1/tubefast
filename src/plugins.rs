@@ -58,7 +58,6 @@ pub struct Plugins {
     pub popup_corner: u8,
     pub game_lyrics: bool,
     pub lyrics_low: bool,
-    pub lyrics_style: u8,
     pub game_mode: bool,
     pub game_level: f32,
     pub smart_volume: bool,
@@ -91,7 +90,6 @@ impl Default for Plugins {
             popup_corner: 3,
             game_lyrics: false,
             lyrics_low: false,
-            lyrics_style: 0,
             game_mode: false,
             game_level: 0.35,
             smart_volume: true,
@@ -111,7 +109,6 @@ impl Plugins {
         self.reverb_amount = sound(self.reverb_amount, usual.reverb_amount);
         self.nightcore_level = sound(self.nightcore_level, usual.nightcore_level);
         self.popup_corner %= crate::popup::CORNERS;
-        self.lyrics_style %= crate::stage::STYLES.len() as u8;
         self.nightcore &= !self.slowed;
         self.crossfade &= !self.dj;
         self.auto_strength = sound(self.auto_strength, usual.auto_strength);

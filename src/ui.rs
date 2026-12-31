@@ -295,10 +295,6 @@ const STYLE_ORDER: [usize; THEMES.len()] = [0, 2, 3, 1];
 static STILL: AtomicBool = AtomicBool::new(false);
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
-pub fn accent() -> Color32 {
-    theme().accent
-}
-
 fn theme() -> &'static Theme {
     static ALL: [Theme; THEMES.len()] = THEMES;
     &ALL[CHOSEN.load(Ordering::Relaxed) % ALL.len()]
@@ -5272,25 +5268,13 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             }
             Some((_, Words::Missing)) if now.game_lyrics => "This song has no lyrics",
             Some((_, Words::Failed)) if now.game_lyrics => "Couldn't load this song's lyrics",
-            _ => "The line being sung floats over Roblox",
+            _ => "A neon sign over Roblox that lights up with each word",
         },
         part: Some(Part::Lyrics),
-        rows: 3,
+        rows: 2,
     };
-    let (low, style, shown) = (&mut next.lyrics_low, &mut next.lyrics_style, now.game_lyrics);
+    let (low, shown) = (&mut next.lyrics_low, now.game_lyrics);
     lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
-        let options: Vec<Choice> = crate::stage::STYLES
-            .iter()
-            .enumerate()
-            .map(|(index, text)| Choice {
-                text,
-                allowed: true,
-                lit: usize::from(*style) == index,
-            })
-            .collect();
-        if let Some(index) = choice_row(ui, size, icon::MAGIC_WAND, "Style", 66.0, &options, "") {
-            *style = index as u8;
-        }
         note_row(
             ui,
             size,

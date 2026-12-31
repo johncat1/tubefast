@@ -1,8 +1,8 @@
 use crate::player::Status;
 use crate::popup;
-use crate::stage::{Look, Print, ROWS, TEXT_SIZE};
+use crate::stage::{Print, ROWS, TEXT_SIZE};
 use crate::ytm::PAUSE;
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -102,7 +102,6 @@ type Cues = Arc<Vec<Cue>>;
 struct Sheet {
     cues: Cues,
     low: bool,
-    look: Look,
 }
 
 struct Shared {
@@ -124,7 +123,6 @@ impl Captions {
         let sheet = Sheet {
             cues: Arc::default(),
             low: false,
-            look: Look::of(0, Color32::WHITE),
         };
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
@@ -162,11 +160,10 @@ impl Captions {
         self.music.stop_waiting();
     }
 
-    pub fn dress(&self, low: bool, style: u8, accent: Color32) {
-        let look = Look::of(style, accent);
+    pub fn hang(&self, low: bool) {
         let mut sheet = self.shared.sheet.lock().unwrap();
-        if (sheet.low, sheet.look) != (low, look) {
-            (sheet.low, sheet.look) = (low, look);
+        if sheet.low != low {
+            sheet.low = low;
             self.shared.bell.notify_all();
         }
     }
@@ -198,15 +195,67 @@ pub fn print_line(ctx: &egui::Context, line: &str, widest: f32, scale: f32) -> P
 mod native {
     use super::*;
     use crate::popup::native::{Sheet as Window, answer_messages, inside_of, next_frame, scale_of};
-    use crate::stage::{Canvas, Stage, WIDEST};
+    use crate::sign::Sign;
+    use crate::stage::{Canvas, Part, Stage, WIDEST};
     use std::rc::Rc;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+    enum Face {
+        Neon(Box<Sign>),
+        Plain(Stage),
+    }
+
+    impl Face {
+        fn size(&self) -> [usize; 2] {
+            match self {
+                Self::Neon(sign) => sign.size,
+                Self::Plain(stage) => stage.size,
+            }
+        }
+
+        fn current(&self) -> Option<usize> {
+            match self {
+                Self::Neon(sign) => sign.current(),
+                Self::Plain(stage) => stage.current(),
+            }
+        }
+
+        fn empty(&self) -> bool {
+            match self {
+                Self::Neon(sign) => sign.empty(),
+                Self::Plain(stage) => stage.empty(),
+            }
+        }
+
+        fn hide(&mut self, now: f32) {
+            match self {
+                Self::Neon(sign) => sign.hide(now),
+                Self::Plain(stage) => stage.hide(now),
+            }
+        }
+
+        fn paint(&mut self, canvas: &mut Canvas, now: f32, sung: f32) -> Option<Part> {
+            match self {
+                Self::Neon(sign) => sign.paint(canvas, now, sung),
+                Self::Plain(stage) => stage.paint(canvas, now, sung),
+            }
+        }
+
+        fn rest(&self, now: f32, sung: f32) -> Option<f32> {
+            match self {
+                Self::Neon(sign) if sign.moving(now) => Some(sung),
+                Self::Neon(sign) => sign.next_change(sung),
+                Self::Plain(stage) => (stage.moving(now) || sung < 1.0).then_some(sung),
+            }
+        }
+    }
+
     struct Shown {
         window: Window,
-        stage: Stage,
+        face: Face,
+        low: bool,
         cues: Cues,
         scale: f32,
         widest: f32,
@@ -214,16 +263,19 @@ mod native {
     }
 
     impl Shown {
-        fn over(game: isize, cues: &Cues, look: Look) -> Option<Self> {
+        fn over(game: isize, cues: &Cues, low: bool) -> Option<Self> {
             let scale = scale_of(game);
             let area = inside_of(game as HWND)?;
             let widest = WIDEST.min((area.right - area.left) * 0.8 / scale).max(80.0);
-            let stage = Stage::new(widest, scale, look);
-            let window = Window::blank(stage.size)?;
+            let lines = cues.iter().map(|cue| cue.words.as_str()).filter(|words| *words != COUNT_IN);
+            let neon = crate::sign::can_show(lines).then(|| Sign::new(widest, scale)).flatten();
+            let face = neon.map_or_else(|| Face::Plain(Stage::new(widest, scale)), |sign| Face::Neon(Box::new(sign)));
+            let window = Window::blank(face.size())?;
             window.keep_out_of_captures();
             Some(Self {
                 window,
-                stage,
+                face,
+                low,
                 cues: cues.clone(),
                 scale,
                 widest,
@@ -232,34 +284,53 @@ mod native {
         }
 
         fn follow(&mut self, ctx: &egui::Context, now: f32, line: Option<usize>) {
-            if line == self.stage.current() {
+            if line == self.face.current() {
                 return;
             }
             let Some(line) = line else {
-                self.stage.hide(now);
+                self.face.hide(now);
                 return;
             };
             let (cues, scale, widest) = (self.cues.clone(), self.scale, self.widest);
-            let mut print = |line: usize| Rc::new(print_line(ctx, &cues[line].words, widest, scale));
-            self.stage.show(now, line, following(&cues, line), &mut print);
+            match &mut self.face {
+                Face::Neon(sign) => sign.show(now, line, &cues[line].words, self.low),
+                Face::Plain(stage) => {
+                    let mut print = |line: usize| Rc::new(print_line(ctx, &cues[line].words, widest, scale));
+                    stage.show(now, line, following(&cues, line), &mut print);
+                }
+            }
         }
 
-        fn draw(&mut self, game: isize, low: bool, now: f32, sung: f32) -> bool {
+        fn sings(&self, line: usize) -> bool {
+            matches!(self.face, Face::Plain(_)) || self.cues[line].words != COUNT_IN
+        }
+
+        fn get_ready(&mut self) -> bool {
+            if let Face::Neon(sign) = &mut self.face
+                && let Some(next) = sign.current().map(|line| line + 1)
+                && let Some(cue) = self.cues.get(next).filter(|cue| cue.words != COUNT_IN)
+            {
+                return sign.prepare(next, &cue.words, self.low);
+            }
+            false
+        }
+
+        fn draw(&mut self, game: isize, now: f32, sung: f32) -> bool {
             let Some(area) = inside_of(game as HWND) else { return false };
-            let (width, height) = (self.stage.size[0] as f32, self.stage.size[1] as f32);
+            let size = self.face.size();
+            let (width, height) = (size[0] as f32, size[1] as f32);
             let left = ((area.left + area.right - width) / 2.0).round();
             let tall = area.bottom - area.top;
-            let top = if low {
+            let top = if self.low {
                 (area.bottom - tall * 0.2 - height).round()
             } else {
                 (area.top + tall * 0.07).round()
             };
-            let width = self.stage.size[0];
             let mut canvas = Canvas {
                 pixels: self.window.pixels(),
-                width,
+                width: size[0],
             };
-            let changed = self.stage.paint(&mut canvas, now, sung);
+            let changed = self.face.paint(&mut canvas, now, sung);
             let first = self.placed.is_none();
             let moved = self.placed.replace((left, top)) != Some((left, top));
             let part = changed
@@ -280,7 +351,7 @@ mod native {
         let mut trial: Option<(isize, Instant, Cues)> = None;
         let mut over = 0;
         while !shared.stop.load(Relaxed) {
-            let Sheet { cues: song, low, look } = shared.sheet.lock().unwrap().clone();
+            let Sheet { cues: song, low } = shared.sheet.lock().unwrap().clone();
             let asked = shared.trial.swap(0, Relaxed);
             if asked != 0 {
                 let sample = Arc::new(cues(&crate::finder::timed_lines(SAMPLE)));
@@ -306,24 +377,31 @@ mod native {
             let (line, until) = window.map_or((None, None), |_| showing(&cues, now as u64));
             if shown
                 .as_ref()
-                .is_some_and(|shown| !Arc::ptr_eq(&shown.cues, &cues) && shown.stage.empty())
+                .is_some_and(|shown| (!Arc::ptr_eq(&shown.cues, &cues) || shown.low != low) && shown.face.empty())
             {
                 shown = None;
             }
             if let (Some(window), Some(_), None) = (window, line, &shown) {
                 over = window;
-                shown = Shown::over(window, &cues, look);
+                shown = Shown::over(window, &cues, low);
             }
             let time = begun.elapsed().as_secs_f32();
-            let mut busy = false;
+            let (mut busy, mut quiet) = (false, None);
             if let Some(stage) = &mut shown {
-                let same = Arc::ptr_eq(&stage.cues, &cues) && window.is_none_or(|window| window == over);
-                stage.stage.dress(look);
-                stage.follow(ctx, time, line.filter(|_| same));
-                let sung = line.filter(|_| same).map_or(1.0, |line| share_sung(&cues[line], now));
-                let fine = stage.draw(over, low, time, sung);
-                busy = stage.stage.moving(time) || line.is_some() && sung < 1.0;
-                if !fine || stage.stage.empty() {
+                let same = Arc::ptr_eq(&stage.cues, &cues) && stage.low == low && window.is_none_or(|window| window == over);
+                let line = line.filter(|line| same && stage.sings(*line));
+                stage.follow(ctx, time, line);
+                let sung = line.map_or(1.0, |line| share_sung(&cues[line], now));
+                let fine = stage.draw(over, time, sung);
+                let next = stage.face.rest(time, sung);
+                busy = next == Some(sung);
+                if !busy {
+                    let more = stage.get_ready();
+                    let whole = line.map_or(0, |line| cues[line].sung_by - cues[line].start) as f32;
+                    quiet = next.map(|next| Duration::from_millis(((next - sung) * whole) as u64 + 1));
+                    quiet = if more { Some(Duration::from_millis(1)) } else { quiet };
+                }
+                if !fine || stage.face.empty() && !(same && window.is_some()) {
                     shown = None;
                 }
             }
@@ -343,8 +421,9 @@ mod native {
                 Some(_) if cues.is_empty() => LOOK_FOR_GAME,
                 Some(_) => until.map_or(LOOK, |until| LOOK.min(Duration::from_millis(until * 2 / 3 + 5))),
             };
+            let rest = quiet.map_or(rest, |quiet| rest.min(quiet));
             let sheet = shared.sheet.lock().unwrap();
-            let same = Arc::ptr_eq(&sheet.cues, &song) && (sheet.low, sheet.look) == (low, look);
+            let same = Arc::ptr_eq(&sheet.cues, &song) && sheet.low == low;
             if same && shared.trial.load(Relaxed) == 0 && !shared.stop.load(Relaxed) {
                 drop(shared.bell.wait_timeout(sheet, rest));
             }
@@ -365,16 +444,18 @@ mod native {
             let desktop = unsafe { GetDesktopWindow() } as isize;
             let before = unsafe { GetForegroundWindow() };
             let cues: Cues = Arc::new(cues(&[(0, "sing along".to_owned()), (2_000, "and again".to_owned())]));
-            let mut shown = Shown::over(desktop, &cues, Look::of(0, Color32::LIGHT_BLUE)).unwrap();
+            let mut shown = Shown::over(desktop, &cues, false).unwrap();
             shown.follow(&ctx, 0.0, Some(0));
             for step in 0..80 {
                 let time = step as f32 / 60.0;
-                assert!(shown.draw(desktop, false, time, time / 2.0));
+                assert!(shown.draw(desktop, time, time / 2.0));
                 next_frame();
             }
-            assert!(!shown.stage.moving(1.5));
+            assert!(matches!(shown.face, Face::Neon(_)));
+            shown.get_ready();
+            assert_ne!(shown.face.rest(9.0, 0.9), Some(0.9));
             let (left, top) = shown.placed.unwrap();
-            let [width, height] = shown.stage.size.map(|side| side as i32);
+            let [width, height] = shown.face.size().map(|side| side as i32);
             let middle = POINT {
                 x: left as i32 + width / 2,
                 y: top as i32 + height / 2,
@@ -383,8 +464,8 @@ mod native {
             assert_eq!(unsafe { GetForegroundWindow() }, before);
             assert!(shown.window.pixels().iter().any(|pixel| pixel[3] == 255));
             shown.follow(&ctx, 2.0, None);
-            assert!(shown.draw(desktop, false, 3.0, 1.0));
-            assert!(shown.stage.empty());
+            assert!(shown.draw(desktop, 3.0, 1.0));
+            assert!(shown.face.empty());
         }
     }
 }
