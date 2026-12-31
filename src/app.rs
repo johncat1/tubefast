@@ -1025,7 +1025,9 @@ impl App {
         if let Some(discord) = self.discord.as_mut().filter(|_| !self.player.loading()) {
             let track = item.filter(|_| playing).map(|item| (item, self.saved.covers.of(item)));
             let (headline, name) = (self.saved.discord_headline, &self.saved.discord_name);
-            discord.show(track, headline, name, position_ms, duration_ms);
+            let speed = f64::from(self.effects.speed().max(0.1));
+            let real = |ms: u64| (ms as f64 / speed) as u64;
+            discord.show(track, headline, name, real(position_ms), real(duration_ms));
         }
     }
 
