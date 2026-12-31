@@ -45,10 +45,10 @@ struct Pace {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum State {
-    #[default]
     Done,
     NeedsWifi,
     Full,
+    #[default]
     Saving,
     SongFirst,
     Tomorrow(u64),

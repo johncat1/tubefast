@@ -2427,7 +2427,8 @@ fn offline_button(ui: &Ui, out: &mut Vec<Action>, item: &Item, pinned: Option<(u
         ),
     };
     let response = if right - at.x >= OFFLINE_PILL {
-        let symbol = if pinned.is_some() { icon::CHECK } else { icon::CLOUD_ARROW_DOWN };
+        let whole = pinned.is_some_and(|(saved, all)| saved == all);
+        let symbol = if whole { icon::CHECK } else { icon::CLOUD_ARROW_DOWN };
         pill(ui, at, id, symbol, &words, false).on_hover_text(hint)
     } else {
         let (font, tone) = if pinned.is_some() {
@@ -7005,7 +7006,7 @@ fn sign_out_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             let pinned = if app.pin_progress.is_empty() {
                 "Your playlists and Home leave this computer until you sign in again."
             } else {
-                "Your playlists, Home and this account's offline pins leave this computer until you sign in again."
+                "Your playlists and Home leave this computer until you sign in again. This account's offline pins are removed for good."
             };
             paragraph(ui, pinned, sans(14.0), MUTED, 3);
             ui.add_space(22.0);
