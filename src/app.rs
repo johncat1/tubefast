@@ -1459,16 +1459,22 @@ impl App {
                 let _ = sender.send(Event::Part(ticket, order, sections));
                 wake::wake();
             };
-            let result = match &route {
+            if matches!(
+                route,
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins
+            ) {
+                return;
+            }
+            let result = guard::attempt(|| match &route {
                 Route::Home => yt.home(&seeds, &emit).map(|()| Page::default()),
-                Route::Search(query) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find(&yt, query)))
-                    .unwrap_or_else(|_| Err("The search stopped unexpectedly.".to_owned())),
+                Route::Search(query) => find(&yt, query),
                 Route::Browse(id) => yt.browse(id, &|page| {
                     let _ = sender.send(Event::Page(route.clone(), ticket, Ok(Box::new(page.clone()))));
                     wake::wake();
                 }),
-                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins => return,
-            };
+                _ => Ok(Page::default()),
+            });
+            let result = result.unwrap_or_else(|| Err("Something on this page couldn't be read.".to_owned()));
             let _ = sender.send(Event::Page(route, ticket, result.map(Box::new)));
             wake::wake();
         });

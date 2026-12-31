@@ -31,10 +31,15 @@ pub fn apart() -> bool {
     APART.get()
 }
 
-pub fn contained(part: Part, work: impl FnOnce()) -> bool {
+pub fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
     let before = APART.replace(true);
-    let survived = catch_unwind(AssertUnwindSafe(work)).is_ok();
+    let result = catch_unwind(AssertUnwindSafe(work)).ok();
     APART.set(before);
+    result
+}
+
+pub fn contained(part: Part, work: impl FnOnce()) -> bool {
+    let survived = attempt(work).is_some();
     if !survived {
         STOPPED[part as usize].store(true, Relaxed);
         crate::wake::wake();
@@ -61,5 +66,7 @@ mod tests {
         assert!(stopped(Part::Popup) && !stopped(Part::Abyss));
         forgive(Part::Popup);
         assert!(!stopped(Part::Popup));
+        let page: Option<u8> = attempt(|| panic!("on purpose"));
+        assert!(page.is_none() && attempt(|| 5) == Some(5) && !apart());
     }
 }
