@@ -183,7 +183,15 @@ impl Songs {
             let _ = touched.set_modified(SystemTime::now());
         }
         let len = label.len;
-        Some((label, Recording { file, start, len, at: 0 }))
+        let pinned = self.pinned().contains_key(&crate::cache::file_name(video_id));
+        let recording = Recording {
+            file,
+            start,
+            len,
+            at: 0,
+            pinned,
+        };
+        Some((label, recording))
     }
 
     pub fn remove(&self, video_id: &str) {
@@ -434,6 +442,7 @@ pub struct Recording {
     start: u64,
     len: u64,
     at: u64,
+    pinned: bool,
 }
 
 impl Read for Recording {
@@ -441,7 +450,11 @@ impl Read for Recording {
         let left = (self.len - self.at).min(into.len() as u64) as usize;
         let read = self.file.read(&mut into[..left])?;
         self.at += read as u64;
-        crate::meter::replayed(read);
+        if self.pinned {
+            crate::meter::replayed_pinned(read);
+        } else {
+            crate::meter::replayed(read);
+        }
         Ok(read)
     }
 }

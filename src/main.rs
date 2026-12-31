@@ -8,6 +8,7 @@ mod cache;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod captions;
 mod deal;
+mod diary;
 mod discord;
 mod effects;
 mod finder;

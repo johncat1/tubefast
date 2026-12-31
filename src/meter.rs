@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 use ureq::{ReadWrite, TlsConnector};
 
@@ -16,11 +16,23 @@ pub enum Kind {
 
 pub const KINDS: usize = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Away {
+    Used,
+    Replayed,
+    Pinned,
+    Shrunk,
+}
+
+pub const AWAY: usize = 4;
+
 #[derive(Debug)]
 pub struct Totals {
     used: [AtomicU64; KINDS],
     replayed: AtomicU64,
+    pinned: AtomicU64,
     shrunk: AtomicU64,
+    away: [AtomicU64; AWAY],
 }
 
 impl Totals {
@@ -28,7 +40,9 @@ impl Totals {
         Self {
             used: [const { AtomicU64::new(0) }; KINDS],
             replayed: AtomicU64::new(0),
+            pinned: AtomicU64::new(0),
             shrunk: AtomicU64::new(0),
+            away: [const { AtomicU64::new(0) }; AWAY],
         }
     }
 }
@@ -37,13 +51,16 @@ impl Totals {
 pub struct Tally {
     pub used: [u64; KINDS],
     pub replayed: u64,
+    pub pinned: u64,
     pub shrunk: u64,
+    pub away: [u64; AWAY],
 }
 
 thread_local! {
     static KIND: Cell<Kind> = const { Cell::new(Kind::Pages) };
 }
 
+static ON_HOTSPOT: AtomicBool = AtomicBool::new(false);
 static USED: Totals = Totals::new();
 static CONNECTOR: LazyLock<Arc<Metered>> = LazyLock::new(|| Arc::new(Metered::trusting(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())));
 
@@ -51,7 +68,9 @@ pub fn used() -> Tally {
     Tally {
         used: USED.used.each_ref().map(|used| used.load(Relaxed)),
         replayed: USED.replayed.load(Relaxed),
+        pinned: USED.pinned.load(Relaxed),
         shrunk: USED.shrunk.load(Relaxed),
+        away: USED.away.each_ref().map(|bytes| bytes.load(Relaxed)),
     }
 }
 
@@ -59,7 +78,9 @@ pub fn collect() -> Tally {
     Tally {
         used: USED.used.each_ref().map(|used| used.swap(0, Relaxed)),
         replayed: USED.replayed.swap(0, Relaxed),
+        pinned: USED.pinned.swap(0, Relaxed),
         shrunk: USED.shrunk.swap(0, Relaxed),
+        away: USED.away.each_ref().map(|bytes| bytes.swap(0, Relaxed)),
     }
 }
 
@@ -67,12 +88,32 @@ pub fn this_thread_loads(kind: Kind) {
     KIND.set(kind);
 }
 
+pub fn on_hotspot(hotspot: bool) {
+    ON_HOTSPOT.store(hotspot, Relaxed);
+}
+
+impl Totals {
+    fn count_away(&self, what: Away, bytes: u64) {
+        if ON_HOTSPOT.load(Relaxed) {
+            self.away[what as usize].fetch_add(bytes, Relaxed);
+        }
+    }
+}
+
 pub fn replayed(bytes: usize) {
     USED.replayed.fetch_add(bytes as u64, Relaxed);
+    USED.count_away(Away::Replayed, bytes as u64);
+}
+
+pub fn replayed_pinned(bytes: usize) {
+    replayed(bytes);
+    USED.pinned.fetch_add(bytes as u64, Relaxed);
+    USED.count_away(Away::Pinned, bytes as u64);
 }
 
 pub fn shrunk(bytes: u64) {
     USED.shrunk.fetch_add(bytes, Relaxed);
+    USED.count_away(Away::Shrunk, bytes);
 }
 
 pub fn agent() -> ureq::AgentBuilder {
@@ -114,6 +155,7 @@ struct Wire {
 impl Wire {
     fn count(&self, moved: usize) -> usize {
         self.total.used[KIND.get() as usize].fetch_add(moved as u64, Relaxed);
+        self.total.count_away(Away::Used, moved as u64);
         moved
     }
 }
@@ -169,5 +211,6 @@ mod tests {
         assert_eq!(answer.len(), 5000);
         assert_eq!(TOTAL.used.each_ref().map(|used| used.load(Relaxed)), [300, 0, 0, 5000, 0]);
         assert!(wire.socket().is_some());
+        assert_eq!(TOTAL.away[Away::Used as usize].load(Relaxed), 0);
     }
 }

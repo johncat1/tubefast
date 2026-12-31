@@ -2,6 +2,7 @@ use crate::art::Art;
 use crate::auth;
 use crate::cache::{self, OWN_LYRICS, OwnHome, Store};
 use crate::captions::{self, Captions};
+use crate::diary::{Diary, Hearing};
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
 use crate::finder;
@@ -99,6 +100,7 @@ pub enum Route {
     Recent,
     Settings,
     Plugins,
+    Stats,
 }
 
 pub enum Load {
@@ -161,6 +163,7 @@ pub struct Saved {
     pub auto_update: bool,
     pub ui_scale: Option<f32>,
     pub song_cache_mb: u32,
+    pub keep_replays: bool,
     pub style: u8,
     pub plugins: Plugins,
     pub disliked: Vec<String>,
@@ -278,6 +281,7 @@ impl Default for Saved {
             auto_update: true,
             ui_scale: None,
             song_cache_mb: crate::songs::USUAL_LIMIT,
+            keep_replays: true,
             style: 0,
             plugins: Plugins::default(),
             disliked: Vec::new(),
@@ -444,6 +448,8 @@ pub enum Action {
     UiScale(f32),
     SongCache(u32),
     ClearSongs,
+    KeepReplays(bool),
+    ResetStats,
     ScaleStep(i8),
     Record(Option<Command>),
     ResetHotkeys,
@@ -560,6 +566,9 @@ pub struct App {
     pub folder_editor: Option<FolderEditor>,
     pub leaving: bool,
     pub pins: Arc<Pins>,
+    pub pin_total: (usize, usize),
+    pub diary: Diary,
+    diary_seen: (u64, bool, usize),
     pub pin_progress: HashMap<String, (usize, usize)>,
     pins_seen: (u64, u64),
     pub tag_editor: Option<TagEditor>,
@@ -674,6 +683,10 @@ impl App {
         let (signals, signaled) = mpsc::channel();
         crate::plugins::save_data(saved.plugins.saving());
         let pins = Pins::open();
+        let diary = Diary::open();
+        if saved.keep_replays {
+            pins.keep_replays(diary.replays(&saved.disliked));
+        }
         let songs = Songs::open(saved.song_cache_mb, pins.wanted().iter().map(String::as_str));
         let mut player = Player::saving_into(songs.clone(), yt.clone(), {
             let signals = signals.clone();
@@ -772,6 +785,9 @@ impl App {
             folder_editor: None,
             leaving: false,
             pins,
+            pin_total: (0, 0),
+            diary,
+            diary_seen: (0, false, 0),
             pin_progress: HashMap::new(),
             pins_seen: (0, 0),
             tag_editor: None,
@@ -1559,7 +1575,7 @@ impl App {
         if self.pages.contains_key(route)
             || matches!(
                 route,
-                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins | Route::Stats
             )
         {
             return;
@@ -1666,7 +1682,7 @@ impl App {
             };
             if matches!(
                 route,
-                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Plugins | Route::Stats
             ) {
                 return;
             }
@@ -2221,6 +2237,34 @@ impl App {
         self.pins.start(&self.songs, &self.yt, &self.disk, playback.player.status());
     }
 
+    fn write_diary(&mut self) {
+        let position_ms = self.player.position_ms();
+        let hearing = Hearing {
+            song: self.saved.current.and_then(|current| self.saved.queue.get(current)),
+            number: self.song_number,
+            playing: self.playing() && !self.player.loading(),
+            position_ms,
+            duration_ms: self.player.duration_ms(),
+        };
+        self.diary.hear(hearing, Instant::now());
+        let seen = (self.diary.counts(), self.saved.keep_replays, self.saved.disliked.len());
+        if self.diary_seen == seen {
+            return;
+        }
+        self.diary_seen = seen;
+        let replays = if self.saved.keep_replays {
+            self.diary.replays(&self.saved.disliked)
+        } else {
+            Vec::new()
+        };
+        if self.pins.keep_replays(replays) {
+            if let Some(songs) = &self.songs {
+                songs.pin(self.pins.wanted().iter().map(String::as_str));
+            }
+            self.pins.start(&self.songs, &self.yt, &self.disk, self.player.clone());
+        }
+    }
+
     fn mind_pins(&mut self) {
         let hotspot = self
             .network
@@ -2231,6 +2275,7 @@ impl App {
         } else {
             hotspot != Some(true)
         };
+        crate::meter::on_hotspot(hotspot == Some(true));
         self.pins.allow(good_network && !crate::plugins::frugal(), self.who());
         if self.pins.is_stale(pins::LIKED, &self.saved.liked) && self.pins.renew(pins::LIKED, &self.saved.liked) {
             self.pins_changed();
@@ -2240,6 +2285,7 @@ impl App {
         if self.pins_seen != seen {
             self.pins_seen = seen;
             self.pin_progress = self.pins.progress(songs);
+            self.pin_total = self.pins.total(songs);
         }
     }
 
@@ -2554,6 +2600,13 @@ impl App {
                     self.pins.look_again();
                 }
             }
+            Action::ResetStats => {
+                self.diary.clear();
+                crate::meter::collect();
+                self.saved.data_used = DataUsed::fresh();
+                self.notify("Your stats start again from now");
+            }
+            Action::KeepReplays(keep) => self.saved.keep_replays = keep,
             Action::ClearSongs => {
                 if let Some(songs) = &self.songs {
                     songs.clear_later();
@@ -3301,6 +3354,7 @@ impl eframe::App for App {
         self.look_up_lyrics();
         self.feed_captions();
         self.mind_mini();
+        self.write_diary();
         self.mind_pins();
         self.look_up_translation();
         if self.playing() || self.player.loading() {
@@ -3349,6 +3403,9 @@ impl eframe::App for App {
         let closing = self.restart.is_some() || self.ctx.input(|input| input.viewport().close_requested());
         self.save_library(storage, closing);
         self.save_moment();
+        if let Some(write) = self.diary.page_to_write(closing) {
+            self.saver.submit(write);
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::parked::forget_superseded();
     }
@@ -3563,6 +3620,9 @@ impl App {
             songs: None,
             leaving: false,
             pins: Pins::in_folder(None),
+            pin_total: (0, 0),
+            diary: Diary::at(None),
+            diary_seen: (0, false, 0),
             pin_progress: HashMap::new(),
             pins_seen: (0, 0),
             ledger: Ledger::new(),

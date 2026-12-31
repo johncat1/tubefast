@@ -139,11 +139,19 @@ fn write<T: Serialize>(folder: Option<&PathBuf>, name: &str, what: &T) {
 #[derive(Default)]
 struct Wishes {
     list: Vec<Pin>,
+    replays: Vec<Item>,
     allowed: bool,
     who: Option<String>,
     changes: u64,
     state: State,
     started: bool,
+}
+
+impl Wishes {
+    fn songs(&self) -> impl Iterator<Item = &Item> {
+        let pinned = self.list.iter().flat_map(|pin| &pin.songs);
+        pinned.chain(&self.replays).filter(|song| song.is_song())
+    }
 }
 
 pub struct Pins {
@@ -192,12 +200,42 @@ impl Pins {
 
     pub fn wanted(&self) -> Vec<String> {
         let wishes = self.wishes();
-        let songs = wishes.list.iter().flat_map(|pin| &pin.songs);
-        songs.filter(|song| song.is_song()).map(|song| song.video_id.clone()).collect()
+        wishes.songs().map(|song| song.video_id.clone()).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.wishes().list.is_empty()
+        let wishes = self.wishes();
+        wishes.list.is_empty() && wishes.replays.is_empty()
+    }
+
+    pub fn has_lists(&self) -> bool {
+        !self.wishes().list.is_empty()
+    }
+
+    pub fn keep_replays(&self, mut replays: Vec<Item>) -> bool {
+        replays.sort_by(|one, other| one.video_id.cmp(&other.video_id));
+        let wishes = self.wishes();
+        let same = wishes.replays.len() == replays.len()
+            && wishes
+                .replays
+                .iter()
+                .zip(&replays)
+                .all(|(one, other)| one.video_id == other.video_id);
+        drop(wishes);
+        if !same {
+            self.change(|wishes| wishes.replays = replays);
+        }
+        !same
+    }
+
+    pub fn total(&self, songs: &Songs) -> (usize, usize) {
+        let kept = songs.pinned_kept();
+        let wishes = self.wishes();
+        let ids: HashSet<&str> = wishes.songs().map(|song| song.video_id.as_str()).collect();
+        (
+            ids.iter().filter(|id| kept.contains(&crate::cache::file_name(id))).count(),
+            ids.len(),
+        )
     }
 
     pub fn has(&self, browse_id: &str) -> bool {
@@ -374,6 +412,7 @@ struct Worker<S> {
     row: u32,
     next_at: Instant,
     seen: u64,
+    target: Option<Option<Item>>,
 }
 
 impl<S: Source> Worker<S> {
@@ -391,6 +430,7 @@ impl<S: Source> Worker<S> {
             odd: 0,
             in_a_row: 0,
             seen: 0,
+            target: None,
         }
     }
 
@@ -419,12 +459,17 @@ impl<S: Source> Worker<S> {
         if self.seen != changes {
             self.seen = changes;
             self.passed.clear();
+            self.target = None;
         }
         let now = stamp();
         self.pace.tidy(now);
         let stale = self.stale_list(now);
-        let song = self.next_song();
+        if self.target.is_none() {
+            self.target = Some(self.next_song());
+        }
+        let song = self.target.clone().flatten();
         if song.is_none() && stale.is_none() {
+            self.target = None;
             self.pins.show(State::Done);
             return self
                 .pins
@@ -460,6 +505,7 @@ impl<S: Source> Worker<S> {
         if (self.playing)() {
             return Some(self.tempo.look_again);
         }
+        self.target = None;
         match (stale, song) {
             (Some(browse_id), _) => self.check(&browse_id),
             (None, Some(song)) => self.save(&song),
@@ -478,9 +524,8 @@ impl<S: Source> Worker<S> {
     fn next_song(&self) -> Option<Item> {
         let list = {
             let wishes = self.pins.wishes();
-            let songs = wishes.list.iter().flat_map(|pin| &pin.songs);
-            let waiting =
-                |song: &&Item| song.is_song() && !self.passed.contains(&song.video_id) && !self.pace.missing.contains_key(&song.video_id);
+            let songs = wishes.songs();
+            let waiting = |song: &&Item| !self.passed.contains(&song.video_id) && !self.pace.missing.contains_key(&song.video_id);
             songs.filter(waiting).cloned().collect::<Vec<_>>()
         };
         list.into_iter().find(|song| !self.songs.has(&song.video_id, ytm::FULL_QUALITY))
@@ -556,7 +601,7 @@ impl<S: Source> Worker<S> {
 
     fn still_wanted(&self, video_id: &str) -> bool {
         let wishes = self.pins.wishes();
-        let wanted = || wishes.list.iter().flat_map(|pin| &pin.songs).any(|song| song.video_id == video_id);
+        let wanted = || wishes.songs().any(|song| song.video_id == video_id);
         wishes.allowed && (wishes.changes == self.seen || wanted())
     }
 
@@ -634,6 +679,18 @@ pub fn describe(state: State, (saved, all): (usize, usize), now: u64) -> String 
         State::SongFirst => format!("{saved} of {all} pinned songs saved, your song loads first"),
         State::Tomorrow(until) => format!("{saved} of {all} pinned songs saved, more in {}", left(until)),
         State::Refused(until) => format!("YouTube asked for a break, so pinned songs wait {}", left(until)),
+    }
+}
+
+#[cfg(test)]
+impl Pins {
+    fn save_leaves_replays_out(&self) -> bool {
+        self.keep_replays(vec![Item {
+            video_id: "r".to_owned(),
+            ..Item::default()
+        }]);
+        self.save();
+        Self::in_folder(self.folder.clone()).is_empty()
     }
 }
 
@@ -871,6 +928,25 @@ mod tests {
             "50 of 210 pinned songs saved, more in 5 h"
         );
         assert_eq!(in_words(1700), "29 min");
+    }
+
+    #[test]
+    fn replays_come_after_pins_share_their_queue_and_leave_when_they_change() {
+        let (mut worker, fake, _) = worker("pin-replays", 100_000_000, &["a"]);
+        assert!(worker.pins.keep_replays(vec![song("z"), song("a"), song("r")]));
+        assert!(!worker.pins.keep_replays(vec![song("r"), song("z"), song("a")]));
+        for _ in 0..4 {
+            worker.step();
+        }
+        assert_eq!(*fake.asked.lock().unwrap(), ["a", "r", "z"]);
+        assert_eq!(worker.pace.asked.len(), 3);
+        worker.songs.pin(worker.pins.wanted().iter().map(String::as_str));
+        worker.songs.set_limit(100);
+        assert_eq!(worker.pins.total(&worker.songs).1, 3);
+        worker.pins.toggle(list("VL1"), Vec::new());
+        assert!(!worker.pins.has_lists() && !worker.pins.is_empty());
+        assert!(worker.pins.keep_replays(Vec::new()) && worker.pins.is_empty());
+        assert!(worker.pins.save_leaves_replays_out());
     }
 
     #[test]

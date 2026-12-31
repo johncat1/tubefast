@@ -1,4 +1,4 @@
-use crate::meter::{KINDS, Kind, Tally};
+use crate::meter::{AWAY, Away, KINDS, Kind, Tally};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -230,10 +230,26 @@ pub struct DataUsed {
     pub since: u64,
     pub kinds: [u64; KINDS],
     pub replayed: u64,
+    pub pinned: u64,
+    pub shrunk: u64,
+    pub away: [u64; AWAY],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spending {
+    pub used: u64,
+    pub pinned: u64,
+    pub replayed: u64,
     pub shrunk: u64,
 }
 
-fn amount(bytes: u64) -> String {
+impl Spending {
+    pub fn saved(&self) -> u64 {
+        self.pinned + self.replayed + self.shrunk
+    }
+}
+
+pub fn amount(bytes: u64) -> String {
     match bytes {
         0..1_000_000 => "Under 1 MB".to_owned(),
         1_000_000..1_000_000_000 => format!("{} MB", bytes / 1_000_000),
@@ -261,7 +277,28 @@ impl DataUsed {
             since: self.since,
             kinds: std::array::from_fn(|kind| self.kinds[kind] + more.used[kind]),
             replayed: self.replayed + more.replayed,
+            pinned: self.pinned + more.pinned,
             shrunk: self.shrunk + more.shrunk,
+            away: std::array::from_fn(|at| self.away[at] + more.away[at]),
+        }
+    }
+
+    pub fn everywhere(&self) -> Spending {
+        Spending {
+            used: self.bytes,
+            pinned: self.pinned,
+            replayed: self.replayed.saturating_sub(self.pinned),
+            shrunk: self.shrunk,
+        }
+    }
+
+    pub fn on_hotspots(&self) -> Spending {
+        let away = |what: Away| self.away[what as usize];
+        Spending {
+            used: away(Away::Used),
+            pinned: away(Away::Pinned),
+            replayed: away(Away::Replayed).saturating_sub(away(Away::Pinned)),
+            shrunk: away(Away::Shrunk),
         }
     }
 
@@ -311,6 +348,22 @@ mod tests {
         let seen: Vec<_> = states.take(4).map(|plugins| (plugins.slowed, plugins.nightcore)).collect();
         assert_eq!(seen, [(false, false), (true, false), (false, true), (false, false)]);
         assert!((Plugins::default().nightcore_speed() - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hotspot_spending_is_kept_apart_and_nothing_is_counted_as_saved_twice() {
+        let more = Tally {
+            used: [1, 2, 3, 4, 5],
+            replayed: 100,
+            pinned: 60,
+            shrunk: 7,
+            away: [9, 50, 30, 2],
+        };
+        let used: DataUsed = serde_json::from_str(r#"{"bytes":10,"since":3}"#).unwrap();
+        let used = used.with(&more);
+        let (all, away) = (used.everywhere(), used.on_hotspots());
+        assert_eq!((all.used, all.pinned, all.replayed, all.saved()), (25, 60, 40, 107));
+        assert_eq!((away.used, away.pinned, away.replayed, away.saved()), (9, 30, 20, 52));
     }
 
     #[test]

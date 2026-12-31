@@ -149,6 +149,9 @@ const CONTINUE_ART: f32 = 88.0;
 const CONTINUE_HEIGHT: f32 = 120.0;
 const CONTINUE_WIDTH: f32 = 560.0;
 const OFFLINE_PILL: f32 = 200.0;
+const STATS_DAYS: u64 = 14;
+const STATS_SONGS: usize = 10;
+const STATS_ARTISTS: usize = 6;
 const NETWORK_NAME_SHOWN: usize = 24;
 const OVERLAY_TITLE: &str = "Drift overlay";
 const OVERLAY_CLOSE_DIM: f32 = 0.22;
@@ -3214,6 +3217,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 }
                 Route::Settings => settings(ui, app, cx.out),
                 Route::Plugins => plugins_page(ui, app, cx.out),
+                Route::Stats => stats_page(ui, app, &mut cx),
                 Route::Search(_) if dimmed.is_some() => {
                     let earlier = dimmed.as_ref().unwrap_or(&route);
                     let query = match earlier {
@@ -3713,9 +3717,9 @@ fn choice_row(ui: &mut Ui, size: Vec2, symbol: &str, name: &str, each: f32, opti
 fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let Some(songs) = &app.songs else { return };
     let limit = app.saved.song_cache_mb;
-    let pinned = app.pin_progress.values().fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
-    let has_pins = !app.pin_progress.is_empty() && limit > 0;
-    let rows = if has_pins { 3 } else { 2 };
+    let pinned = app.pin_total;
+    let has_pins = pinned.1 > 0 && limit > 0;
+    let rows = if has_pins { 4 } else { 3 };
     let card = section(ui, "Saved songs", 2.0 * CARD_PAD + rows as f32 * SETTING_ROW, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
         let options = LIMITS.map(|(megabytes, text)| Choice {
@@ -3748,6 +3752,12 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         if !songs.nothing_to_clear() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
             out.push(Action::ClearSongs);
         }
+        ui.add_enabled_ui(limit > 0, |ui| {
+            let text = format!("Keep my {} most replayed songs offline", crate::diary::REPLAYS_KEPT);
+            if switch_row(ui, size, icon::REPEAT, &text, app.saved.keep_replays) {
+                out.push(Action::KeepReplays(!app.saved.keep_replays));
+            }
+        });
         if has_pins {
             let words = pins::describe(app.pins.state(), pinned, crate::cache::stamp());
             note_row(ui, size, icon::CLOUD_ARROW_DOWN, &words);
@@ -5286,6 +5296,284 @@ fn corner_row(ui: &mut Ui, size: Vec2, corner: &mut u8) -> bool {
     text_button(ui, pos2(screen.left() - 22.0, middle), Id::new("popup-try"), "Try it").clicked()
 }
 
+fn hours(ms: u64) -> (String, &'static str) {
+    match ms / 60_000 {
+        minutes @ 0..60 => (
+            minutes.to_string(),
+            if minutes == 1 { "minute listened" } else { "minutes listened" },
+        ),
+        minutes @ 60..600 => (format!("{:.1}", minutes as f32 / 60.0), "hours listened"),
+        minutes => ((minutes / 60).to_string(), "hours listened"),
+    }
+}
+
+fn short_hours(ms: u64) -> String {
+    match ms / 60_000 {
+        minutes @ 0..60 => format!("{minutes} min"),
+        minutes => format!("{} h {:02}", minutes / 60, minutes % 60),
+    }
+}
+
+fn since_words(from: u64, now: u64) -> String {
+    match now.saturating_sub(from) / 86_400 {
+        0 => "Since today".to_owned(),
+        1 => "Since yesterday".to_owned(),
+        days @ 2..60 => format!("The last {days} days"),
+        days => format!("The last {} months", days / 30),
+    }
+}
+
+fn rule(ui: &mut Ui, space: f32) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), space * 2.0), Sense::hover());
+    ui.painter().hline(row.x_range(), row.center().y, Stroke::new(1.0_f32, veil(0.08)));
+}
+
+fn stats_page(ui: &mut Ui, app: &App, cx: &mut Cx) {
+    ui.add_space(8.0);
+    let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
+    let at = pos2(title.left(), title.bottom() - 12.0);
+    label(
+        ui,
+        at,
+        Align2::LEFT_BOTTOM,
+        "Your stats",
+        display(56.0),
+        theme().text,
+        title.width() - 90.0,
+    );
+    let diary = &app.diary;
+    if diary.plays() == 0 && diary.listened_ms() < 60_000 {
+        let hint = "Play a few songs and your top songs, artists and hours show up here. It all stays on this computer.";
+        message(ui, icon::CHART_BAR, "Nothing to count yet", hint);
+        ui.add_space(28.0);
+        spending(ui, app);
+        return;
+    }
+    let reset_at = pos2(title.right(), title.bottom() - 26.0);
+    if text_button(ui, reset_at, Id::new("stats-reset"), "Start again").clicked() {
+        cx.out.push(Action::ResetStats);
+    }
+    let (caption, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let since = format!("{}, kept only on this computer", since_words(diary.since(), crate::cache::stamp()));
+    label(
+        ui,
+        caption.left_center(),
+        Align2::LEFT_CENTER,
+        &since,
+        sans(13.5),
+        MUTED,
+        caption.width(),
+    );
+    ui.add_space(22.0);
+
+    let (listened, unit) = hours(diary.listened_ms());
+    let figures = [
+        (listened, unit),
+        (diary.plays().to_string(), "plays"),
+        (diary.songs().to_string(), "different songs"),
+    ];
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+    let column = row.width() / figures.len() as f32;
+    for (index, (figure, caption)) in figures.iter().enumerate() {
+        let left = row.left() + column * index as f32;
+        let tone = if index == 0 { theme().accent } else { theme().text };
+        label(
+            ui,
+            pos2(left, row.top() + 26.0),
+            Align2::LEFT_CENTER,
+            figure,
+            display(46.0),
+            tone,
+            column - 16.0,
+        );
+        label(
+            ui,
+            pos2(left, row.bottom() - 9.0),
+            Align2::LEFT_CENTER,
+            caption,
+            sans(13.0),
+            MUTED,
+            column - 16.0,
+        );
+    }
+    ui.add_space(26.0);
+    fortnight(ui, &diary.last_days(STATS_DAYS));
+    rule(ui, 26.0);
+
+    let songs: Vec<Item> = diary.top_songs(STATS_SONGS).into_iter().map(|played| played.song.clone()).collect();
+    let times: Vec<u32> = diary.top_songs(STATS_SONGS).into_iter().map(|played| played.times).collect();
+    if !songs.is_empty() {
+        eyebrow(ui, "Most played", 0.0);
+        ui.add_space(4.0);
+        track_rows(ui, 0..songs.len(), |ui, index| {
+            let top = ui.cursor().top();
+            track_row(ui, cx, &songs, index, Some(index + 1));
+            let words = if times[index] == 1 {
+                "1 play".to_owned()
+            } else {
+                format!("{} plays", times[index])
+            };
+            let at = pos2(ui.max_rect().right() - 150.0, top + ROW_HEIGHT / 2.0);
+            label(ui, at, Align2::RIGHT_CENTER, &words, medium(12.5), theme().accent, 90.0);
+        });
+        rule(ui, 26.0);
+    }
+    let artists = diary.top_artists(STATS_ARTISTS);
+    if !artists.is_empty() {
+        eyebrow(ui, "Artists you keep coming back to", 0.0);
+        ui.add_space(6.0);
+        let most = artists[0].ms.max(1);
+        for (index, artist) in artists.iter().enumerate() {
+            artist_line(ui, cx.out, index, artist, artist.ms as f32 / most as f32);
+        }
+        rule(ui, 26.0);
+    }
+    spending(ui, app);
+}
+
+fn fortnight(ui: &mut Ui, days: &[u64]) {
+    let most = days.iter().copied().max().unwrap_or(0);
+    if most < 60_000 {
+        return;
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    let floor = area.bottom() - 22.0;
+    let step = area.width() / days.len() as f32;
+    for (index, day) in days.iter().enumerate() {
+        let slot = Rect::from_min_max(
+            pos2(area.left() + step * index as f32, area.top()),
+            pos2(area.left() + step * (index + 1) as f32, floor),
+        );
+        let response = ui.interact(slot, Id::new(("stats-day", index)), Sense::hover());
+        let back = days.len() - 1 - index;
+        let name = match back {
+            0 => "Today".to_owned(),
+            1 => "Yesterday".to_owned(),
+            back => format!("{back} days ago"),
+        };
+        let hover = hover_of(ui, &response);
+        let tall = (*day as f32 / most as f32 * (slot.height() - 16.0)).max(2.0);
+        let bar = Rect::from_min_max(pos2(slot.left(), floor - tall), pos2(slot.right() - 6.0, floor));
+        let ink = if *day == most {
+            theme().accent
+        } else {
+            veil(0.2).lerp_to_gamma(theme().accent, hover * 0.7)
+        };
+        ui.painter().rect_filled(bar, 3.0, ink);
+        if *day == most {
+            let at = pos2(bar.center().x, bar.top() - 9.0);
+            label(ui, at, Align2::CENTER_CENTER, &short_hours(*day), medium(12.0), theme().text, 90.0);
+        }
+        response.on_hover_text(format!("{name}: {}", short_hours(*day)));
+    }
+    let at = pos2(area.left(), area.bottom() - 7.0);
+    label(ui, at, Align2::LEFT_CENTER, "Two weeks ago", sans(12.0), FAINT, 120.0);
+    let at = pos2(area.right() - 6.0, area.bottom() - 7.0);
+    label(ui, at, Align2::RIGHT_CENTER, "Today", sans(12.0), FAINT, 120.0);
+}
+
+fn artist_line(ui: &mut Ui, out: &mut Vec<Action>, index: usize, artist: &crate::diary::Artist, share: f32) {
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    let opens = !artist.browse_id.is_empty();
+    let hover = if opens { hover_of(ui, &response) } else { 0.0 };
+    let place = (index + 1).to_string();
+    label(
+        ui,
+        pos2(row.left() + 14.0, row.center().y - 4.0),
+        Align2::CENTER_CENTER,
+        &place,
+        medium(13.0),
+        FAINT,
+        28.0,
+    );
+    let left = row.left() + 40.0;
+    let tone = theme().text.lerp_to_gamma(theme().accent, hover);
+    let name = pos2(left, row.center().y - 4.0);
+    label(ui, name, Align2::LEFT_CENTER, &artist.name, medium(15.0), tone, row.width() - 170.0);
+    let time = pos2(row.right(), row.center().y - 4.0);
+    label(ui, time, Align2::RIGHT_CENTER, &short_hours(artist.ms), sans(13.0), MUTED, 110.0);
+    let line = Rect::from_min_size(pos2(left, row.bottom() - 9.0), vec2((row.right() - left) * share, 2.0));
+    ui.painter()
+        .rect_filled(line, 1.0, veil(0.18).lerp_to_gamma(theme().accent, 0.35 + 0.5 * hover));
+    describe(&response, &artist.name);
+    if opens && response.clicked() {
+        out.push(Action::Go(Route::Browse(artist.browse_id.clone())));
+    }
+}
+
+fn spending(ui: &mut Ui, app: &App) {
+    let used = app.saved.data_used.with(&crate::meter::used());
+    eyebrow(ui, "Data", 0.0);
+    ui.add_space(6.0);
+    let hotspots = used.on_hotspots();
+    if hotspots.used + hotspots.saved() >= 1_000_000 {
+        spending_line(ui, "On hotspots", &hotspots);
+        ui.add_space(18.0);
+    }
+    spending_line(ui, "Everywhere", &used.everywhere());
+    ui.add_space(12.0);
+    let words = "Used is counted exactly. Saved is an estimate of what streaming the same songs at full quality would have cost.";
+    paragraph(ui, words, sans(12.5), FAINT, 2);
+}
+
+fn spending_line(ui: &mut Ui, name: &str, spent: &crate::plugins::Spending) {
+    use crate::plugins::amount;
+    let whole = (spent.used + spent.saved()).max(1) as f32;
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    label(
+        ui,
+        head.left_center(),
+        Align2::LEFT_CENTER,
+        name,
+        medium(15.0),
+        theme().text,
+        head.width() / 2.0,
+    );
+    let words = format!("{} used, about {} saved", amount(spent.used), amount(spent.saved()));
+    label(
+        ui,
+        head.right_center(),
+        Align2::RIGHT_CENTER,
+        &words,
+        medium(13.5),
+        theme().text,
+        head.width() / 2.0,
+    );
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+    let parts = [
+        ("Used", spent.used, veil(0.32)),
+        ("Pinned", spent.pinned, theme().accent),
+        ("Replays", spent.replayed, theme().accent.lerp_to_gamma(theme().text, 0.72)),
+        ("Data Saver", spent.shrunk, theme().accent.lerp_to_gamma(theme().base, 0.5)),
+    ];
+    ui.painter().rect_filled(bar, 6.0, veil(0.06));
+    let mut left = bar.left();
+    let shown = parts.iter().filter(|(_, bytes, _)| *bytes > 0).count();
+    let room = bar.width() - 2.0 * shown.saturating_sub(1) as f32;
+    for (_, bytes, ink) in parts.iter().filter(|(_, bytes, _)| *bytes > 0) {
+        let wide = (room * *bytes as f32 / whole).max(3.0);
+        let piece = Rect::from_min_size(pos2(left, bar.top()), vec2(wide.min(bar.right() - left), bar.height()));
+        ui.painter().rect_filled(piece, 3.0, *ink);
+        left = piece.right() + 2.0;
+    }
+    let (legend, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    let step = legend.width() / parts.len() as f32;
+    for (index, (part, bytes, ink)) in parts.iter().enumerate() {
+        let at = pos2(legend.left() + step * index as f32 + 4.0, legend.center().y + 2.0);
+        ui.painter().circle_filled(at, 4.0, *ink);
+        let words = format!("{part} {}", amount(*bytes));
+        label(
+            ui,
+            at + vec2(11.0, 0.0),
+            Align2::LEFT_CENTER,
+            &words,
+            sans(12.5),
+            MUTED,
+            step - 18.0,
+        );
+    }
+}
+
 fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
@@ -6114,6 +6402,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
     if app.saved.sidebar.show_recent {
         links.push((icon::CLOCK_COUNTER_CLOCKWISE, "Recently played", Route::Recent));
     }
+    links.push((icon::CHART_BAR, "Your stats", Route::Stats));
     links.push((icon::PUZZLE_PIECE, "Plugins", Route::Plugins));
     for (symbol, text, route) in links {
         if nav_rail_item(ui, symbol, text, *app.route() == route).clicked() {
@@ -6354,6 +6643,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             count(app.saved.recent.len()),
         ));
     }
+    links.push((icon::CHART_BAR, "Your stats", Route::Stats, String::new()));
     links.push((icon::PUZZLE_PIECE, "Plugins", Route::Plugins, String::new()));
     let plate = ui.painter().add(Shape::Noop);
     for (index, (symbol, text, route, trailing)) in links.into_iter().enumerate() {
@@ -7085,7 +7375,7 @@ fn sign_out_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.painter()
                 .text(head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme().text);
             ui.add_space(8.0);
-            let pinned = if app.pin_progress.is_empty() {
+            let pinned = if !app.pins.has_lists() {
                 "Your playlists and Home leave this computer until you sign in again."
             } else {
                 "Your playlists and Home leave this computer until you sign in again. This account's offline pins are removed for good."
