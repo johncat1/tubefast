@@ -536,6 +536,10 @@ impl<S: Source> Effects<S> {
         } else if self.filters.as_ref().is_some_and(Filters::resting_flat) {
             self.filters = None;
         }
+        let heard_rate = (rate as f32 * self.controls.speed()) as u32;
+        if let Some(filters) = &mut self.filters {
+            filters.heard_at(heard_rate);
+        }
         self.active = self.controls.busy() || self.duck < 1.0 || self.filters.is_some();
         if !self.active {
             self.reverb = Vec::new();

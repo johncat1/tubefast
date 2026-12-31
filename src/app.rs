@@ -1148,7 +1148,9 @@ impl App {
 
     fn mind_mini(&mut self) {
         if !cfg!(windows) || !self.saved.overlay {
-            self.mini = None;
+            if self.mini.take().is_some() || guard::stopped(Part::Mini) {
+                self.effects.watch_mini(false);
+            }
             return;
         }
         if let Some(spot) = self.mini.as_ref().and_then(Mini::take_landed) {

@@ -212,6 +212,15 @@ impl Filters {
         self.next.is_none() && self.now.flat()
     }
 
+    pub fn heard_at(&mut self, rate: u32) {
+        let rate = f64::from(rate.max(1));
+        if rate != self.rate && self.next.is_none() {
+            self.rate = rate;
+            self.next = Some(Curve::new(self.now.gains, self.now.past.len(), rate));
+            (self.fade, self.share) = (0, 0.0);
+        }
+    }
+
     fn follow(&mut self, levels: &Levels) {
         self.left = STEP;
         let wanted = levels.get();
@@ -327,6 +336,20 @@ mod tests {
             let heard = play(&mut filters, &levels, hz, 0..48_000, 0.98);
             assert!(heard.iter().all(|sample| sample.abs() <= 1.0));
         }
+    }
+
+    #[test]
+    fn bands_stay_on_their_notes_when_the_song_plays_faster() {
+        let levels = Levels::default();
+        let mut gains = [0.0; BANDS];
+        gains[5] = -9.0;
+        levels.set(gains);
+        let mut filters = Filters::new(2, RATE);
+        play(&mut filters, &levels, 800.0, 0..9_600, 0.3);
+        filters.heard_at(60_000);
+        let heard = play(&mut filters, &levels, 800.0, 9_600..96_000, 0.3);
+        let lowered = 20.0 * (loudness(&heard[48_000..]) / (0.3 / 2f64.sqrt())).log10();
+        assert!((lowered + 9.0).abs() < 0.4, "{lowered}");
     }
 
     #[test]

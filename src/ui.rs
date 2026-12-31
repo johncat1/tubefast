@@ -159,6 +159,7 @@ const TIDE_LUMINANCE: f32 = 0.5;
 const TIDE_TURN: f32 = 0.014;
 const STYLE_SHARE: f32 = 0.28;
 const GREY_BELOW: f32 = 0.16;
+const SLIDER_NUDGE: f32 = 0.1;
 const FOOTNOTE_GAP: f32 = 18.0;
 const PAGE_RISE: f32 = 10.0;
 const DRAWER_TIME: f32 = 0.18;
@@ -365,7 +366,7 @@ fn inks_of(hue: f32, strength: f32) -> [Color32; 3] {
 
 fn inks_from_cover(tint: Color32) -> Option<[Color32; 3]> {
     let color = Hsva::from(tint);
-    (color.s >= GREY_BELOW && color.v >= 0.12).then(|| inks_of(color.h, color.s.clamp(0.34, 0.7)))
+    (color.s >= GREY_BELOW && color.v >= 0.12).then(|| inks_of(color.h, color.s.clamp(0.3, 0.52)))
 }
 
 fn settled_into([accent, tide, on_accent]: [Color32; 3], style: &Theme) -> [Color32; 3] {
@@ -801,6 +802,7 @@ struct Cx<'a> {
     single: bool,
     loading_sections: Vec<usize>,
     offline: Option<&'a HashMap<String, (usize, usize)>>,
+    aside: Option<String>,
     out: &'a mut Vec<Action>,
 }
 
@@ -1536,11 +1538,17 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
 }
 
 fn arrow_steps(ui: &Ui, response: &Response) -> i64 {
+    steps_along(ui, response, [Key::ArrowRight, Key::ArrowLeft])
+}
+
+fn steps_along(ui: &Ui, response: &Response, [more, less]: [Key; 2]) -> i64 {
     if !response.has_focus() {
         return 0;
     }
+    let sideways = more == Key::ArrowRight;
     let filter = egui::EventFilter {
-        horizontal_arrows: true,
+        horizontal_arrows: sideways,
+        vertical_arrows: !sideways,
         ..Default::default()
     };
     ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
@@ -1552,7 +1560,7 @@ fn arrow_steps(ui: &Ui, response: &Response) -> i64 {
                 0
             }
         };
-        pressed(Key::ArrowRight) - pressed(Key::ArrowLeft)
+        pressed(more) - pressed(less)
     })
 }
 
@@ -2009,6 +2017,18 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
         ui.painter()
             .text(pos2(right - 6.0, mid), Align2::CENTER_CENTER, icon::CARET_RIGHT, glyph(14.0), FAINT);
         right -= 28.0;
+    }
+    if let Some(words) = &cx.aside {
+        label(
+            ui,
+            pos2(right, mid),
+            Align2::RIGHT_CENTER,
+            words,
+            medium(12.5),
+            theme().accent,
+            90.0,
+        );
+        right -= 90.0;
     }
     if rect.width() > 700.0 && !item.extra.is_empty() {
         let column = rect.width() * 0.26;
@@ -3285,6 +3305,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 disliked: &app.saved.disliked,
                 single: matches!(route, Route::Search(_) | Route::Home),
                 offline: app.songs.as_ref().map(|_| &app.pin_progress),
+                aside: None,
                 loading_sections: app
                     .fetching_all
                     .iter()
@@ -3773,6 +3794,11 @@ fn colour_row(ui: &mut Ui, size: Vec2, text: &str, value: f32, enabled: bool, in
     }
     let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("colour", text)), Sense::click_and_drag());
     describe(&grab, text);
+    focus_ring(ui, &grab, track.expand2(vec2(10.0, 7.0)), 12.0);
+    let steps = arrow_steps(ui, &grab);
+    if steps != 0 {
+        return Some((value + steps as f32 * 0.02).clamp(0.0, 1.0));
+    }
     let pointer = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked())?;
     Some(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
 }
@@ -4083,6 +4109,11 @@ fn amount_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, (fraction, show
     }
     let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("slider", text)), Sense::click_and_drag());
     describe(&grab, text);
+    focus_ring(ui, &grab, track.expand2(vec2(10.0, 10.0)), 12.0);
+    let steps = arrow_steps(ui, &grab);
+    if steps != 0 {
+        return Some((fraction + steps as f32 * SLIDER_NUDGE).clamp(0.0, 1.0));
+    }
     let pointer = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked())?;
     Some(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
 }
@@ -4921,6 +4952,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     single: false,
                     loading_sections: Vec::new(),
                     offline: None,
+                    aside: None,
                     out,
                 };
                 track_rows(ui, 0..songs.len(), |ui, index| track_row(ui, &mut cx, &songs, index, None));
@@ -5662,15 +5694,14 @@ fn stats_page(ui: &mut Ui, app: &App, cx: &mut Cx) {
         eyebrow(ui, "Most played", 0.0);
         ui.add_space(4.0);
         track_rows(ui, 0..songs.len(), |ui, index| {
-            let top = ui.cursor().top();
-            track_row(ui, cx, &songs, index, Some(index + 1));
             let words = if times[index] == 1 {
                 "1 play".to_owned()
             } else {
                 format!("{} plays", times[index])
             };
-            let at = pos2(ui.max_rect().right() - 150.0, top + ROW_HEIGHT / 2.0);
-            label(ui, at, Align2::RIGHT_CENTER, &words, medium(12.5), theme().accent, 90.0);
+            cx.aside = Some(words);
+            track_row(ui, cx, &songs, index, Some(index + 1));
+            cx.aside = None;
         });
         rule(ui, 26.0);
     }
@@ -5923,11 +5954,8 @@ fn band_sliders(ui: &mut Ui, area: Rect, tune: &Tune, out: &mut Vec<Action>) {
             step,
         );
         describe(&grab, &format!("{name} hertz"));
-        let nudge = if grab.has_focus() {
-            ui.input(|input| f32::from(input.key_pressed(Key::ArrowUp) as i8 - input.key_pressed(Key::ArrowDown) as i8))
-        } else {
-            0.0
-        };
+        focus_ring(ui, &grab, slot.shrink2(vec2(6.0, 0.0)), 8.0);
+        let nudge = steps_along(ui, &grab, [Key::ArrowUp, Key::ArrowDown]) as f32;
         let wanted = if grab.double_clicked() {
             Some(0.0)
         } else if nudge != 0.0 {
