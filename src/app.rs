@@ -401,6 +401,7 @@ pub enum Action {
     SidebarReorder(SidebarSlot, DropTarget),
     SidebarMoveStep(SidebarSlot, isize),
     SidebarReset,
+    RestoreSidebar(Box<SidebarLayout>),
     ToggleFolder(String),
     OpenFolderEditor(Option<String>),
     CloseFolderEditor,
@@ -1305,8 +1306,8 @@ impl App {
                 self.cover_queue.push(video_id);
             }
         }
-        if self.cover_queue.len() > QUEUED_COVERS {
-            let skipped = self.cover_queue.remove(0);
+        let extra = self.cover_queue.len().saturating_sub(QUEUED_COVERS);
+        for skipped in self.cover_queue.drain(..extra) {
             self.cover_tried.remove(&skipped);
         }
     }
@@ -2820,6 +2821,7 @@ impl App {
             }
             Action::Dislike(item) => {
                 let disliked = !self.is_disliked(&item);
+                let was_liked = self.saved.liked.iter().any(|liked| liked.video_id == item.video_id);
                 self.saved.disliked.retain(|known| *known != item.video_id);
                 if disliked {
                     self.saved.disliked.push(item.video_id.clone());
@@ -2845,12 +2847,20 @@ impl App {
                     } else {
                         "Disliked"
                     };
-                    self.offer(text, Some(("Undo", Action::Dislike(item))), NOTICE_TIME);
+                    self.offer(
+                        text,
+                        Some(("Undo", if was_liked { Action::Like(item) } else { Action::Dislike(item) })),
+                        NOTICE_TIME,
+                    );
                 }
             }
             Action::Like(item) => {
                 let liked = !self.saved.liked.iter().any(|known| known.key() == item.key());
                 toggle(&mut self.saved.liked, item.clone());
+                if liked && self.is_disliked(&item) {
+                    self.saved.disliked.retain(|known| *known != item.video_id);
+                    self.tune_with(playback);
+                }
                 if self.yt.signed_in() && item.is_song() {
                     self.recent_likes.retain(|(known, ..)| known.key() != item.key());
                     self.recent_likes.push((item.clone(), liked, Instant::now()));
@@ -2931,13 +2941,18 @@ impl App {
                 let all = self.catalog();
                 self.saved.sidebar.move_step(&slot, delta, &all);
             }
+            Action::RestoreSidebar(before) => {
+                self.saved.sidebar = *before;
+                self.notice = None;
+            }
             Action::SidebarReset => {
+                let undo = Action::RestoreSidebar(Box::new(self.saved.sidebar.clone()));
                 self.saved.sidebar.reset_sidebar();
                 self.sidebar_filter.clear();
                 self.sidebar_search_open = false;
                 self.sidebar_kind = None;
                 self.library_folder = None;
-                self.notify("Sidebar reset to defaults");
+                self.offer("Sidebar reset to defaults", Some(("Undo", undo)), NOTICE_TIME);
             }
             Action::ToggleFolder(folder_id) => self.saved.sidebar.toggle_folder_open(&folder_id),
             Action::OpenFolderEditor(id) => {
@@ -2971,8 +2986,9 @@ impl App {
                 if self.library_folder.as_deref() == Some(folder_id.as_str()) {
                     self.library_folder = None;
                 }
+                let undo = Action::RestoreSidebar(Box::new(self.saved.sidebar.clone()));
                 self.saved.sidebar.delete_folder(&folder_id);
-                self.notify("Deleted folder");
+                self.offer("Deleted folder", Some(("Undo", undo)), NOTICE_TIME);
             }
             Action::AddToFolder(folder_id, item) => {
                 self.saved.sidebar.add_to_folder(&folder_id, &item);
@@ -4310,6 +4326,31 @@ mod tests {
         };
         app.act(Action::Plugins(both));
         assert!(app.saved.plugins.dj && !app.saved.plugins.crossfade);
+    }
+
+    #[test]
+    fn a_like_ends_a_dislike_and_undoing_a_dislike_brings_the_like_back() {
+        let mut app = App::offline(Saved::default(), None);
+        let song = crate::diary::song_for_tests("a", "One");
+        app.act(Action::Like(song.clone()));
+        app.act(Action::Dislike(song.clone()));
+        assert!(app.is_disliked(&song) && app.saved.liked.is_empty());
+        let (_, undo) = app.notice.as_ref().unwrap().action.clone().unwrap();
+        app.act(undo);
+        assert!(!app.is_disliked(&song));
+        assert_eq!(app.saved.liked, [song]);
+    }
+
+    #[test]
+    fn a_deleted_folder_comes_back_with_undo() {
+        let mut app = App::offline(Saved::default(), None);
+        let folder = app.saved.sidebar.create_folder("Gym");
+        app.act(Action::DeleteFolder(folder.clone()));
+        assert!(app.saved.sidebar.folder(&folder).is_none());
+        let (_, undo) = app.notice.as_ref().unwrap().action.clone().unwrap();
+        app.act(undo);
+        assert!(app.saved.sidebar.folder(&folder).is_some());
+        assert!(app.notice.is_none());
     }
 
     #[test]
