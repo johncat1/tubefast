@@ -4348,8 +4348,9 @@ mod tests {
         assert_eq!(app.progress_tick(true, false), UNSEEN_TICK);
         assert_eq!(app.progress_tick(false, false), COVERED_TICK);
         (app.saved.overlay, app.overlay_open) = (true, true);
-        assert_eq!(app.progress_tick(false, false), PROGRESS_TICK);
-        assert_eq!(app.progress_tick(true, false), PROGRESS_TICK);
+        let with_overlay = |usual| if cfg!(windows) { usual } else { PROGRESS_TICK };
+        assert_eq!(app.progress_tick(false, false), with_overlay(COVERED_TICK));
+        assert_eq!(app.progress_tick(true, false), with_overlay(UNSEEN_TICK));
     }
 
     #[test]
