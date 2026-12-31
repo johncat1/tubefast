@@ -43,6 +43,11 @@ impl eframe::App for Hosted {
         self.app().update(ctx, frame);
     }
 
+    #[cfg(feature = "capture")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.app().raw_input_hook(ctx, raw);
+    }
+
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.app().on_exit(gl);
     }

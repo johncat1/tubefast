@@ -2681,6 +2681,13 @@ fn message(ui: &mut Ui, symbol: &str, title: &str, hint: &str) -> Rect {
     rect
 }
 
+fn try_again(ui: &mut Ui) -> bool {
+    ui.add_space(12.0);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PILL_HEIGHT), Sense::hover());
+    let at = pos2(row.center().x - 64.0, row.top());
+    pill(ui, at, ui.id().with("retry"), icon::ARROW_CLOCKWISE, "Try again", false).clicked()
+}
+
 fn local(ui: &mut Ui, cx: &mut Cx, title: &str, symbol: &str, items: &[Item], empty: [&str; 2], clearable: bool) {
     let count = if items.len() == 1 {
         "1 song".to_owned()
@@ -2771,19 +2778,8 @@ fn page(ui: &mut Ui, cx: &mut Cx, load: Option<&Load>, pinned: &[Item], sidebar:
             }
         }
         Some(Load::Failed(error)) => {
-            let rect = message(ui, icon::WARNING_CIRCLE, "This page did not load", error);
-            ui.add_space(12.0);
-            let (row, _) = ui.allocate_exact_size(vec2(rect.width(), 42.0), Sense::hover());
-            if pill(
-                ui,
-                pos2(row.center().x - 70.0, row.top()),
-                ui.id().with("retry"),
-                icon::ARROW_CLOCKWISE,
-                "Try again",
-                false,
-            )
-            .clicked()
-            {
+            message(ui, icon::WARNING_CIRCLE, "This page did not load", error);
+            if try_again(ui) {
                 cx.out.push(Action::Reload);
             }
         }
@@ -8349,7 +8345,10 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             return;
         }
         Some(Words::Failed) => {
-            message(ui, icon::WARNING_CIRCLE, "Lyrics did not load", "Open this tab again to retry.");
+            message(ui, icon::WARNING_CIRCLE, "Lyrics did not load", "Check your connection.");
+            if try_again(ui) {
+                out.push(Action::ShowLyrics(true));
+            }
             return;
         }
         Some(Words::Loading) | None => {
