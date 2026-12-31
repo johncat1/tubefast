@@ -17,6 +17,7 @@ use crate::media::Media;
 use crate::meter::Kind;
 use crate::moment::{self, Moment};
 use crate::network::{self, Network};
+use crate::pins::Pins;
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
 use crate::player::{Player, Status};
 use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
@@ -657,7 +658,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let (signals, signaled) = mpsc::channel();
         crate::plugins::save_data(saved.plugins.saving());
-        let songs = Songs::open(saved.song_cache_mb);
+        let songs = Songs::open(saved.song_cache_mb, Pins::open().wanted());
         let mut player = Player::saving_into(songs.clone(), yt.clone(), {
             let signals = signals.clone();
             move || {

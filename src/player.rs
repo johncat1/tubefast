@@ -4524,7 +4524,7 @@ mod tests {
         let (streams, songs) = keeping("unreadable");
         keep_tone(&songs, "a", ytm::quality_of(251), &[9; 3000]);
         assert!(Track::replay(&streams.urls, "a", 0, 5, &state_of_anything).is_none());
-        assert!(songs.is_empty() && !streams.cached("a"));
+        assert!(songs.nothing_to_clear() && !streams.cached("a"));
     }
 
     #[test]
@@ -4677,7 +4677,7 @@ mod tests {
             let heard = listener.hear(1_920);
             heard.iter().all(|sample| *sample == 0.3)
         });
-        assert!(songs.is_empty() && !player.failed());
+        assert!(songs.nothing_to_clear() && !player.failed());
         assert!((200..2_000).contains(&player.position_ms()), "{}", player.position_ms());
     }
 
@@ -4717,7 +4717,7 @@ mod tests {
                 recording.read_to_end(&mut saved).unwrap();
                 assert!(saved == *bytes);
             }
-            assert_eq!(songs.is_empty(), !played_through);
+            assert_eq!(songs.nothing_to_clear(), !played_through);
         }
     }
 

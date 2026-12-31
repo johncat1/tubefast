@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ const LABEL_BYTES: u32 = 4096;
 const TEMP_MARK: &str = ".part-";
 const STRAY_AGE: Duration = Duration::from_secs(3600);
 const MEGABYTE: u64 = 1_000_000;
+const USUAL_SONG: u64 = 4 * MEGABYTE;
 const LARGEST_SHARE: u64 = 4;
 const LEFT_FREE: u64 = 1_000 * MEGABYTE;
 pub const USUAL_LIMIT: u32 = 500;
@@ -39,16 +41,19 @@ pub struct Songs {
     held: AtomicU64,
     count: AtomicU64,
     serial: AtomicU64,
+    pinned: Mutex<Arc<HashMap<String, usize>>>,
+    pinned_held: AtomicU64,
+    pinned_count: AtomicU64,
     changing: Mutex<()>,
     tight: AtomicBool,
     room: fn(&Path) -> Option<u64>,
 }
 
 impl Songs {
-    pub fn open(limit: u32) -> Option<Arc<Self>> {
+    pub fn open<'a>(limit: u32, pinned: impl Iterator<Item = &'a str>) -> Option<Arc<Self>> {
         let folder = eframe::storage_dir(crate::app_id())?.join(crate::cache::FOLDER).join(FOLDER);
         let songs = Arc::new(Self::in_folder(folder, u64::from(limit) * MEGABYTE));
-        songs.tidy_later();
+        songs.pin(pinned);
         Some(songs)
     }
 
@@ -59,10 +64,42 @@ impl Songs {
             held: AtomicU64::new(0),
             count: AtomicU64::new(0),
             serial: AtomicU64::new(0),
+            pinned: Mutex::default(),
+            pinned_held: AtomicU64::new(0),
+            pinned_count: AtomicU64::new(0),
             changing: Mutex::new(()),
             tight: AtomicBool::new(false),
             room: free_space,
         }
+    }
+
+    pub fn pin<'a>(self: &Arc<Self>, wanted: impl Iterator<Item = &'a str>) {
+        let mut pinned = HashMap::new();
+        for (rank, video_id) in wanted.enumerate() {
+            pinned.entry(crate::cache::file_name(video_id)).or_insert(rank);
+        }
+        *self.pinned.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(pinned);
+        self.tidy_later();
+    }
+
+    fn pinned(&self) -> Arc<HashMap<String, usize>> {
+        self.pinned.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn fits(&self, video_id: &str, size: u64) -> bool {
+        let limit = self.limit.load(SeqCst);
+        if self.pinned_held.load(SeqCst) + size <= limit {
+            return true;
+        }
+        let pinned = self.pinned();
+        let Some(rank) = pinned.get(&crate::cache::file_name(video_id)) else {
+            return pinned.is_empty();
+        };
+        let ahead = pinned.iter().filter(|(_, other)| *other < rank);
+        let taken: u64 = ahead
+            .filter_map(|(name, _)| Some(fs::metadata(self.folder.join(name)).ok()?.len()))
+            .sum();
+        taken + size <= limit
     }
 
     pub fn set_limit(self: &Arc<Self>, limit: u32) {
@@ -74,19 +111,31 @@ impl Songs {
 
     pub fn describe(&self) -> String {
         let megabytes = self.held.load(SeqCst).div_ceil(MEGABYTE);
+        let pinned = match self.pinned_count.load(SeqCst) {
+            0 => String::new(),
+            count => format!(", {count} pinned"),
+        };
         match self.count.load(SeqCst) {
             0 => "Nothing saved yet".to_owned(),
-            1 => format!("1 song, {megabytes} MB"),
-            count => format!("{count} songs, {megabytes} MB"),
+            1 => format!("1 song, {megabytes} MB{pinned}"),
+            count => format!("{count} songs, {megabytes} MB{pinned}"),
         }
+    }
+
+    pub fn has_pins(&self) -> bool {
+        !self.pinned().is_empty()
+    }
+
+    pub fn full_of_pins(&self) -> bool {
+        self.has_pins() && self.pinned_held.load(SeqCst) + USUAL_SONG > self.limit.load(SeqCst)
     }
 
     pub fn short_of_room(&self) -> bool {
         self.tight.load(SeqCst) && self.limit.load(SeqCst) > 0
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.count.load(SeqCst) == 0
+    pub fn nothing_to_clear(&self) -> bool {
+        self.count.load(SeqCst) <= self.pinned_count.load(SeqCst)
     }
 
     fn path(&self, video_id: &str) -> PathBuf {
@@ -134,7 +183,7 @@ impl Songs {
         let songs = self.clone();
         std::thread::spawn(move || {
             let _held = songs.changing.lock().unwrap_or_else(PoisonError::into_inner);
-            songs.keep_newest(0);
+            songs.keep(songs.limit.load(SeqCst), 0);
         });
     }
 
@@ -147,47 +196,60 @@ impl Songs {
     }
 
     fn tidy(&self) {
-        self.keep_newest(self.limit.load(SeqCst));
+        let limit = self.limit.load(SeqCst);
+        self.keep(limit, limit);
     }
 
-    fn keep_newest(&self, limit: u64) {
+    fn keep(&self, limit: u64, unpinned: u64) {
+        let pinned = self.pinned();
         let now = SystemTime::now();
         let mut songs = Vec::new();
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             let used = meta.modified().unwrap_or(UNIX_EPOCH);
-            if entry.file_name().to_string_lossy().contains(TEMP_MARK) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.contains(TEMP_MARK) {
                 if now.duration_since(used).is_ok_and(|age| age > STRAY_AGE) {
                     let _ = fs::remove_file(entry.path());
                 }
             } else {
-                songs.push((used, meta.len(), entry.path()));
+                let rank = pinned.get(&*name).copied().unwrap_or(usize::MAX);
+                songs.push((rank, Reverse(used), meta.len(), entry.path()));
             }
         }
         let limit = match (self.room)(&self.folder) {
             Some(free) => {
                 self.tight.store(free < LEFT_FREE, SeqCst);
-                let taken: u64 = songs.iter().map(|(_, size, _)| size).sum();
+                let taken: u64 = songs.iter().map(|(_, _, size, _)| size).sum();
                 limit.min((taken + free).saturating_sub(LEFT_FREE))
             }
             None => limit,
         };
-        songs.sort_unstable_by(|one, other| other.cmp(one));
+        songs.sort_unstable();
         let (mut held, mut count, mut full) = (0, 0, false);
-        for (_, size, path) in songs {
-            full |= held + size > limit;
+        let (mut pinned_held, mut pinned_count) = (0, 0);
+        for (rank, _, size, path) in songs {
+            let is_pinned = rank < usize::MAX;
+            full |= held + size > if is_pinned { limit } else { limit.min(unpinned) };
             if !full || fs::remove_file(path).is_err() {
                 held += size;
                 count += 1;
+                if is_pinned {
+                    pinned_held += size;
+                    pinned_count += 1;
+                }
             }
         }
+        self.pinned_held.store(pinned_held, SeqCst);
+        self.pinned_count.store(pinned_count, SeqCst);
         self.held.store(held, SeqCst);
         self.count.store(count, SeqCst);
     }
 
     pub fn save(self: &Arc<Self>, label: Label) -> Option<Saving> {
         let too_big = label.len == 0 || label.len > self.limit.load(SeqCst) / LARGEST_SHARE;
-        if too_big || self.has(&label.video_id, label.quality) {
+        if too_big || self.has(&label.video_id, label.quality) || !self.fits(&label.video_id, file_size(&label)) {
             return None;
         }
         if (self.room)(&self.folder).is_some_and(|free| free < LEFT_FREE + label.len) {
@@ -232,6 +294,11 @@ impl Songs {
             self.tidy();
         }
     }
+}
+
+fn file_size(label: &Label) -> u64 {
+    let words = serde_json::to_vec(label).map_or(LABEL_BYTES as usize, |words| words.len());
+    (MAGIC.len() + 4 + words) as u64 + label.len
 }
 
 #[cfg(windows)]
@@ -518,13 +585,55 @@ mod tests {
     }
 
     #[test]
+    fn pinned_songs_stay_while_others_make_room_and_never_pass_the_limit() {
+        let songs = store("pins", 3_300);
+        songs.pin(["p", "q", "p"].into_iter());
+        for (at, id) in ["p", "q", "a", "b"].into_iter().enumerate() {
+            save(&songs, id, GOOD, &[1; 600]);
+            used_at(&songs, id, 100 + at as u64);
+        }
+        save(&songs, "c", GOOD, &[1; 600]);
+        assert_eq!(
+            ["p", "q", "a", "b", "c"].map(|id| songs.has(id, GOOD)),
+            [true, true, false, true, true]
+        );
+        assert!(songs.describe().ends_with(", 2 pinned") && !songs.nothing_to_clear());
+        songs.keep(3_300, 0);
+        assert_eq!(["p", "q", "b", "c"].map(|id| songs.has(id, GOOD)), [true, true, false, false]);
+        assert!(songs.nothing_to_clear());
+        songs.pin(std::iter::empty());
+        for id in ["d", "e", "f"] {
+            save(&songs, id, GOOD, &[1; 600]);
+        }
+        songs.tidy();
+        assert!(!songs.has("p", GOOD) && !songs.has_pins());
+    }
+
+    #[test]
+    fn pins_that_do_not_all_fit_keep_the_first_ones_and_nothing_is_saved_only_to_be_thrown_away() {
+        let songs = store("overfull", 2_600);
+        songs.pin(["p", "q", "r", "s"].into_iter());
+        for id in ["q", "r", "s"] {
+            save(&songs, id, GOOD, &[1; 600]);
+        }
+        assert!(songs.full_of_pins());
+        assert!(songs.save(label("a", GOOD, 600)).is_none());
+        save(&songs, "p", GOOD, &[1; 600]);
+        assert_eq!(["p", "q", "r", "s"].map(|id| songs.has(id, GOOD)), [true, true, true, false]);
+        assert!(songs.save(label("s", GOOD, 600)).is_none());
+        assert!(songs.held.load(SeqCst) <= 2_600);
+        songs.keep(1_500, 1_500);
+        assert_eq!(["p", "q", "r"].map(|id| songs.has(id, GOOD)), [true, true, false]);
+    }
+
+    #[test]
     fn off_saves_nothing_plays_nothing_saved_and_frees_the_space() {
         let songs = store("off", 10_000);
         save(&songs, "a", GOOD, &[1; 600]);
         songs.set_limit(0);
         assert!(songs.find("a", 0).is_none() && songs.save(label("b", GOOD, 10)).is_none());
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !(files(&songs).is_empty() && songs.is_empty()) {
+        while !(files(&songs).is_empty() && songs.count.load(SeqCst) == 0) {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }

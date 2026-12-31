@@ -27,7 +27,7 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/player.rs`, `src/opus.rs` | Download, decode, audio output |
 | `src/meter.rs` | Data counter. Build every `ureq` agent with `meter::agent()` so its traffic is counted |
 | `src/cache.rs` | Covers and lyrics on disk (size-limited), the public Home, and `private/` with the library and personal Home, tied to one account and wiped on sign-out |
-| `src/songs.rs` | Played songs kept on disk: one labelled file per song, renamed into place only when whole, best quality wins, least recently played goes first |
+| `src/songs.rs` | Played songs kept on disk: one labelled file per song, renamed into place only when whole, best quality wins, least recently played goes first, pinned songs last and in pin order (`src/pins.rs`) |
 | `src/plugins.rs` | `Plugins` settings, frugal switch. The page is `plugins_page` in `ui.rs`, applied by `App::tune_with` |
 | `src/network.rs` | Which network Windows is on and whether it is metered, told once per change. `Plugins::follow` decides when Data Saver flips |
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |

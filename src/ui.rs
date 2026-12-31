@@ -3665,14 +3665,18 @@ fn storage_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             theme().text,
             row.width() - 140.0,
         );
-        if !songs.is_empty() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
+        if !songs.nothing_to_clear() && text_button(ui, pos2(row.right() - 14.0, middle), Id::new("songs-clear"), "Clear").clicked() {
             out.push(Action::ClearSongs);
         }
     });
     let text = if songs.short_of_room() {
         "Your drive is nearly full, so new songs aren't kept until there's more room."
+    } else if limit == 0 && songs.has_pins() {
+        "Off keeps nothing, not even pinned songs."
     } else if limit == 0 {
         "Off keeps nothing, so every replay downloads the song again."
+    } else if songs.full_of_pins() {
+        "Pinned songs fill this space, so other songs aren't kept. Pick a bigger size to keep more."
     } else {
         "Songs you play all the way through are kept, so replays use no data."
     };

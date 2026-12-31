@@ -29,6 +29,7 @@ mod opus;
 mod overlay_wayland;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod parked;
+mod pins;
 mod playback;
 mod player;
 mod plugins;
