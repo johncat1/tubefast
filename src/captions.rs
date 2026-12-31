@@ -1,17 +1,19 @@
 use crate::player::Status;
 use crate::popup;
-use crate::stage::{Print, ROWS, TEXT_SIZE};
-use crate::ytm::PAUSE;
-use eframe::egui;
+use crate::stage::{Print, ROWS, TEXT_SIZE, Tone};
+use crate::ytm::{Lyrics, PAUSE};
+use eframe::egui::{self, Color32};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const EARLY_MS: u64 = 120;
+const LEAD_MS: f64 = 90.0;
+const STUCK_AFTER: Duration = Duration::from_millis(1_500);
 const LOOK: Duration = Duration::from_millis(250);
 const LOOK_FOR_GAME: Duration = Duration::from_secs(1);
 const WAIT_FOR_MUSIC: Duration = Duration::from_secs(60);
-const FRAME: Duration = Duration::from_millis(15);
+const LONGEST_REST: Duration = Duration::from_secs(20);
+const SHORTEST_FRAME: Duration = Duration::from_millis(4);
 const LETTER_MS: u64 = 72;
 const SHORTEST_SUNG_MS: u64 = 700;
 const LINGER_MS: u64 = 2_500;
@@ -19,7 +21,17 @@ const LONG_BREAK_MS: u64 = 6_000;
 const COUNT_IN_MS: u64 = 2_600;
 const COUNT_IN: &str = "•   •   •";
 const NEXT_WITHIN_MS: u64 = 5_000;
-const DRIFT_ALLOWED_MS: f64 = 180.0;
+const SPREAD_INTRO: f64 = 0.05;
+const SPREAD_OUTRO: f64 = 0.06;
+const LONGEST_INTRO_MS: f64 = 15_000.0;
+const LINE_WEIGHT: f64 = 14.0;
+const NOTHING_FOUND: &str = "No lyrics for this song";
+const NOTE_LASTS_MS: u64 = 2_600;
+pub const STYLES: [&str; 2] = ["Glass", "Neon"];
+const SMALLEST: f32 = 0.7;
+const LARGEST: f32 = 1.6;
+const USUAL_SPOT: [f32; 2] = [0.5, 0.13];
+const LOW_SPOT: [f32; 2] = [0.5, 0.83];
 const SAMPLE: &str = "[00:00.30]This is how your lyrics look\n[00:03.20]Each line lights up as it's sung\n[00:06.20]And the next one waits below\n[00:09.00]";
 const SAMPLE_LASTS_MS: u64 = 9_600;
 
@@ -81,19 +93,108 @@ fn share_sung(cue: &Cue, now: f64) -> f32 {
     ((now - cue.start as f64) / (cue.sung_by - cue.start).max(1) as f64).clamp(0.0, 1.0) as f32
 }
 
-#[derive(Default)]
-struct Clock {
-    at: Option<f64>,
+fn before(cues: &[Cue], line: usize) -> Option<usize> {
+    let last = line.checked_sub(1)?;
+    (cues[last].until + NEXT_WITHIN_MS >= cues[line].start && cues[last].words != COUNT_IN).then_some(last)
 }
 
-impl Clock {
-    fn tick(&mut self, told: u64, passed: Duration) -> f64 {
-        let told = told as f64;
-        let guess = self.at.map_or(told, |at| at + passed.as_secs_f64() * 1000.0);
-        let off = told - guess;
-        let at = if off.abs() > DRIFT_ALLOWED_MS { told } else { guess + off * 0.12 };
-        *self.at.insert(at)
+fn spread(lines: &[(u64, String)], length_ms: u64) -> Vec<Cue> {
+    let words: Vec<&str> = lines
+        .iter()
+        .map(|(_, line)| line.trim())
+        .filter(|line| !line.is_empty() && *line != PAUSE)
+        .collect();
+    let length = length_ms as f64;
+    let weights: Vec<f64> = words.iter().map(|line| line.chars().count() as f64 + LINE_WEIGHT).collect();
+    let whole: f64 = weights.iter().sum();
+    if words.is_empty() || length <= 0.0 {
+        return Vec::new();
     }
+    let intro = (length * SPREAD_INTRO).min(LONGEST_INTRO_MS);
+    let each = length * (1.0 - SPREAD_OUTRO) - intro;
+    let mut at = intro;
+    let mut cues = Vec::with_capacity(words.len());
+    for (line, weight) in words.into_iter().zip(weights) {
+        let next = at + each * weight / whole;
+        cues.push(Cue {
+            start: at as u64,
+            sung_by: next as u64,
+            until: next as u64,
+            words: line.to_owned(),
+        });
+        at = next;
+    }
+    cues
+}
+
+fn nudged(lines: &[(u64, String)], by_ms: i32) -> Vec<(u64, String)> {
+    let moved = |start: u64| start.saturating_add_signed(i64::from(by_ms));
+    lines.iter().map(|(start, line)| (moved(*start), line.clone())).collect()
+}
+
+fn readable(ctx: &egui::Context, line: &str) -> String {
+    let font = crate::ui::caption_font(TEXT_SIZE);
+    let joins = |letter: char| matches!(letter, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    let kept: String = ctx.fonts_mut(|fonts| {
+        line.chars()
+            .filter(|letter| !joins(*letter) && (!letter.is_control() || letter.is_whitespace()))
+            .filter(|letter| letter.is_whitespace() || fonts.has_glyph(&font, *letter))
+            .collect()
+    });
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.is_empty() { PAUSE.to_owned() } else { kept }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wear {
+    pub look: u8,
+    pub size: f32,
+    pub low: bool,
+    pub spot: Option<[f32; 2]>,
+    pub everywhere: bool,
+    pub moving: bool,
+}
+
+impl Wear {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn spot(&self) -> [f32; 2] {
+        self.spot.unwrap_or(if self.low { LOW_SPOT } else { USUAL_SPOT })
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn scale(&self) -> f32 {
+        SMALLEST + (LARGEST - SMALLEST) * self.size.clamp(0.0, 1.0)
+    }
+}
+
+pub struct Song<'a> {
+    pub video_id: &'a str,
+    pub number: u64,
+    pub length_ms: u64,
+    pub lyrics: Option<&'a Lyrics>,
+    pub nudge_ms: i32,
+    pub missing: bool,
+    pub tint: Color32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fed {
+    video_id: String,
+    number: u64,
+    length_ms: u64,
+    lines: usize,
+    synced: bool,
+    source: String,
+    nudge_ms: i32,
+    missing: bool,
+    tint: Color32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
+    pub spot: Option<[f32; 2]>,
+    pub size: Option<f32>,
 }
 
 type Cues = Arc<Vec<Cue>>;
@@ -101,41 +202,52 @@ type Cues = Arc<Vec<Cue>>;
 #[derive(Clone)]
 struct Sheet {
     cues: Cues,
-    low: bool,
+    number: u64,
+    tone: Tone,
+    missing: bool,
+    wear: Wear,
 }
 
 struct Shared {
     stop: AtomicBool,
-    in_game: AtomicBool,
+    in_front: AtomicBool,
     trial: AtomicIsize,
+    own: AtomicIsize,
+    moved: Mutex<Option<Moved>>,
     sheet: Mutex<Sheet>,
-    bell: Condvar,
 }
 
 pub struct Captions {
     shared: Arc<Shared>,
     music: Status,
-    fed: Option<(String, usize)>,
+    fed: Option<Fed>,
 }
 
 impl Captions {
-    fn idle(music: Status) -> Self {
+    fn idle(music: Status, wear: Wear) -> Self {
         let sheet = Sheet {
             cues: Arc::default(),
-            low: false,
+            number: 0,
+            tone: Tone {
+                tint: Color32::WHITE,
+                loose: false,
+            },
+            missing: false,
+            wear,
         };
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
-            in_game: AtomicBool::new(false),
+            in_front: AtomicBool::new(false),
             trial: AtomicIsize::new(0),
+            own: AtomicIsize::new(0),
+            moved: Mutex::new(None),
             sheet: Mutex::new(sheet),
-            bell: Condvar::new(),
         });
         Self { shared, music, fed: None }
     }
 
-    pub fn start(ctx: egui::Context, music: Status) -> Self {
-        let captions = Self::idle(music);
+    pub fn start(ctx: egui::Context, music: Status, wear: Wear) -> Self {
+        let captions = Self::idle(music, wear);
         #[cfg(windows)]
         {
             let (shared, music) = (captions.shared.clone(), captions.music.clone());
@@ -147,7 +259,7 @@ impl Captions {
     }
 
     pub fn wanted(&self) -> bool {
-        self.shared.in_game.load(Relaxed)
+        self.shared.in_front.load(Relaxed)
     }
 
     pub fn try_over(&self, window: isize) {
@@ -156,26 +268,72 @@ impl Captions {
     }
 
     fn wake(&self) {
-        self.shared.bell.notify_all();
         self.music.stop_waiting();
     }
 
-    pub fn hang(&self, low: bool) {
+    pub fn wear(&self, wear: Wear, own: isize) {
+        self.shared.own.store(own, Relaxed);
         let mut sheet = self.shared.sheet.lock().unwrap();
-        if sheet.low != low {
-            sheet.low = low;
-            self.shared.bell.notify_all();
+        if sheet.wear != wear {
+            sheet.wear = wear;
+            drop(sheet);
+            self.wake();
         }
     }
 
-    pub fn feed(&mut self, song: Option<(&str, &[(u64, String)])>) {
-        let known = self.fed.as_ref().map(|(id, count)| (id.as_str(), *count));
-        if known == song.map(|(id, lines)| (id, lines.len())) {
+    pub fn take_moved(&self) -> Option<Moved> {
+        self.shared.moved.lock().unwrap().take()
+    }
+
+    pub fn feed(&mut self, song: Option<Song>) {
+        let next = song.as_ref().map(|song| Fed {
+            video_id: song.video_id.to_owned(),
+            number: song.number,
+            length_ms: song.length_ms,
+            lines: song.lyrics.map_or(0, |lyrics| lyrics.lines.len()),
+            synced: song.lyrics.is_some_and(|lyrics| lyrics.synced),
+            source: song.lyrics.map(|lyrics| lyrics.source.clone()).unwrap_or_default(),
+            nudge_ms: song.nudge_ms,
+            missing: song.missing,
+            tint: song.tint,
+        });
+        if next == self.fed {
             return;
         }
-        self.fed = song.map(|(id, lines)| (id.to_owned(), lines.len()));
-        self.shared.sheet.lock().unwrap().cues = Arc::new(song.map_or(Vec::new(), |(_, lines)| cues(lines)));
-        self.shared.bell.notify_all();
+        let only_colour = match (&self.fed, &next) {
+            (Some(known), Some(next)) => {
+                Fed {
+                    tint: next.tint,
+                    ..known.clone()
+                } == *next
+            }
+            _ => false,
+        };
+        self.fed = next;
+        let mut sheet = self.shared.sheet.lock().unwrap();
+        if !only_colour {
+            sheet.cues = Arc::new(
+                song.as_ref()
+                    .and_then(|song| Some((song, song.lyrics?)))
+                    .map_or(Vec::new(), |(song, lyrics)| {
+                        if lyrics.synced {
+                            cues(&nudged(&lyrics.lines, song.nudge_ms))
+                        } else {
+                            spread(&lyrics.lines, song.length_ms)
+                        }
+                    }),
+            );
+        }
+        sheet.number = song.as_ref().map_or(0, |song| song.number);
+        sheet.missing = song.as_ref().is_some_and(|song| song.missing);
+        if let Some(song) = &song {
+            sheet.tone = Tone {
+                tint: song.tint,
+                loose: song.lyrics.is_some_and(|lyrics| !lyrics.synced),
+            };
+        }
+        drop(sheet);
+        self.wake();
     }
 }
 
@@ -188,13 +346,29 @@ impl Drop for Captions {
 
 pub fn print_line(ctx: &egui::Context, line: &str, widest: f32, scale: f32) -> Print {
     let font = crate::ui::caption_font(TEXT_SIZE);
-    Print::of(&popup::lettering(ctx, line, font, scale, widest, ROWS), scale)
+    Print::of(&popup::lettering(ctx, &readable(ctx, line), font, scale, widest, ROWS), scale)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn corner(area: [f32; 4], size: [f32; 2], spot: [f32; 2], scale: f32) -> [f32; 2] {
+    let along = |from: f32, to: f32, share: f32, room: f32| {
+        let room = room.min((to - from) / 2.0);
+        (from + (to - from) * share).clamp(from + room, to - room)
+    };
+    let middle = [
+        along(area[0], area[2], spot[0], 110.0 * scale),
+        along(area[1], area[3], spot[1], 58.0 * scale),
+    ];
+    [(middle[0] - size[0] / 2.0).round(), (middle[1] - size[1] / 2.0).round()]
 }
 
 #[cfg(windows)]
 mod native {
     use super::*;
-    use crate::popup::native::{Sheet as Window, answer_messages, inside_of, next_frame, scale_of};
+    use crate::popup::Spot;
+    use crate::popup::native::{
+        Sheet as Window, answer_messages, inside_of, next_frame, room_over, scale_of, scale_over, screen_of, take_move,
+    };
     use crate::sign::Sign;
     use crate::stage::{Canvas, Part, Stage, WIDEST};
     use std::rc::Rc;
@@ -202,85 +376,142 @@ mod native {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+    #[derive(Clone, Copy, PartialEq)]
+    struct Place {
+        key: isize,
+        area: [f32; 4],
+        scale: f32,
+    }
+
+    impl Place {
+        fn of(key: isize, area: Spot, scale: f32) -> Option<Self> {
+            let wide = area.right - area.left >= 160.0 && area.bottom - area.top >= 120.0;
+            wide.then_some(Self {
+                key,
+                area: [area.left, area.top, area.right, area.bottom],
+                scale,
+            })
+        }
+
+        fn on_screen(window: isize) -> Option<Self> {
+            Self::of(screen_of(window), room_over(window)?, scale_over(window))
+        }
+
+        fn inside(window: isize) -> Option<Self> {
+            Self::of(window, inside_of(window as HWND)?, scale_of(window))
+        }
+
+        fn wanted(wear: &Wear, own: isize) -> Option<Self> {
+            let front = unsafe { GetForegroundWindow() } as isize;
+            if wear.moving {
+                return Self::on_screen(front);
+            }
+            if wear.everywhere {
+                return (front == 0 || front != own).then(|| Self::on_screen(front)).flatten();
+            }
+            Self::inside(crate::game::window_in_front()?)
+        }
+    }
+
     enum Face {
         Neon(Box<Sign>),
-        Plain(Stage),
+        Glass(Box<Stage>),
     }
 
     impl Face {
         fn size(&self) -> [usize; 2] {
             match self {
                 Self::Neon(sign) => sign.size,
-                Self::Plain(stage) => stage.size,
+                Self::Glass(stage) => stage.size,
             }
         }
 
         fn current(&self) -> Option<usize> {
             match self {
                 Self::Neon(sign) => sign.current(),
-                Self::Plain(stage) => stage.current(),
+                Self::Glass(stage) => stage.current(),
             }
         }
 
         fn empty(&self) -> bool {
             match self {
                 Self::Neon(sign) => sign.empty(),
-                Self::Plain(stage) => stage.empty(),
+                Self::Glass(stage) => stage.empty(),
             }
         }
 
         fn hide(&mut self, now: f32) {
             match self {
                 Self::Neon(sign) => sign.hide(now),
-                Self::Plain(stage) => stage.hide(now),
+                Self::Glass(stage) => stage.hide(),
             }
         }
 
         fn paint(&mut self, canvas: &mut Canvas, now: f32, sung: f32) -> Option<Part> {
             match self {
                 Self::Neon(sign) => sign.paint(canvas, now, sung),
-                Self::Plain(stage) => stage.paint(canvas, now, sung),
+                Self::Glass(stage) => stage.paint(canvas, now),
             }
         }
 
-        fn rest(&self, now: f32, sung: f32) -> Option<f32> {
+        fn entrance(&self) -> (f32, f32) {
             match self {
-                Self::Neon(sign) if sign.moving(now) => Some(sung),
-                Self::Neon(sign) => sign.next_change(sung),
-                Self::Plain(stage) => (stage.moving(now) || sung < 1.0).then_some(sung),
+                Self::Neon(_) => (0.0, 1.0),
+                Self::Glass(stage) => stage.entrance(),
+            }
+        }
+
+        fn moving(&self, now: f32) -> bool {
+            match self {
+                Self::Neon(sign) => sign.moving(now),
+                Self::Glass(stage) => stage.moving(),
             }
         }
     }
 
-    struct Shown {
+    pub(super) struct Shown {
         window: Window,
         face: Face,
-        low: bool,
         cues: Cues,
+        place: Place,
+        wear: Wear,
         scale: f32,
         widest: f32,
-        placed: Option<(f32, f32)>,
+        placed: Option<(f32, f32, f32)>,
     }
 
     impl Shown {
-        fn over(game: isize, cues: &Cues, low: bool) -> Option<Self> {
-            let scale = scale_of(game);
-            let area = inside_of(game as HWND)?;
-            let widest = WIDEST.min((area.right - area.left) * 0.8 / scale).max(80.0);
+        fn over(place: Place, cues: &Cues, tone: Tone, wear: Wear) -> Option<Self> {
+            let scale = place.scale * wear.scale();
+            let widest = WIDEST.min((place.area[2] - place.area[0]) * 0.84 / scale).max(80.0);
             let lines = cues.iter().map(|cue| cue.words.as_str()).filter(|words| *words != COUNT_IN);
-            let neon = crate::sign::can_show(lines).then(|| Sign::new(widest, scale)).flatten();
-            let face = neon.map_or_else(|| Face::Plain(Stage::new(widest, scale)), |sign| Face::Neon(Box::new(sign)));
+            let neon = (wear.look == 1 && crate::sign::can_show(lines))
+                .then(|| Sign::new(widest, scale))
+                .flatten();
+            let face = neon.map_or_else(
+                || Face::Glass(Box::new(Stage::new(widest, scale, tone))),
+                |sign| Face::Neon(Box::new(sign)),
+            );
             let window = Window::blank(face.size())?;
             window.keep_out_of_captures();
+            window.let_be_moved(wear.moving);
             Some(Self {
                 window,
                 face,
-                low,
                 cues: cues.clone(),
+                place,
+                wear,
                 scale,
                 widest,
                 placed: None,
             })
+        }
+
+        fn suits(&self, place: &Place, cues: &Cues, wear: &Wear) -> bool {
+            Arc::ptr_eq(&self.cues, cues)
+                && self.place.key == place.key
+                && self.place.scale == place.scale
+                && (self.wear.look, self.wear.size, self.wear.moving) == (wear.look, wear.size, wear.moving)
         }
 
         fn follow(&mut self, ctx: &egui::Context, now: f32, line: Option<usize>) {
@@ -292,140 +523,258 @@ mod native {
                 return;
             };
             let (cues, scale, widest) = (self.cues.clone(), self.scale, self.widest);
+            let low = self.wear.spot()[1] > 0.5;
             match &mut self.face {
-                Face::Neon(sign) => sign.show(now, line, &cues[line].words, self.low),
-                Face::Plain(stage) => {
+                Face::Neon(sign) => sign.show(now, line, &cues[line].words, low),
+                Face::Glass(stage) => {
                     let mut print = |line: usize| Rc::new(print_line(ctx, &cues[line].words, widest, scale));
-                    stage.show(now, line, following(&cues, line), &mut print);
+                    stage.show(line, [before(&cues, line), following(&cues, line)], &mut print);
                 }
             }
         }
 
         fn sings(&self, line: usize) -> bool {
-            matches!(self.face, Face::Plain(_)) || self.cues[line].words != COUNT_IN
+            matches!(self.face, Face::Glass(_)) || self.cues[line].words != COUNT_IN
         }
 
         fn get_ready(&mut self) -> bool {
+            let low = self.wear.spot()[1] > 0.5;
             if let Face::Neon(sign) = &mut self.face
                 && let Some(next) = sign.current().map(|line| line + 1)
                 && let Some(cue) = self.cues.get(next).filter(|cue| cue.words != COUNT_IN)
             {
-                return sign.prepare(next, &cue.words, self.low);
+                return sign.prepare(next, &cue.words, low);
             }
             false
         }
 
-        fn draw(&mut self, game: isize, now: f32, sung: f32) -> bool {
-            let Some(area) = inside_of(game as HWND) else { return false };
+        fn draw(&mut self, now: f32, sung: f32) -> bool {
             let size = self.face.size();
-            let (width, height) = (size[0] as f32, size[1] as f32);
-            let left = ((area.left + area.right - width) / 2.0).round();
-            let tall = area.bottom - area.top;
-            let top = if self.low {
-                (area.bottom - tall * 0.2 - height).round()
-            } else {
-                (area.top + tall * 0.07).round()
-            };
             let mut canvas = Canvas {
                 pixels: self.window.pixels(),
                 width: size[0],
             };
             let changed = self.face.paint(&mut canvas, now, sung);
+            let (slide, opacity) = self.face.entrance();
+            let [left, top] = corner(self.place.area, size.map(|side| side as f32), self.wear.spot(), self.scale);
+            let next = (left, (top + slide).round(), opacity);
             let first = self.placed.is_none();
-            let moved = self.placed.replace((left, top)) != Some((left, top));
+            let moved = self.placed.replace(next) != Some(next);
+            if !moved && changed.is_none() {
+                return true;
+            }
             let part = changed
-                .filter(|_| !moved)
+                .filter(|_| !first)
                 .map(|part| [part.left, part.top, part.right, part.bottom]);
-            let fine = !moved && changed.is_none() || self.window.place_part(left, top, part);
+            let part = if first || changed.is_some() { part } else { Some([0, 0, 1, 1]) };
+            let fine = self.window.place_part(next.0, next.1, next.2, part);
             if first {
                 self.window.show();
             }
             fine
+        }
+
+        fn dropped(&mut self) -> Option<[f32; 2]> {
+            let (x, y) = self.window.middle()?;
+            let [left, top, right, bottom] = self.place.area;
+            let share = |at: f32, from: f32, to: f32| ((at - from) / (to - from).max(1.0)).clamp(0.0, 1.0);
+            let spot = [share(x, left, right), share(y, top, bottom)];
+            self.wear.spot = Some(spot);
+            self.placed = None;
+            Some(spot)
+        }
+    }
+
+    enum Aside {
+        Sample(isize),
+        Note,
+        Moving,
+    }
+
+    struct Script {
+        about: Aside,
+        since: Instant,
+        cues: Cues,
+    }
+
+    impl Script {
+        fn sample(about: Aside) -> Self {
+            Self {
+                about,
+                since: Instant::now(),
+                cues: Arc::new(cues(&crate::finder::timed_lines(SAMPLE))),
+            }
+        }
+
+        fn note() -> Self {
+            let note = Cue {
+                start: 0,
+                sung_by: NOTE_LASTS_MS,
+                until: NOTE_LASTS_MS,
+                words: NOTHING_FOUND.to_owned(),
+            };
+            Self {
+                about: Aside::Note,
+                since: Instant::now(),
+                cues: Arc::new(vec![note]),
+            }
+        }
+
+        fn over(&self) -> bool {
+            let played = self.since.elapsed().as_millis() as u64;
+            match self.about {
+                Aside::Sample(window) => played >= SAMPLE_LASTS_MS || unsafe { GetForegroundWindow() } as isize != window,
+                Aside::Note => played >= NOTE_LASTS_MS + 600,
+                Aside::Moving => false,
+            }
+        }
+
+        fn at(&self) -> f64 {
+            let played = self.since.elapsed().as_secs_f64() * 1000.0;
+            match self.about {
+                Aside::Moving => played % SAMPLE_LASTS_MS as f64,
+                _ => played,
+            }
         }
     }
 
     pub fn run(shared: &Shared, ctx: &egui::Context, music: &Status) {
         let begun = Instant::now();
         let mut shown: Option<Shown> = None;
-        let (mut clock, mut last_turn) = (Clock::default(), Instant::now());
-        let mut trial: Option<(isize, Instant, Cues)> = None;
-        let mut over = 0;
+        let mut script: Option<Script> = None;
+        let (mut noted, mut front) = (0, 0);
+        let mut last_heard = (0.0, Instant::now());
         while !shared.stop.load(Relaxed) {
-            let Sheet { cues: song, low } = shared.sheet.lock().unwrap().clone();
+            let turn = Instant::now();
+            let ring = music.rings();
+            let Sheet {
+                cues: song,
+                number,
+                tone,
+                missing,
+                wear,
+            } = shared.sheet.lock().unwrap().clone();
+            let own = shared.own.load(Relaxed);
             let asked = shared.trial.swap(0, Relaxed);
             if asked != 0 {
-                let sample = Arc::new(cues(&crate::finder::timed_lines(SAMPLE)));
-                trial = Some((asked, Instant::now(), sample));
+                script = Some(Script::sample(Aside::Sample(asked)));
             }
-            trial = trial.filter(|(window, since, _)| {
-                since.elapsed().as_millis() < u128::from(SAMPLE_LASTS_MS) && unsafe { GetForegroundWindow() } as isize == *window
-            });
-            let game = crate::game::window_in_front();
-            if game.is_some() != shared.in_game.swap(game.is_some(), Relaxed) && game.is_some() {
+            if wear.moving && !matches!(&script, Some(script) if matches!(script.about, Aside::Moving)) {
+                script = Some(Script::sample(Aside::Moving));
+            }
+            script = script.filter(|script| !script.over() && (wear.moving || !matches!(script.about, Aside::Moving)));
+            let place = Place::wanted(&wear, own);
+            if place.is_some() != shared.in_front.swap(place.is_some(), Relaxed) && place.is_some() {
                 crate::wake::wake();
             }
-            let passed = last_turn.elapsed();
-            last_turn = Instant::now();
-            let (window, cues, now) = match &trial {
-                Some((window, since, sample)) => (Some(*window), sample.clone(), since.elapsed().as_secs_f64() * 1000.0),
-                None if music.paused() || game.is_none() => {
-                    clock = Clock::default();
-                    (None, song.clone(), 0.0)
+            let paused = music.paused();
+            let (playing, heard) = music.heard();
+            if heard != last_heard.0 {
+                last_heard = (heard, turn);
+            }
+            let stuck = last_heard.1.elapsed() > STUCK_AFTER;
+            if missing && playing == number && noted != number && !paused && place.is_some() && script.is_none() {
+                noted = number;
+                script = Some(Script::note());
+            }
+            let sample_place = |window: isize| Place::inside(window);
+            let (place, cues, now) = match &script {
+                Some(script) => {
+                    let place = match script.about {
+                        Aside::Sample(window) => sample_place(window),
+                        _ => place,
+                    };
+                    (place, script.cues.clone(), script.at())
                 }
-                None => (game, song.clone(), clock.tick(music.position_ms(), passed) + EARLY_MS as f64),
+                None if paused || stuck || playing != number => (None, song.clone(), 0.0),
+                None => (place, song.clone(), heard + LEAD_MS),
             };
-            let (line, until) = window.map_or((None, None), |_| showing(&cues, now as u64));
+            let (line, until) = place.map_or((None, None), |_| showing(&cues, now.max(0.0) as u64));
+            let suits = |shown: &Shown| place.is_none_or(|place| shown.suits(&place, &cues, &wear));
             if shown
                 .as_ref()
-                .is_some_and(|shown| (!Arc::ptr_eq(&shown.cues, &cues) || shown.low != low) && shown.face.empty())
+                .is_some_and(|shown| !suits(shown) && (shown.face.empty() || wear.moving))
             {
                 shown = None;
             }
-            if let (Some(window), Some(_), None) = (window, line, &shown) {
-                over = window;
-                shown = Shown::over(window, &cues, low);
+            if let (Some(place), Some(_), None) = (place, line, &shown) {
+                shown = Shown::over(place, &cues, tone, wear);
             }
             let time = begun.elapsed().as_secs_f32();
             let (mut busy, mut quiet) = (false, None);
             if let Some(stage) = &mut shown {
-                let same = Arc::ptr_eq(&stage.cues, &cues) && stage.low == low && window.is_none_or(|window| window == over);
+                let same = suits(stage);
                 let line = line.filter(|line| same && stage.sings(*line));
+                if let Some(place) = place.filter(|_| same) {
+                    stage.place = place;
+                    (stage.wear.spot, stage.wear.low) = (wear.spot, wear.low);
+                }
+                if let Face::Glass(glass) = &mut stage.face
+                    && same
+                {
+                    glass.dress(tone);
+                }
                 stage.follow(ctx, time, line);
                 let sung = line.map_or(1.0, |line| share_sung(&cues[line], now));
-                let fine = stage.draw(over, time, sung);
-                let next = stage.face.rest(time, sung);
-                busy = next == Some(sung);
+                let fine = stage.draw(time, sung);
+                busy = stage.face.moving(time);
                 if !busy {
                     let more = stage.get_ready();
-                    let whole = line.map_or(0, |line| cues[line].sung_by - cues[line].start) as f32;
-                    quiet = next.map(|next| Duration::from_millis(((next - sung) * whole) as u64 + 1));
+                    if let Face::Neon(sign) = &stage.face
+                        && let Some(line) = line
+                    {
+                        let whole = (cues[line].sung_by - cues[line].start) as f32;
+                        quiet = sign
+                            .next_change(sung)
+                            .map(|next| Duration::from_millis(((next - sung) * whole) as u64 + 1));
+                    }
                     quiet = if more { Some(Duration::from_millis(1)) } else { quiet };
                 }
-                if !fine || stage.face.empty() && !(same && window.is_some()) {
+                let window = unsafe { GetForegroundWindow() } as isize;
+                if std::mem::replace(&mut front, window) != window {
+                    stage.window.raise();
+                }
+                if !fine || stage.face.empty() && !(same && place.is_some() && line.is_some()) {
                     shown = None;
                 }
             }
             answer_messages();
+            if let Some(stage) = shown.as_mut().filter(|_| wear.moving) {
+                let (dropped, wheel) = take_move();
+                let spot = if dropped { stage.dropped() } else { None };
+                let size = (wheel != 0).then(|| (wear.size + wheel as f32 / 120.0 * 0.06).clamp(0.0, 1.0));
+                if spot.is_some() || size.is_some() {
+                    let mut sheet = shared.sheet.lock().unwrap();
+                    sheet.wear.spot = spot.or(sheet.wear.spot);
+                    sheet.wear.size = size.unwrap_or(sheet.wear.size);
+                    *shared.moved.lock().unwrap() = Some(Moved {
+                        spot: sheet.wear.spot,
+                        size: Some(sheet.wear.size),
+                    });
+                    drop(sheet);
+                    crate::wake::wake();
+                }
+            }
             if busy {
                 next_frame();
-                std::thread::sleep(FRAME.saturating_sub(last_turn.elapsed()));
+                std::thread::sleep(SHORTEST_FRAME.saturating_sub(turn.elapsed()));
                 continue;
             }
-            if music.paused() && shown.is_none() && trial.is_none() {
-                shared.in_game.store(false, Relaxed);
+            if music.paused() && shown.is_none() && script.is_none() {
+                shared.in_front.store(false, Relaxed);
                 music.wait_for_music(WAIT_FOR_MUSIC);
                 continue;
             }
-            let rest = match window {
-                None => LOOK_FOR_GAME,
-                Some(_) if cues.is_empty() => LOOK_FOR_GAME,
-                Some(_) => until.map_or(LOOK, |until| LOOK.min(Duration::from_millis(until * 2 / 3 + 5))),
+            let idle = if wear.everywhere { LONGEST_REST } else { LOOK_FOR_GAME };
+            let rest = match place {
+                _ if wear.moving => Duration::from_millis(30),
+                _ if script.is_none() && song.is_empty() && shown.is_none() => idle,
+                None => LOOK,
+                Some(_) => until.map_or(LOOK, |until| LOOK.min(Duration::from_millis(until * 2 / 3 + 1))),
             };
             let rest = quiet.map_or(rest, |quiet| rest.min(quiet));
-            let sheet = shared.sheet.lock().unwrap();
-            let same = Arc::ptr_eq(&sheet.cues, &song) && sheet.low == low;
-            if same && shared.trial.load(Relaxed) == 0 && !shared.stop.load(Relaxed) {
-                drop(shared.bell.wait_timeout(sheet, rest));
+            if shared.trial.load(Relaxed) == 0 && !shared.stop.load(Relaxed) {
+                music.wait_after(ring, rest);
             }
         }
     }
@@ -434,7 +783,25 @@ mod native {
     mod tests {
         use super::*;
         use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, WindowFromPoint};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetDesktopWindow, GetWindowLongPtrW, WS_EX_TRANSPARENT, WindowFromPoint,
+        };
+
+        fn wear(look: u8) -> Wear {
+            Wear {
+                look,
+                size: 0.33,
+                low: false,
+                spot: None,
+                everywhere: true,
+                moving: false,
+            }
+        }
+
+        const TONE: Tone = Tone {
+            tint: Color32::LIGHT_BLUE,
+            loose: false,
+        };
 
         #[test]
         fn lines_float_over_a_window_without_taking_clicks_or_focus_and_then_leave() {
@@ -444,28 +811,46 @@ mod native {
             let desktop = unsafe { GetDesktopWindow() } as isize;
             let before = unsafe { GetForegroundWindow() };
             let cues: Cues = Arc::new(cues(&[(0, "sing along".to_owned()), (2_000, "and again".to_owned())]));
-            let mut shown = Shown::over(desktop, &cues, false).unwrap();
-            shown.follow(&ctx, 0.0, Some(0));
-            for step in 0..80 {
-                let time = step as f32 / 60.0;
-                assert!(shown.draw(desktop, time, time / 2.0));
-                next_frame();
+            for look in [0, 1] {
+                let place = Place::inside(desktop).unwrap();
+                let mut shown = Shown::over(place, &cues, TONE, wear(look)).unwrap();
+                assert_eq!(matches!(shown.face, Face::Neon(_)), look == 1);
+                shown.follow(&ctx, 0.0, Some(0));
+                for step in 0..150 {
+                    let time = step as f32 / 60.0;
+                    assert!(shown.draw(time, time / 2.0));
+                    next_frame();
+                }
+                assert!(!shown.face.moving(9.0));
+                let (left, top, opacity) = shown.placed.unwrap();
+                assert_eq!(opacity, 1.0);
+                let [width, height] = shown.face.size().map(|side| side as i32);
+                let middle = POINT {
+                    x: left as i32 + width / 2,
+                    y: top as i32 + height / 2,
+                };
+                assert_ne!(unsafe { WindowFromPoint(middle) }, shown.window.window);
+                assert_eq!(unsafe { GetForegroundWindow() }, before);
+                assert!(shown.window.pixels().iter().any(|pixel| pixel[3] > 180));
+                shown.follow(&ctx, 3.0, None);
+                for step in 0..90 {
+                    assert!(shown.draw(3.0 + step as f32 / 60.0, 1.0));
+                }
+                assert!(shown.face.empty());
             }
-            assert!(matches!(shown.face, Face::Neon(_)));
-            shown.get_ready();
-            assert_ne!(shown.face.rest(9.0, 0.9), Some(0.9));
-            let (left, top) = shown.placed.unwrap();
-            let [width, height] = shown.face.size().map(|side| side as i32);
-            let middle = POINT {
-                x: left as i32 + width / 2,
-                y: top as i32 + height / 2,
-            };
-            assert_ne!(unsafe { WindowFromPoint(middle) }, shown.window.window);
-            assert_eq!(unsafe { GetForegroundWindow() }, before);
-            assert!(shown.window.pixels().iter().any(|pixel| pixel[3] == 255));
-            shown.follow(&ctx, 2.0, None);
-            assert!(shown.draw(desktop, 3.0, 1.0));
-            assert!(shown.face.empty());
+        }
+
+        #[test]
+        fn the_card_only_takes_the_mouse_while_it_is_being_moved() {
+            let place = Place::on_screen(0).unwrap();
+            let shown = Shown::over(place, &Arc::default(), TONE, wear(0)).unwrap();
+            let through = || unsafe { GetWindowLongPtrW(shown.window.window, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT != 0;
+            assert!(through());
+            shown.window.let_be_moved(true);
+            assert!(!through());
+            shown.window.let_be_moved(false);
+            shown.window.raise();
+            assert!(through() && shown.window.middle().is_some());
         }
     }
 }
@@ -515,26 +900,200 @@ mod tests {
         assert_eq!(showing(&cues, 1_000).0, Some(2));
     }
 
-    #[test]
-    fn the_clock_runs_smoothly_between_reports_and_jumps_on_a_seek() {
-        let (mut clock, mut last) = (Clock::default(), 0.0);
-        for frame in 0..120_u64 {
-            let now = clock.tick(frame * 16 / 50 * 50, Duration::from_millis(16));
-            assert!(now >= last && (now - last) < 24.0, "{last} {now}");
-            last = now;
+    fn lyrics(synced: bool, words: &[(u64, &str)]) -> Lyrics {
+        Lyrics::new(lines(words), synced, "somewhere".to_owned())
+    }
+
+    fn worn() -> Wear {
+        Wear {
+            look: 0,
+            size: 0.33,
+            low: false,
+            spot: None,
+            everywhere: true,
+            moving: false,
         }
-        assert_eq!(clock.tick(60_000, Duration::from_millis(16)), 60_000.0);
+    }
+
+    fn song<'a>(video_id: &'a str, number: u64, lyrics: Option<&'a Lyrics>) -> Song<'a> {
+        Song {
+            video_id,
+            number,
+            length_ms: 100_000,
+            lyrics,
+            nudge_ms: 0,
+            missing: false,
+            tint: Color32::RED,
+        }
     }
 
     #[test]
-    fn only_a_new_song_replaces_the_lines() {
-        let mut captions = Captions::idle(Status::of_nothing());
-        let lines = lines(&[(1_000, "one"), (2_000, "two")]);
-        captions.feed(Some(("a", &lines)));
-        let first = captions.shared.sheet.lock().unwrap().cues.clone();
-        captions.feed(Some(("a", &lines)));
-        assert!(first.len() == 2 && Arc::ptr_eq(&first, &captions.shared.sheet.lock().unwrap().cues));
+    fn only_a_real_change_replaces_the_lines_and_skipping_never_leaves_old_ones() {
+        let mut captions = Captions::idle(Status::of_nothing(), worn());
+        let now = |captions: &Captions| {
+            let sheet = captions.shared.sheet.lock().unwrap();
+            (sheet.cues.clone(), sheet.number)
+        };
+        let words = lyrics(true, &[(1_000, "one"), (2_000, "two")]);
+        captions.feed(Some(song("a", 1, Some(&words))));
+        let first = now(&captions).0;
+        captions.feed(Some(song("a", 1, Some(&words))));
+        assert!(first.len() == 2 && Arc::ptr_eq(&first, &now(&captions).0));
+        captions.feed(Some(Song {
+            tint: Color32::BLUE,
+            ..song("a", 1, Some(&words))
+        }));
+        assert!(Arc::ptr_eq(&first, &now(&captions).0));
+        captions.feed(Some(Song {
+            nudge_ms: 500,
+            ..song("a", 1, Some(&words))
+        }));
+        assert_eq!(now(&captions).0[0].start, 1_500);
+        for number in 2..60 {
+            captions.feed(Some(song("b", number, None)));
+            assert!(now(&captions).0.is_empty() && now(&captions).1 == number);
+        }
+        captions.feed(Some(song("b", 60, Some(&words))));
+        assert_eq!((now(&captions).0.len(), now(&captions).1), (2, 60));
         captions.feed(None);
-        assert!(captions.shared.sheet.lock().unwrap().cues.is_empty());
+        assert_eq!((now(&captions).0.len(), now(&captions).1), (0, 0));
+    }
+
+    #[test]
+    fn lyrics_without_timing_are_spread_over_the_song() {
+        let words = lines(&[(0, "short"), (0, ""), (0, "a line that is a good deal longer"), (0, "end")]);
+        let cues = spread(&words, 200_000);
+        assert_eq!(cues.len(), 3);
+        assert_eq!(cues[0].start, 10_000);
+        assert!(cues.windows(2).all(|pair| pair[0].until == pair[1].start));
+        assert!(cues[1].until - cues[1].start > 2 * (cues[0].until - cues[0].start));
+        assert_eq!(cues[2].until, 188_000);
+        assert!(spread(&words, 0).is_empty() && spread(&[], 200_000).is_empty());
+    }
+
+    #[test]
+    fn nudging_moves_every_line_and_stops_at_the_start() {
+        let moved = nudged(&lines(&[(300, "a"), (5_000, "b")]), -500);
+        assert_eq!(moved, lines(&[(0, "a"), (4_500, "b")]));
+        assert_eq!(nudged(&lines(&[(300, "a")]), 1_000)[0].0, 1_300);
+    }
+
+    #[test]
+    fn neighbours_are_only_shown_when_they_are_close() {
+        let cues = cues(&lines(&[(1_000, "one"), (4_000, "two"), (30_000, "three")]));
+        let line = |words: &str| cues.iter().position(|cue| cue.words == words).unwrap();
+        assert_eq!(before(&cues, line("one")), None);
+        assert_eq!(before(&cues, line("two")), Some(line("one")));
+        assert_eq!(before(&cues, line("three")), None);
+    }
+
+    #[test]
+    fn emoji_and_other_scripts_never_become_boxes() {
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        assert_eq!(readable(&ctx, "  hold\u{200d} on\tnow\u{fe0f} "), "hold on now");
+        assert_eq!(readable(&ctx, "\u{10ffff}\u{200d}"), PAUSE);
+        for line in [
+            "",
+            " ",
+            "\u{10ffff}",
+            "👨‍👩‍👧 ok",
+            "さくら",
+            "مرحبا",
+            &"long ".repeat(400),
+            &"w".repeat(900),
+        ] {
+            print_line(&ctx, line, 300.0, 1.5);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures, run it in release"]
+    fn show_it() {
+        use crate::stage::{Canvas, Stage, WIDEST};
+        use std::rc::Rc;
+        let folder = std::env::var("SIGN_OUT").unwrap();
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let scale = 1.5;
+        let songs: [(&str, Color32, bool, Vec<&str>); 3] = [
+            (
+                "blue",
+                Color32::from_rgb(80, 150, 230),
+                false,
+                vec![
+                    "throw the line out past the breakers",
+                    "let the evening do the talking",
+                    "every light along the harbour",
+                ],
+            ),
+            (
+                "red",
+                Color32::from_rgb(220, 90, 70),
+                false,
+                vec![
+                    "hey",
+                    "a much longer line that has to wrap because somebody kept on singing without taking a breath at all",
+                    "さくら さくら 夜の雨",
+                ],
+            ),
+            (
+                "grey",
+                Color32::from_rgb(150, 150, 150),
+                true,
+                vec!["first words", "second words here", "third"],
+            ),
+        ];
+        for (name, tint, loose, words) in songs {
+            let mut stage = Stage::new(WIDEST, scale, Tone { tint, loose });
+            let mut pixels = vec![[0_u8; 4]; stage.size[0] * stage.size[1]];
+            let width = stage.size[0];
+            let prints: Vec<Rc<Print>> = words.iter().map(|line| Rc::new(print_line(&ctx, line, WIDEST, scale))).collect();
+            let mut time = 0.0;
+            let mut shots = 0;
+            let mut run = |stage: &mut Stage, frames: usize, every: usize| {
+                for frame in 1..=frames {
+                    time += 1.0 / 120.0;
+                    stage.paint(
+                        &mut Canvas {
+                            pixels: &mut pixels,
+                            width,
+                        },
+                        time,
+                    );
+                    if frame % every == 0 {
+                        let (slide, opacity) = stage.entrance();
+                        let picture = image::RgbaImage::from_fn(width as u32, stage.size[1] as u32, |x, y| {
+                            let [blue, green, red, all] = pixels[y as usize * width + x as usize].map(u32::from);
+                            let straight = |ink: u32| (ink * 255 / all.max(1)).min(255) as u8;
+                            image::Rgba([straight(red), straight(green), straight(blue), (all as f32 * opacity) as u8])
+                        });
+                        picture.save(format!("{folder}/{name}-{shots}-{:.0}.png", slide)).unwrap();
+                        shots += 1;
+                    }
+                }
+            };
+            stage.show(0, [None, Some(1)], &mut |line| prints[line].clone());
+            run(&mut stage, 140, 140);
+            stage.show(1, [Some(0), Some(2)], &mut |line| prints[line].clone());
+            run(&mut stage, 24, 8);
+            run(&mut stage, 160, 160);
+        }
+    }
+
+    #[test]
+    fn the_card_stays_on_the_screen_wherever_it_is_dropped() {
+        let area = [0.0, 0.0, 1_920.0, 1_080.0];
+        let size = [600.0, 300.0];
+        assert_eq!(corner(area, size, [0.5, 0.5], 1.0), [660.0, 390.0]);
+        for spot in [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+            let [left, top] = corner(area, size, spot, 1.0);
+            let middle = [left + 300.0, top + 150.0];
+            assert!((110.0..=1_810.0).contains(&middle[0]) && (58.0..=1_022.0).contains(&middle[1]));
+        }
+        assert_eq!(corner([-1_920.0, 0.0, 0.0, 1_080.0], size, [0.5, 0.5], 1.0), [-1_260.0, 390.0]);
+        assert_eq!(corner([0.0, 0.0, 100.0, 60.0], size, [0.9, 0.9], 1.0), [-250.0, -120.0]);
     }
 }

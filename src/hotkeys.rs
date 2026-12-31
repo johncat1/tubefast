@@ -18,9 +18,13 @@ pub enum Command {
     VolumeUp,
     VolumeDown,
     Overlay,
+    LyricsEarlier,
+    LyricsLater,
 }
 
 impl Command {
+    pub const LYRICS: [Command; 2] = [Command::LyricsEarlier, Command::LyricsLater];
+
     pub const ALL: [Command; COUNT] = [
         Command::PlayPause,
         Command::Next,
@@ -38,6 +42,8 @@ impl Command {
             Command::VolumeUp => "Volume up",
             Command::VolumeDown => "Volume down",
             Command::Overlay => "Show / hide overlay",
+            Command::LyricsEarlier => "Lyrics earlier",
+            Command::LyricsLater => "Lyrics later",
         }
     }
 
@@ -49,6 +55,8 @@ impl Command {
             Command::VolumeUp => Action::VolumeBy(VOLUME_STEP),
             Command::VolumeDown => Action::VolumeBy(-VOLUME_STEP),
             Command::Overlay => Action::ToggleOverlay,
+            Command::LyricsEarlier => Action::NudgeLyrics(-1),
+            Command::LyricsLater => Action::NudgeLyrics(1),
         }
     }
 
@@ -60,6 +68,8 @@ impl Command {
             Command::VolumeUp => 0x26,
             Command::VolumeDown => 0x28,
             Command::Overlay => 0x4F,
+            Command::LyricsEarlier => 0x4A,
+            Command::LyricsLater => 0x4B,
         };
         Combo { mods: CTRL | ALT, vk }
     }
@@ -207,7 +217,7 @@ impl Hotkeys {
                 let _ = ready.send((GetCurrentThreadId(), taken));
                 while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
                     if message.message == WM_HOTKEY
-                        && let Some(command) = Command::ALL.get(message.wParam)
+                        && let Some(command) = Command::ALL.iter().chain(&Command::LYRICS).nth(message.wParam)
                     {
                         press(*command);
                     }

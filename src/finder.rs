@@ -7,6 +7,9 @@ const FEWEST_LINES: usize = 4;
 const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const CAPTIONS_SOURCE: &str = "Source: YouTube captions";
 const AUTO_CAPTIONS_SOURCE: &str = "Source: YouTube automatic captions, so some words may be wrong";
+const VERY_SAME_LENGTH: f64 = 2.0;
+const TELLING_TITLE: usize = 8;
+const OTHER_EDIT_COSTS: f64 = 1.5;
 const EDITS: [&str; 8] = [
     "slowed",
     "sped up",
@@ -17,25 +20,34 @@ const EDITS: [&str; 8] = [
     "reverb",
     "super slowed",
 ];
-const EDIT_WORDS: [&str; 17] = [
+const TAGS: [&str; 20] = [
     "slowed",
     "reverb",
     "reverbed",
     "sped",
-    "speed",
     "spedup",
-    "up",
     "nightcore",
     "daycore",
-    "super",
-    "ultra",
+    "boosted",
+    "remix",
+    "remixed",
+    "mashup",
     "lyrics",
     "lyric",
-    "version",
-    "+",
-    "&",
-    "and",
+    "official",
+    "visualizer",
+    "visualiser",
+    "8d",
+    "hd",
+    "hq",
+    "4k",
 ];
+const TAG_COMPANY: [&str; 22] = [
+    "speed", "up", "super", "ultra", "version", "+", "&", "and", "bass", "audio", "video", "music", "extended", "edit", "tiktok", "full",
+    "extreme", "best", "x", "with", "-", "hour",
+];
+const PIPES: [&str; 5] = [" | ", " // ", " • ", " ~ ", " ｜ "];
+const JOINTS: [&str; 7] = [" x ", " × ", " vs. ", " vs ", " / ", " + ", " & "];
 const DASHES: [&str; 3] = [" - ", " – ", " — "];
 
 pub fn fold(text: &str) -> String {
@@ -78,24 +90,84 @@ fn edited(title: &str) -> bool {
     EDITS.iter().any(|edit| lower.contains(edit))
 }
 
+fn is_tag(word: &str) -> bool {
+    TAGS.contains(&word)
+}
+
+fn tag_word(word: &str) -> String {
+    word.to_lowercase()
+        .trim_matches(|letter: char| !letter.is_alphanumeric() && !"+&-".contains(letter))
+        .to_owned()
+}
+
+fn without_tags(title: &str) -> String {
+    let words: Vec<&str> = title.split(' ').collect();
+    let folded: Vec<String> = words.iter().map(|word| tag_word(word)).collect();
+    let extra = |word: &String| word.is_empty() || is_tag(word) || TAG_COMPANY.contains(&word.as_str());
+    let last = folded.iter().rposition(|word| !extra(word)).map_or(0, |last| last + 1);
+    let end = if folded[last..].iter().any(|word| is_tag(word)) {
+        last
+    } else {
+        words.len()
+    };
+    let begin = match folded.first().map(String::as_str) {
+        Some("nightcore" | "daycore" | "slowed" | "8d") => folded.iter().position(|word| !extra(word)).unwrap_or(0),
+        _ => 0,
+    };
+    if begin < end {
+        words[begin..end].join(" ")
+    } else {
+        title.to_owned()
+    }
+}
+
 fn core(title: &str) -> String {
     let (clean, _) = ytm::clean_title(title);
-    let mut core = without_brackets(&clean);
-    if edited(&core) {
-        let words: Vec<&str> = core.split(' ').collect();
-        let last = words.iter().rposition(|word| {
-            !EDIT_WORDS.contains(&word.to_lowercase().trim_matches([',', '|', '-', '.'])) && !word.trim_matches('-').is_empty()
-        });
-        let first = words
-            .iter()
-            .position(|word| !word.to_lowercase().starts_with("nightcore") && !word.trim_matches('-').is_empty());
-        if let (Some(first), Some(last)) = (first, last)
-            && first <= last
-        {
-            core = words[first..=last].join(" ");
-        }
+    let clean = without_brackets(&clean);
+    let first = PIPES
+        .iter()
+        .filter_map(|pipe| clean.split_once(pipe))
+        .map(|(first, _)| first)
+        .min_by_key(|first| first.len());
+    let core = without_tags(first.filter(|first| !first.trim().is_empty()).unwrap_or(&clean));
+    core.trim_matches([' ', '-', '–', '—', '"', '“', '”']).to_owned()
+}
+
+fn parts_of(title: &str) -> Vec<String> {
+    let lower = title.to_lowercase();
+    let core = core(title);
+    let song = DASHES
+        .iter()
+        .find_map(|dash| core.split_once(dash))
+        .map_or(core.as_str(), |(_, song)| song);
+    let whole = if lower.contains("mashup") { core.as_str() } else { song };
+    let joints = if lower.contains("mashup") { &JOINTS[..] } else { &JOINTS[..5] };
+    let mut parts = vec![whole.to_owned()];
+    for joint in joints {
+        let split = |part: String| {
+            let lower = part.to_lowercase();
+            let mut pieces = Vec::new();
+            let mut from = 0;
+            if lower.len() == part.len() {
+                for (at, _) in lower.match_indices(joint) {
+                    if at >= from {
+                        pieces.push(part[from..at].to_owned());
+                        from = at + joint.len();
+                    }
+                }
+            }
+            pieces.push(part[from..].to_owned());
+            pieces
+        };
+        parts = parts.into_iter().flat_map(split).collect();
     }
-    core
+    let mut parts: Vec<String> = parts
+        .iter()
+        .map(|part| part.trim().to_owned())
+        .filter(|part| fold(part).len() > 2)
+        .collect();
+    parts.dedup();
+    if parts.len() > 1 { parts } else { Vec::new() }
 }
 
 fn names(credit: &str) -> impl Iterator<Item = String> {
@@ -113,8 +185,11 @@ pub struct Wanted {
     whole: String,
     seconds: f64,
     edited: bool,
+    remixed: bool,
     pub title: String,
     pub artist: String,
+    pub parts: Vec<String>,
+    other_words: Option<String>,
 }
 
 impl Wanted {
@@ -141,9 +216,30 @@ impl Wanted {
             whole: fold(&format!("{} {credit}", song.title)),
             seconds: seconds as f64,
             edited: edited(&song.title),
+            remixed: song.title.to_lowercase().contains("remix"),
             title: title.to_owned(),
             artist: artist.to_owned(),
+            parts: parts_of(&song.title),
+            other_words: split.map(|(left, _)| format!("{} {credit}", left.trim())),
         }
+    }
+
+    pub fn questions(&self) -> Vec<Vec<(&'static str, String)>> {
+        let mut questions = vec![vec![("track_name", self.title.clone()), ("artist_name", self.artist.clone())]];
+        let free = [
+            Some(format!("{} {}", self.title, self.artist)),
+            self.other_words.clone(),
+            Some(self.title.clone()),
+        ];
+        let mut asked: Vec<String> = Vec::new();
+        for words in free.into_iter().flatten() {
+            let words = words.trim().to_owned();
+            if fold(&words).len() > 2 && !asked.contains(&fold(&words)) {
+                asked.push(fold(&words));
+                questions.push(vec![("q", words)]);
+            }
+        }
+        questions
     }
 
     fn is(&self, found: &Value) -> bool {
@@ -153,26 +249,82 @@ impl Wanted {
         self.titles.contains(&title) && names(artist).chain([fold(artist)]).any(|name| known(&name))
     }
 
+    fn must_be(&self, found: &Value) -> bool {
+        let title = fold(&core(found["trackName"].as_str().unwrap_or_default()));
+        let length = found["duration"].as_f64().unwrap_or(0.0);
+        let timed = found["syncedLyrics"].as_str().is_some_and(|words| !words.is_empty());
+        timed
+            && self.seconds > 0.0
+            && (length - self.seconds).abs() <= VERY_SAME_LENGTH
+            && title.chars().count() >= TELLING_TITLE
+            && self.titles.contains(&title)
+    }
+
+    pub fn best_of_part(&self, part: &str, found: &Value) -> Option<Lyrics> {
+        let part = fold(part);
+        let fits = |found: &&Value| {
+            let title = fold(&core(found["trackName"].as_str().unwrap_or_default()));
+            let artist = fold(found["artistName"].as_str().unwrap_or_default());
+            let named = !artist.is_empty() && self.whole.contains(&artist);
+            title.chars().count() > 2
+                && (part == title || part.contains(&title) && named)
+                && (named || title.chars().count() >= TELLING_TITLE)
+        };
+        let found = found.as_array()?.iter().find(fits)?;
+        let name = found["trackName"].as_str().unwrap_or_default();
+        let mut lyrics = untimed(from_lrclib(found)?);
+        lyrics.source = format!("{LRCLIB_SOURCE}, the words of “{name}”");
+        Some(lyrics)
+    }
+
     pub fn best_of(&self, found: &Value) -> Option<Lyrics> {
-        let ranked = found.as_array()?.iter().filter(|found| self.is(found)).filter_map(|found| {
-            let length = found["duration"].as_f64().unwrap_or(0.0);
-            let apart = (length - self.seconds).abs();
-            let lyrics = from_lrclib(found)?;
-            let speed = self.seconds / length.max(1.0);
-            let same_edit = edited(found["trackName"].as_str().unwrap_or_default());
-            let known = self.seconds > 0.0 && length > 0.0;
-            if lyrics.synced && known && apart <= SAME_LENGTH {
-                Some((0, apart, lyrics))
-            } else if lyrics.synced && known && self.edited && !same_edit && FARTHEST_SPEED.contains(&speed) {
-                Some((1, apart, at_speed(lyrics, speed)))
-            } else {
-                Some((2, apart, untimed(lyrics)))
-            }
-        });
+        let ranked = found
+            .as_array()?
+            .iter()
+            .filter(|found| self.is(found) || self.must_be(found))
+            .filter_map(|found| {
+                let length = found["duration"].as_f64().unwrap_or(0.0);
+                let apart = (length - self.seconds).abs();
+                let sure = self.is(found);
+                let lyrics = from_lrclib(found)?;
+                let speed = self.seconds / length.max(1.0);
+                let same_edit = edited(found["trackName"].as_str().unwrap_or_default());
+                let remixed = |title: &str| title.to_lowercase().contains("remix");
+                let same_mix = remixed(found["trackName"].as_str().unwrap_or_default()) == self.remixed;
+                let distance = apart + if same_mix { 0.0 } else { OTHER_EDIT_COSTS };
+                let known = self.seconds > 0.0 && length > 0.0;
+                if lyrics.synced && known && apart <= SAME_LENGTH {
+                    Some((u8::from(!sure), distance, lyrics))
+                } else if lyrics.synced && known && self.edited && !same_edit && FARTHEST_SPEED.contains(&speed) {
+                    Some((2, distance, at_speed(lyrics, speed)))
+                } else {
+                    Some((3, distance, untimed(lyrics)))
+                }
+            });
         ranked
             .min_by(|one, other| one.0.cmp(&other.0).then(one.1.total_cmp(&other.1)))
             .map(|(_, _, lyrics)| lyrics)
     }
+}
+
+pub fn asked_for(words: &str, seconds: u64, found: &Value) -> Option<Lyrics> {
+    let wanted: Vec<String> = words.split_whitespace().map(fold).filter(|word| !word.is_empty()).collect();
+    let ranked = found.as_array()?.iter().enumerate().filter_map(|(place, found)| {
+        let lyrics = from_lrclib(found)?;
+        let about = fold(&format!(
+            "{} {}",
+            found["trackName"].as_str().unwrap_or_default(),
+            found["artistName"].as_str().unwrap_or_default()
+        ));
+        let missed = wanted.iter().filter(|word| !about.contains(word.as_str())).count();
+        let apart = (found["duration"].as_f64().unwrap_or(0.0) - seconds as f64).abs();
+        let fits = seconds > 0 && apart <= SAME_LENGTH && lyrics.synced;
+        let lyrics = if fits { lyrics } else { untimed(lyrics) };
+        Some(((missed, !fits, place), lyrics))
+    });
+    let (_, mut lyrics) = ranked.min_by_key(|(rank, _)| *rank)?;
+    lyrics.source = format!("{}, from lrclib.net", crate::cache::OWN_LYRICS);
+    Some(lyrics)
 }
 
 fn at_speed(lyrics: Lyrics, speed: f64) -> Lyrics {
@@ -343,6 +495,89 @@ mod tests {
         }
         assert!(Wanted::of(&song("Ölürüm Sana", "Tarkan, Sezen Aksu"), 1).is(&record("olurum sana", "Sezen Aksu & Tarkan", 1.0, None)));
         assert!(!Wanted::of(&song("(♪)", ""), 1).is(&record("", "", 1.0, None)));
+    }
+
+    #[test]
+    fn clutter_around_a_title_is_left_out_but_real_titles_stay_whole() {
+        for (title, clean) in [
+            ("Night Ferry [Bass Boosted] (Official Music Video) HD", "Night Ferry"),
+            ("Night Ferry slowed + reverb", "Night Ferry"),
+            ("Night Ferry bass boosted 8D audio", "Night Ferry"),
+            ("Night Ferry | Official Lyric Video", "Night Ferry"),
+            ("Night Ferry // lyrics", "Night Ferry"),
+            ("Night Ferry ft. Mira Vale (Kestrel Remix)", "Night Ferry"),
+            ("Night Ferry Kestrel Remix", "Night Ferry Kestrel"),
+            ("\"Night Ferry\" - Lyrics", "Night Ferry"),
+            ("NIGHTCORE Night Ferry", "Night Ferry"),
+            ("Give It Up", "Give It Up"),
+            ("Video Killed the Radio", "Video Killed the Radio"),
+            ("Speed Up", "Speed Up"),
+            ("Remix", "Remix"),
+            ("さくら【MV】", "さくら"),
+            ("😭💔", "😭💔"),
+            ("", ""),
+        ] {
+            assert_eq!(core(title), clean, "{title}");
+        }
+    }
+
+    #[test]
+    fn every_sensible_question_is_asked_once() {
+        let asked = |title: &str, uploader: &str| -> Vec<String> {
+            let questions = Wanted::of(&song(title, uploader), 200).questions();
+            questions
+                .into_iter()
+                .filter(|question| question[0].0 == "q")
+                .map(|mut question| question.remove(0).1)
+                .collect()
+        };
+        assert_eq!(
+            asked("The Low Rooms - Night Ferry (Lyrics)", "7clouds"),
+            ["Night Ferry The Low Rooms", "The Low Rooms 7clouds", "Night Ferry"]
+        );
+        assert_eq!(asked("Night Ferry", "The Low Rooms"), ["Night Ferry The Low Rooms", "Night Ferry"]);
+        assert_eq!(asked("♪", ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reuploaded_song_is_known_by_its_title_and_exact_length() {
+        let wanted = Wanted::of(&song("Night Ferry", "sad edits channel"), 200);
+        let right = record("Night Ferry", "The Low Rooms", 201.0, Some(TIMED));
+        let other = record("Night Ferry", "Somebody Else", 230.0, Some(TIMED));
+        assert!(wanted.best_of(&json!([other.clone(), right])).unwrap().synced);
+        assert_eq!(wanted.best_of(&json!([other])), None);
+        let short = Wanted::of(&song("Rain", "sad edits channel"), 200);
+        assert_eq!(short.best_of(&json!([record("Rain", "The Low Rooms", 200.0, Some(TIMED))])), None);
+    }
+
+    #[test]
+    fn mashups_fall_back_to_the_words_of_one_of_their_songs() {
+        assert_eq!(parts_of("Night Ferry x Copper Rain (Mashup)"), ["Night Ferry", "Copper Rain"]);
+        assert_eq!(parts_of("Night Ferry & Copper Rain mashup"), ["Night Ferry", "Copper Rain"]);
+        assert_eq!(parts_of("DJ Someone - Night Ferry vs. Copper Rain"), ["Night Ferry", "Copper Rain"]);
+        assert!(parts_of("Ada Quill x Mira Vale - Night Ferry").is_empty());
+        assert!(parts_of("Rock & Roll").is_empty());
+        let wanted = Wanted::of(&song("Night Ferry x Copper Rain (Mashup)", "edits"), 180);
+        let found = wanted.best_of_part("Night Ferry", &json!([record("Night Ferry", "The Low Rooms", 200.0, Some(TIMED))]));
+        let found = found.unwrap();
+        assert!(!found.synced && found.source.contains("Night Ferry"));
+        assert_eq!(
+            wanted.best_of_part("Night Ferry", &json!([record("Other", "The Low Rooms", 200.0, None)])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_quick_search_takes_the_closest_match_and_only_trusts_timing_that_fits() {
+        let found = json!([
+            record("Copper Rain", "Ada Quill", 200.0, Some(TIMED)),
+            record("Night Ferry", "The Low Rooms", 240.0, Some(TIMED)),
+            record("Night Ferry", "The Low Rooms", 199.0, Some(TIMED)),
+        ]);
+        let picked = asked_for("low rooms night ferry", 200, &found).unwrap();
+        assert!(picked.synced && picked.source.starts_with(crate::cache::OWN_LYRICS));
+        assert!(!asked_for("night ferry", 100, &found).unwrap().synced);
+        assert_eq!(asked_for("night ferry", 100, &json!([])), None);
     }
 
     #[test]

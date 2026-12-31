@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const FOLDER: &str = "cache";
 const ART_FOLDER: &str = "art";
+static LYRICS_PEN: Mutex<()> = Mutex::new(());
 const LYRICS_FOLDER: &str = "lyrics";
 const PRIVATE_FOLDER: &str = "private";
 const HOME_FILE: &str = "home.json";
@@ -19,7 +20,7 @@ const PRIVATE_SCHEMA: u32 = 1;
 const PRIVATE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 const LYRICS_LIMIT_BYTES: u64 = 50 * 1024 * 1024;
 pub const OWN_LYRICS: &str = "Added by you";
-const LYRICS_SEARCH: u32 = 2;
+const LYRICS_SEARCH: u32 = 3;
 const LYRICS_RECHECK: Duration = Duration::from_secs(7 * 24 * 3600);
 const ART_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 const HOME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
@@ -44,21 +45,24 @@ pub struct KeptLyrics {
     source: String,
     #[serde(default)]
     search: u32,
+    #[serde(default)]
+    pub nudge_ms: i32,
 }
 
 impl KeptLyrics {
-    fn now(found: Option<&Lyrics>) -> Self {
+    fn now(found: Option<&Lyrics>, nudge_ms: i32) -> Self {
         Self {
             saved_at: now_seconds(),
             lines: found.map(|lyrics| lyrics.lines.clone()).unwrap_or_default(),
             synced: found.is_some_and(|lyrics| lyrics.synced),
             source: found.map(|lyrics| lyrics.source.clone()).unwrap_or_default(),
             search: LYRICS_SEARCH,
+            nudge_ms,
         }
     }
 
     pub fn settled(&self) -> bool {
-        self.synced || self.source == OWN_LYRICS || self.search == LYRICS_SEARCH && age_of(self.saved_at) < LYRICS_RECHECK
+        self.synced || self.source.starts_with(OWN_LYRICS) || self.search == LYRICS_SEARCH && age_of(self.saved_at) < LYRICS_RECHECK
     }
 
     pub fn lyrics(self) -> Option<Lyrics> {
@@ -264,7 +268,20 @@ impl Store {
     }
 
     pub fn write_lyrics(&self, video_id: &str, found: Option<&Lyrics>) {
-        if let Ok(bytes) = serde_json::to_vec(&KeptLyrics::now(found)) {
+        let _alone = LYRICS_PEN.lock().unwrap();
+        let nudge_ms = self.read_lyrics(video_id).map_or(0, |kept| kept.nudge_ms);
+        self.keep_lyrics(video_id, &KeptLyrics::now(found, nudge_ms));
+    }
+
+    pub fn nudge_lyrics(&self, video_id: &str, nudge_ms: i32) {
+        let _alone = LYRICS_PEN.lock().unwrap();
+        if let Some(kept) = self.read_lyrics(video_id) {
+            self.keep_lyrics(video_id, &KeptLyrics { nudge_ms, ..kept });
+        }
+    }
+
+    fn keep_lyrics(&self, video_id: &str, kept: &KeptLyrics) {
+        if let Ok(bytes) = serde_json::to_vec(kept) {
             self.lyrics.write(video_id, &bytes);
         }
     }
@@ -573,6 +590,18 @@ mod tests {
         store.write_lyrics("b", None);
         let missing = store.read_lyrics("b").unwrap();
         assert!(missing.settled() && missing.lyrics().is_none());
+    }
+
+    #[test]
+    fn a_songs_timing_nudge_stays_when_its_lyrics_are_replaced() {
+        let store = store("lyrics-nudge", ART_LIMIT_BYTES);
+        store.nudge_lyrics("a", 500);
+        assert!(store.read_lyrics("a").is_none());
+        store.write_lyrics("a", Some(&words("first", true)));
+        store.nudge_lyrics("a", -1_500);
+        store.write_lyrics("a", Some(&words("second", true)));
+        let kept = store.read_lyrics("a").unwrap();
+        assert_eq!((kept.nudge_ms, kept.lyrics()), (-1_500, Some(words("second", true))));
     }
 
     #[test]

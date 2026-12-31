@@ -34,7 +34,8 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
 | `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
 | `src/scene.rs` | The painted backgrounds: loads one picture at a time off the UI thread, moves its small sprites, drops it while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `ui.rs` sets the order shown |
-| `src/captions.rs`, `src/sign.rs`, `src/stage.rs` | Lyrics in game: timing and window, the neon sign, and the plain glowing lines used for other alphabets. `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
+| `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |
+| `src/captions.rs`, `src/stage.rs`, `src/sign.rs` | Floating lyrics: cues, placement and the window loop; the glass card and its springs; the neon sign (English letters only, other alphabets use the glass card). `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
 | `src/update.rs` | Updater: checksum-verified download, swap exe, restart with `--updated` |

@@ -3250,6 +3250,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         Command::VolumeUp => icon::SPEAKER_HIGH,
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
+        Command::LyricsEarlier | Command::LyricsLater => icon::TIMER,
     };
     let tone = MUTED.lerp_to_gamma(theme().text, hover);
     ui.painter()
@@ -5249,7 +5250,7 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let popup = Plug {
         title: "Song pop-up",
         symbol: icon::APP_WINDOW,
-        text: "Shows the new song for a moment over any app, game or the desktop",
+        text: "Shows the new song for a moment over any app",
         part: Some(Part::Popup),
         rows: 1,
     };
@@ -5260,32 +5261,59 @@ fn plugins_page(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         }
     });
     let lyrics = Plug {
-        title: "Lyrics in game",
+        title: "Floating lyrics",
         symbol: icon::MICROPHONE_STAGE,
         text: match &app.lyrics {
-            Some((_, Words::Ready(lyrics))) if now.game_lyrics && !lyrics.synced => {
-                "This song's lyrics have no timing, so they can't follow along"
-            }
+            Some((_, Words::Ready(lyrics))) if now.game_lyrics && !lyrics.synced => "No timing for this song, so they scroll at a guess",
             Some((_, Words::Missing)) if now.game_lyrics => "This song has no lyrics",
             Some((_, Words::Failed)) if now.game_lyrics => "Couldn't load this song's lyrics",
-            _ => "A neon sign over Roblox that lights up with each word",
+            _ => "Lyrics that float over your games and apps",
         },
         part: Some(Part::Lyrics),
-        rows: 2,
+        rows: 6,
     };
-    let (low, shown) = (&mut next.lyrics_low, now.game_lyrics);
+    let shown = now.game_lyrics;
+    let (look, low, spot) = (&mut next.lyrics_look, &mut next.lyrics_low, &mut next.lyrics_spot);
+    let (everywhere, big) = (&mut next.lyrics_everywhere, &mut next.lyrics_size);
     lyrics.show(ui, &mut next.game_lyrics, |ui, size| {
+        let options: Vec<Choice> = crate::captions::STYLES
+            .iter()
+            .enumerate()
+            .map(|(index, text)| Choice {
+                text,
+                allowed: true,
+                lit: usize::from(*look) == index,
+            })
+            .collect();
+        if let Some(index) = choice_row(ui, size, icon::MAGIC_WAND, "Style", 66.0, &options, "") {
+            *look = index as u8;
+        }
         note_row(
             ui,
             size,
             icon::PLAY_CIRCLE,
             if shown { "See it over this window" } else { "Turn it on to see it" },
         );
-        let at = pos2(ui.min_rect().right() - 14.0, ui.min_rect().bottom() - size.y / 2.0);
-        if shown && text_button(ui, at, Id::new("try-lyrics"), "Try it").clicked() {
+        let beside = |ui: &Ui| pos2(ui.min_rect().right() - 14.0, ui.min_rect().bottom() - size.y / 2.0);
+        if shown && text_button(ui, beside(ui), Id::new("try-lyrics"), "Try it").clicked() {
             out.push(Action::TryLyrics);
         }
-        *low ^= switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low);
+        let moving = app.moving_lyrics;
+        let words = if moving {
+            "Drag the lyrics on your screen. Scroll on them to resize"
+        } else {
+            "Put them anywhere on your screen"
+        };
+        note_row(ui, size, icon::DOTS_SIX_VERTICAL, words);
+        if shown && text_button(ui, beside(ui), Id::new("move-lyrics"), if moving { "Done" } else { "Move" }).clicked() {
+            out.push(Action::MoveLyrics(!moving));
+        }
+        level_row(ui, size, icon::ARROWS_OUT_SIMPLE, "Size", big);
+        *everywhere ^= switch_row(ui, size, icon::APP_WINDOW, "Over every app, not only Roblox", *everywhere);
+        if switch_row(ui, size, icon::ARROW_LINE_DOWN, "Near the bottom instead of the top", *low) {
+            *low = !*low;
+            *spot = None;
+        }
     });
     let weather = Plug {
         title: "Rain mixer",
@@ -7223,6 +7251,72 @@ fn paste_button(ui: &Ui, at: Pos2, primary: bool, out: &mut Vec<Action>) {
     }
 }
 
+fn nudge_row(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let middle = row.center().y;
+    let at = pos2(row.left() + 11.0, middle);
+    ui.painter().text(at, Align2::CENTER_CENTER, icon::TIMER, glyph(16.0), MUTED);
+    let state = match app.lyrics_nudge_ms {
+        0 => "Lyrics out of time?".to_owned(),
+        nudge @ ..0 => format!("{:.1} s earlier", -nudge as f32 / 1000.0),
+        nudge => format!("{:.1} s later", nudge as f32 / 1000.0),
+    };
+    label(
+        ui,
+        pos2(row.left() + 26.0, middle),
+        Align2::LEFT_CENTER,
+        &state,
+        medium(13.0),
+        MUTED,
+        row.width() - 180.0,
+    );
+    for (right, id, text, steps, about) in [
+        (row.right() - 78.0, "lyrics-earlier", "-0.5 s", -1, "Show lyrics earlier  ["),
+        (row.right() - 10.0, "lyrics-later", "+0.5 s", 1, "Show lyrics later  ]"),
+    ] {
+        let response = text_button(ui, pos2(right, middle), Id::new(id), text);
+        describe(&response, about);
+        if response.clicked() {
+            out.push(Action::NudgeLyrics(steps));
+        }
+    }
+}
+
+fn lyrics_search(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    ui.painter().rect_filled(row, 9.0, veil(0.07));
+    let at = pos2(row.left() + 20.0, row.center().y);
+    ui.painter()
+        .text(at, Align2::CENTER_CENTER, icon::MAGNIFYING_GLASS, glyph(16.0), MUTED);
+    let field = Rect::from_min_max(row.min + vec2(38.0, 4.0), row.max - vec2(78.0, 4.0));
+    let mut words = app.lyrics_query.clone();
+    let edit = egui::TextEdit::singleline(&mut words)
+        .id(Id::new("lyrics-query"))
+        .frame(false)
+        .margin(Margin::ZERO)
+        .font(medium(13.5))
+        .text_color(theme().text)
+        .vertical_align(Align::Center)
+        .char_limit(120)
+        .hint_text(RichText::new("Search artist and song").color(FAINT));
+    let typed = ui.put(field, edit);
+    typed.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Artist and song"));
+    let entered = typed.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if typed.changed() {
+        out.push(Action::LyricsQuery(words));
+    }
+    let right = pos2(row.right() - 14.0, row.center().y);
+    let clicked = if app.lyrics_searching {
+        label(ui, right, Align2::RIGHT_CENTER, "Looking...", medium(13.0), MUTED, 70.0);
+        false
+    } else {
+        text_button(ui, right, Id::new("find-lyrics"), "Find").clicked()
+    };
+    if (entered || clicked) && !app.lyrics_searching {
+        out.push(Action::FindLyrics);
+    }
+}
+
 fn tapping_view(app: &App, ui: &mut Ui, tapping: &Tapping, out: &mut Vec<Action>) {
     let width = ui.available_width();
     let next = tapping.next();
@@ -7284,6 +7378,8 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             );
             let at = pos2(ui.max_rect().center().x - PASTE_WIDTH / 2.0, ui.cursor().top() + 28.0);
             paste_button(ui, at, true, out);
+            ui.add_space(28.0 + PILL_HEIGHT + 22.0);
+            lyrics_search(app, ui, out);
             return;
         }
         Some(Words::Failed) => {
@@ -7316,7 +7412,8 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         }
         paste_button(ui, pos2(time.rect.right() + 10.0, at.y), false, out);
     }
-    let position = app.player.position_ms();
+    let nudge = i64::from(app.lyrics_nudge_ms);
+    let position = app.player.heard_ms().saturating_add_signed(-nudge);
     let sung = lyrics
         .synced
         .then(|| lyrics.lines.iter().rposition(|(start, _)| *start <= position))
@@ -7449,7 +7546,7 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         }
         if response.clicked() {
             ui.data_mut(|data| data.insert_temp(manual_id, None::<Id>));
-            out.push(Action::Seek(*start));
+            out.push(Action::Seek(start.saturating_add_signed(nudge)));
         }
     }
     if known.is_none() {
@@ -7498,6 +7595,12 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     ui.add_space(12.0);
     paragraph(ui, &lyrics.source, sans(12.0), FAINT, 2);
+    if lyrics.synced {
+        ui.add_space(10.0);
+        nudge_row(app, ui, out);
+    }
+    ui.add_space(14.0);
+    lyrics_search(app, ui, out);
     let next = sung.map_or(0, |index| index + 1);
     if let (true, Some((start, _))) = (lyrics.synced && app.playing() && watched(ui.ctx()), lyrics.lines.get(next)) {
         let wait = start.saturating_sub(position).max(30);

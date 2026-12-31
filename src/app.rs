@@ -1,7 +1,7 @@
 use crate::art::Art;
 use crate::auth;
 use crate::cache::{self, OWN_LYRICS, OwnHome, Store};
-use crate::captions::Captions;
+use crate::captions::{self, Captions};
 use crate::discord::{Discord, Headline};
 use crate::effects::Controls;
 use crate::finder;
@@ -40,11 +40,14 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const NUDGE_MS: i32 = 500;
+const FARTHEST_NUDGE_MS: i32 = 15_000;
+const LYRICS_AHEAD_MS: u64 = 45_000;
 const RECENT_LIMIT: usize = 100;
 const CACHED_PAGES: usize = 24;
 const PAGES_KEPT_ON_TRIM: usize = 8;
@@ -397,6 +400,10 @@ pub enum Action {
     TryPopup,
     TryLyrics,
     PasteLyrics(String),
+    NudgeLyrics(i32),
+    LyricsQuery(String),
+    FindLyrics,
+    MoveLyrics(bool),
     StartTapping,
     TapLine,
     UntapLine,
@@ -459,7 +466,8 @@ enum Event {
     Release(Found),
     Updated(Result<PathBuf, String>),
     Staged(String, Result<PathBuf, String>),
-    Lyrics(String, Result<Option<Lyrics>, String>),
+    Lyrics(u64, String, Result<Option<Lyrics>, String>, i32),
+    FoundLyrics(u64, String, Option<Lyrics>),
     Translation(String, String, Result<Vec<Option<String>>, Failure>),
     Discord(bool),
     Pressed(Action),
@@ -560,6 +568,13 @@ pub struct App {
     pub focus_search: bool,
     pub expanded: bool,
     pub lyrics: Option<(String, Words)>,
+    pub lyrics_nudge_ms: i32,
+    pub lyrics_query: String,
+    pub lyrics_searching: bool,
+    pub moving_lyrics: bool,
+    lyrics_turn: Arc<AtomicU64>,
+    lyrics_ahead: String,
+    song_number: u64,
     pub translation: Option<(String, String, Translation)>,
     pub translation_key: String,
     pub translation_draft: String,
@@ -756,6 +771,13 @@ impl App {
             focus_search: false,
             expanded: false,
             lyrics: None,
+            lyrics_nudge_ms: 0,
+            lyrics_query: String::new(),
+            lyrics_searching: false,
+            moving_lyrics: false,
+            lyrics_turn: Arc::default(),
+            lyrics_ahead: String::new(),
+            song_number: 0,
             translation: None,
             translation_draft: translation_key.clone(),
             translation_key,
@@ -940,16 +962,22 @@ impl App {
 
     fn look_up_lyrics(&mut self) {
         let floating = self.captions.as_ref().is_some_and(Captions::wanted);
+        if floating {
+            self.fetch_next_lyrics();
+        }
         let open = self.expanded && self.saved.lyrics_open;
         if !floating && !open {
             return;
         }
-        let Some(song) = self.now_playing() else {
+        let Some(song) = self.now_playing().cloned() else {
             return;
         };
         if self.lyrics.as_ref().is_some_and(|(known, _)| *known == song.video_id) {
             return;
         }
+        self.lyrics_nudge_ms = 0;
+        self.lyrics_searching = false;
+        let turn = self.lyrics_turn.fetch_add(1, Relaxed) + 1;
         if self.player.loading() {
             self.lyrics = None;
             return;
@@ -957,34 +985,69 @@ impl App {
         let (song, seconds) = (song.clone(), self.player.duration_ms() / 1000);
         self.lyrics = Some((song.video_id.clone(), Words::Loading));
         let (yt, sender, disk) = (self.yt.clone(), self.sender.clone(), self.disk.clone());
+        let turns = self.lyrics_turn.clone();
         std::thread::spawn(move || {
             crate::meter::this_thread_loads(Kind::Lyrics);
-            let send = |found| {
-                let _ = sender.send(Event::Lyrics(song.video_id.clone(), found));
+            let current = || turns.load(Relaxed) == turn;
+            let send = |found, nudge_ms| {
+                let _ = sender.send(Event::Lyrics(turn, song.video_id.clone(), found, nudge_ms));
                 wake::wake();
             };
             let kept = disk.as_ref().and_then(|disk| disk.read_lyrics(&song.video_id));
             let settled = kept.as_ref().is_some_and(|kept| kept.settled());
+            let nudge_ms = kept.as_ref().map_or(0, |kept| kept.nudge_ms);
             let kept = kept.map(|kept| kept.lyrics());
             if let Some(lyrics) = &kept {
-                send(Ok(lyrics.clone()));
+                send(Ok(lyrics.clone()), nudge_ms);
             }
             if settled {
                 return;
             }
-            let found = yt.lyrics(&song, seconds);
+            let found = yt.lyrics(&song, seconds, &current);
+            if !current() {
+                return;
+            }
             if let (Ok(lyrics), Some(disk)) = (&found, &disk) {
                 disk.write_lyrics(&song.video_id, lyrics.as_ref().or(kept.as_ref().and_then(|kept| kept.as_ref())));
             }
             match (&kept, &found) {
                 (Some(Some(_)), Ok(None) | Err(_)) | (Some(None), Err(_)) => {}
                 (Some(shown), Ok(lyrics)) if shown == lyrics => {}
-                _ => send(found),
+                _ => send(found, nudge_ms),
+            }
+        });
+    }
+
+    fn fetch_next_lyrics(&mut self) {
+        let (at, length) = (self.player.heard_ms(), self.player.duration_ms());
+        if length == 0 || at + LYRICS_AHEAD_MS < length {
+            return;
+        }
+        let next = self.saved.current.and_then(|current| self.saved.queue.get(current + 1));
+        let (Some(song), Some(disk)) = (next.filter(|song| song.video_id != self.lyrics_ahead).cloned(), self.disk.clone()) else {
+            return;
+        };
+        let Some(seconds) = crate::ytm::seconds_of(&song.duration) else {
+            return;
+        };
+        self.lyrics_ahead.clone_from(&song.video_id);
+        let yt = self.yt.clone();
+        std::thread::spawn(move || {
+            crate::meter::this_thread_loads(Kind::Lyrics);
+            if disk.read_lyrics(&song.video_id).is_some_and(|kept| kept.settled()) {
+                return;
+            }
+            if let Ok(found) = yt.lyrics(&song, seconds, &|| true)
+                && disk.read_lyrics(&song.video_id).is_none_or(|kept| !kept.settled())
+            {
+                disk.write_lyrics(&song.video_id, found.as_ref());
             }
         });
     }
 
     fn keep_own_lyrics(&mut self, video_id: String, lyrics: Lyrics) {
+        self.lyrics_turn.fetch_add(1, Relaxed);
+        self.lyrics_searching = false;
         if let Some(disk) = self.disk.clone() {
             let (video_id, lyrics) = (video_id.clone(), lyrics.clone());
             std::thread::spawn(move || disk.write_lyrics(&video_id, Some(&lyrics)));
@@ -1002,17 +1065,39 @@ impl App {
         {
             self.tapping = None;
         }
+        let tint = self
+            .now_playing()
+            .and_then(|song| self.art.get(&self.ctx, &song.thumb, 64.0))
+            .map_or(egui::Color32::from_gray(120), |cover| cover.tint);
         let playing = self
             .saved
             .current
             .and_then(|at| self.saved.queue.get(at))
             .map(|item| item.video_id.as_str());
         let Some(captions) = &mut self.captions else { return };
-        let song = self.lyrics.as_ref().and_then(|(video_id, words)| match words {
-            Words::Ready(lyrics) if lyrics.synced && playing == Some(video_id.as_str()) => Some((video_id.as_str(), &lyrics.lines[..])),
-            _ => None,
+        let words = self
+            .lyrics
+            .as_ref()
+            .filter(|(video_id, _)| playing == Some(video_id))
+            .map(|(_, words)| words);
+        let song = playing.map(|video_id| captions::Song {
+            video_id,
+            number: self.song_number,
+            length_ms: self.player.duration_ms(),
+            lyrics: match words {
+                Some(Words::Ready(lyrics)) => Some(lyrics),
+                _ => None,
+            },
+            nudge_ms: self.lyrics_nudge_ms,
+            missing: matches!(words, Some(Words::Missing)),
+            tint,
         });
         captions.feed(song);
+        if let Some(moved) = captions.take_moved() {
+            let plugins = &mut self.saved.plugins;
+            plugins.lyrics_spot = moved.spot;
+            plugins.lyrics_size = moved.size.unwrap_or(plugins.lyrics_size);
+        }
     }
 
     fn look_up_translation(&mut self) {
@@ -1788,13 +1873,28 @@ impl App {
                 }
                 Event::Discord(linked) => self.discord_linked = Some(linked),
                 Event::Pressed(action) => self.apply(action, playback),
-                Event::Lyrics(video_id, found) => {
-                    if let Some((_, words)) = self.lyrics.as_mut().filter(|(wanted, _)| *wanted == video_id) {
+                Event::Lyrics(turn, video_id, found, nudge_ms) => {
+                    let current = self.lyrics_turn.load(Relaxed) == turn;
+                    if let Some((_, words)) = self.lyrics.as_mut().filter(|(wanted, _)| current && *wanted == video_id) {
+                        self.lyrics_nudge_ms = nudge_ms;
                         *words = match found {
                             Ok(Some(lyrics)) => Words::Ready(lyrics),
                             Ok(None) => Words::Missing,
                             Err(_) => Words::Failed,
                         };
+                    }
+                }
+                Event::FoundLyrics(turn, video_id, found) => {
+                    if self.lyrics_turn.load(Relaxed) != turn {
+                        continue;
+                    }
+                    self.lyrics_searching = false;
+                    match found {
+                        Some(lyrics) => {
+                            self.lyrics_query.clear();
+                            self.keep_own_lyrics(video_id, lyrics);
+                        }
+                        None => self.notify("No lyrics found for that. Try the artist and the song name"),
                     }
                 }
                 Event::Translation(video_id, target, found) => {
@@ -1944,9 +2044,16 @@ impl App {
         if !self.saved.hotkeys || self.recording.is_some() {
             return;
         }
+        let floating = self.saved.plugins.game_lyrics;
         let bindings = Command::ALL
             .into_iter()
             .filter_map(|command| Some((command, self.saved.hotkey_combos[command as usize]?)))
+            .chain(
+                floating
+                    .then(|| Command::LYRICS.map(|command| (command, command.standard())))
+                    .into_iter()
+                    .flatten(),
+            )
             .collect();
         let sender = self.sender.clone();
         let press = move |command: Command| {
@@ -1998,13 +2105,22 @@ impl App {
         playback.set_smart_shuffle(plugins.smart_shuffle);
         playback.player.set_crossfade(plugins.crossfade_length());
         playback.player.set_dj(plugins.dj);
+        let wear = captions::Wear {
+            look: plugins.lyrics_look,
+            size: plugins.lyrics_size,
+            low: plugins.lyrics_low,
+            spot: plugins.lyrics_spot,
+            everywhere: plugins.lyrics_everywhere,
+            moving: self.moving_lyrics,
+        };
         if plugins.game_lyrics {
             let captions = self
                 .captions
-                .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status()));
-            captions.hang(plugins.lyrics_low);
+                .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status(), wear));
+            captions.wear(wear, self.window);
         } else {
             self.captions = None;
+            self.moving_lyrics = false;
         }
         if crate::plugins::save_data(plugins.saving()) {
             playback.player.forget_streams();
@@ -2156,6 +2272,13 @@ impl App {
             if free && input.consume_key(Modifiers::COMMAND, Key::Z) {
                 out.push(Action::Undo);
             }
+            if self.expanded && self.saved.lyrics_open && free {
+                let mut pressed = |key| input.count_and_consume_key(Modifiers::NONE, key) as i32;
+                let steps = pressed(Key::CloseBracket) - pressed(Key::OpenBracket);
+                if steps != 0 {
+                    out.push(Action::NudgeLyrics(steps));
+                }
+            }
             if self.expanded && free && input.consume_key(Modifiers::NONE, Key::Escape) {
                 out.push(Action::Expand(false));
             }
@@ -2295,8 +2418,12 @@ impl App {
             }
             Action::Sleep(choice) => playback.set_sleep(choice),
             Action::Plugins(plugins) => {
+                let floated = self.saved.plugins.game_lyrics;
                 self.saved.plugins = plugins.sanitized();
                 self.tune_with(playback);
+                if floated != self.saved.plugins.game_lyrics {
+                    self.restart_hotkeys();
+                }
             }
             Action::TryPopup => {
                 let sample = Item {
@@ -2318,6 +2445,44 @@ impl App {
                     _ => self.offer("There are no lyrics to paste. Copy them first", None, NOTICE_TIME),
                 }
             }
+            Action::NudgeLyrics(steps) => {
+                let Some((video_id, Words::Ready(lyrics))) = &self.lyrics else {
+                    return;
+                };
+                if !lyrics.synced {
+                    self.notify("These lyrics have no timing to move");
+                    return;
+                }
+                let nudge_ms = (self.lyrics_nudge_ms + steps * NUDGE_MS).clamp(-FARTHEST_NUDGE_MS, FARTHEST_NUDGE_MS);
+                self.lyrics_nudge_ms = nudge_ms;
+                if let Some(disk) = self.disk.clone() {
+                    let video_id = video_id.clone();
+                    self.saver.submit(move || disk.nudge_lyrics(&video_id, nudge_ms));
+                }
+                self.notify(match nudge_ms {
+                    0 => "Lyrics back to their own timing".to_owned(),
+                    ..0 => format!("Lyrics {:.1} s earlier for this song", -nudge_ms as f32 / 1000.0),
+                    _ => format!("Lyrics {:.1} s later for this song", nudge_ms as f32 / 1000.0),
+                });
+            }
+            Action::LyricsQuery(words) => self.lyrics_query = words,
+            Action::FindLyrics => {
+                let words = self.lyrics_query.trim().to_owned();
+                let Some(song) = self.now_playing().filter(|_| !words.is_empty()) else {
+                    return;
+                };
+                let (video_id, seconds) = (song.video_id.clone(), self.player.duration_ms() / 1000);
+                let turn = self.lyrics_turn.fetch_add(1, Relaxed) + 1;
+                self.lyrics_searching = true;
+                self.background(move |yt| {
+                    crate::meter::this_thread_loads(Kind::Lyrics);
+                    Some(Event::FoundLyrics(turn, video_id, yt.lyrics_named(&words, seconds)))
+                });
+            }
+            Action::MoveLyrics(moving) => {
+                self.moving_lyrics = moving;
+                self.tune_with(playback);
+            }
             Action::StartTapping => {
                 let Some((video_id, Words::Ready(lyrics))) = &self.lyrics else {
                     return;
@@ -2329,7 +2494,7 @@ impl App {
                 }
             }
             Action::TapLine => {
-                let position = playback.player.position_ms();
+                let position = self.player.heard_ms();
                 let Some(tapping) = &mut self.tapping else { return };
                 if let Some(lyrics) = tapping.mark(position) {
                     let video_id = tapping.video_id.clone();
@@ -2905,6 +3070,7 @@ impl eframe::App for App {
         self.check_when_due(!unseen && ctx.input(|input| input.focused));
         self.note_unseen(ctx, unseen);
         self.art.begin_frame(ctx, self.resting);
+        self.song_number = self.player.song_number();
         let playback = self.playback.clone();
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
@@ -3259,6 +3425,13 @@ impl App {
             focus_search: false,
             expanded: false,
             lyrics: None,
+            lyrics_nudge_ms: 0,
+            lyrics_query: String::new(),
+            lyrics_searching: false,
+            moving_lyrics: false,
+            lyrics_turn: Arc::default(),
+            lyrics_ahead: String::new(),
+            song_number: 0,
             translation: None,
             translation_key: String::new(),
             translation_draft: String::new(),
@@ -3698,6 +3871,61 @@ mod tests {
         app.saved.current = Some(1);
         app.feed_captions();
         assert!(app.tapping.is_none());
+    }
+
+    #[test]
+    fn late_answers_for_skipped_songs_and_own_lyrics_are_never_replaced() {
+        let mut app = App::offline(Saved::default(), None);
+        let song = |id: &str| Item {
+            video_id: id.to_owned(),
+            ..Item::default()
+        };
+        app.saved.queue = vec![song("a"), song("b")];
+        app.saved.current = Some(0);
+        let words = |line: &str| Lyrics::new(vec![(1, line.to_owned())], true, String::new());
+        app.lyrics = Some(("a".to_owned(), Words::Loading));
+        let turn = app.lyrics_turn.load(Relaxed);
+        app.act(Action::PasteLyrics("[00:01.00] mine".to_owned()));
+        app.sender
+            .send(Event::Lyrics(turn, "a".to_owned(), Ok(Some(words("late"))), 0))
+            .unwrap();
+        app.act(Action::LyricsQuery("x".to_owned()));
+        let playback = app.playback.clone();
+        app.drain(&mut playback.lock().unwrap());
+        let shown = |app: &App| match &app.lyrics {
+            Some((_, Words::Ready(lyrics))) => lyrics.lines[0].1.clone(),
+            _ => panic!("no lyrics"),
+        };
+        assert_eq!(shown(&app), "mine");
+        let turn = app.lyrics_turn.load(Relaxed);
+        app.sender.send(Event::Lyrics(turn, "b".to_owned(), Ok(None), 0)).unwrap();
+        app.sender
+            .send(Event::Lyrics(turn, "a".to_owned(), Ok(Some(words("fresh"))), -500))
+            .unwrap();
+        app.drain(&mut playback.lock().unwrap());
+        assert_eq!((shown(&app).as_str(), app.lyrics_nudge_ms), ("fresh", -500));
+    }
+
+    #[test]
+    fn nudging_moves_half_a_second_and_only_works_on_timed_lyrics() {
+        let mut app = App::offline(Saved::default(), None);
+        app.act(Action::NudgeLyrics(1));
+        assert_eq!(app.lyrics_nudge_ms, 0);
+        app.lyrics = Some((
+            "a".to_owned(),
+            Words::Ready(Lyrics::new(vec![(1, "x".to_owned())], true, String::new())),
+        ));
+        app.act(Action::NudgeLyrics(1));
+        app.act(Action::NudgeLyrics(-3));
+        assert_eq!(app.lyrics_nudge_ms, -1_000);
+        app.act(Action::NudgeLyrics(-900));
+        assert_eq!(app.lyrics_nudge_ms, -FARTHEST_NUDGE_MS);
+        app.lyrics = Some((
+            "a".to_owned(),
+            Words::Ready(Lyrics::new(vec![(0, "x".to_owned())], false, String::new())),
+        ));
+        app.act(Action::NudgeLyrics(1));
+        assert_eq!(app.lyrics_nudge_ms, -FARTHEST_NUDGE_MS);
     }
 
     #[test]
