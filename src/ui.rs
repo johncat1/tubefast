@@ -4021,7 +4021,7 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     }
     let choice = if app.beta_choice() { SETTING_ROW } else { 0.0 };
     let betas = !crate::update::is_beta(VERSION) || !app.saved.auto_update;
-    let rows = if betas { 3.0 } else { 2.0 };
+    let rows = if betas { 4.0 } else { 3.0 };
     let card = section(ui, "Updates", 2.0 * CARD_PAD + rows * SETTING_ROW + choice, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
         if switch_row(ui, size, icon::ARROW_CIRCLE_UP, "Automatic updates", app.saved.auto_update) {
@@ -4030,6 +4030,9 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         update_status(app, ui, size, out);
         if betas && switch_row(ui, size, icon::FLASK, "Beta updates", app.saved.beta_updates) {
             out.push(Action::BetaUpdates(!app.saved.beta_updates));
+        }
+        if switch_row(ui, size, icon::MOON, "Moonlight builds: try new things early", app.saved.moonlight) {
+            out.push(Action::Moonlight(!app.saved.moonlight));
         }
         if app.beta_choice() {
             let (row, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -4056,6 +4059,8 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     });
     let text = if app.beta_choice() {
         "Staying waits for the next stable release. Going back installs the latest stable now, after backing up your data.".to_owned()
+    } else if app.saved.moonlight {
+        "These are test versions, so expect a bug now and then. Turn them off to go back to normal Drift.".to_owned()
     } else if app.saved.auto_update && app.saved.plugins.hotspot_saver {
         "Data Saver is on, so new versions wait for your click before they download.".to_owned()
     } else if app.saved.auto_update {
@@ -9440,7 +9445,7 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
                 .show(ui, |ui| {
                     ui.set_width(NOTES_WIDTH);
                     let (head, _) = ui.allocate_exact_size(vec2(NOTES_WIDTH, 24.0), Sense::hover());
-                    let title = format!("What's new in {VERSION}");
+                    let title = format!("What's new in {}", crate::update::title(VERSION));
                     label(
                         ui,
                         head.left_center(),

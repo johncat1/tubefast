@@ -188,6 +188,7 @@ pub struct Saved {
     pub browser: String,
     pub beta_updates: bool,
     pub beta_stay: bool,
+    pub moonlight: bool,
     pub auto_update: bool,
     pub ui_scale: Option<f32>,
     pub song_cache_mb: u32,
@@ -308,6 +309,7 @@ impl Default for Saved {
             browser: String::new(),
             beta_updates: false,
             beta_stay: false,
+            moonlight: false,
             auto_update: true,
             ui_scale: None,
             song_cache_mb: crate::songs::USUAL_LIMIT,
@@ -443,6 +445,7 @@ pub enum Action {
     AutoUpdate(bool),
     BetaUpdates(bool),
     StayOnBeta,
+    Moonlight(bool),
     Style(u8),
     Accent(Accent),
     Plugins(Plugins),
@@ -522,7 +525,7 @@ enum Event {
     CachedLibrary(Ticket, cache::Library),
     LikeRejected(u64, Item, String),
     Cover(String, Option<String>),
-    Release(Found),
+    Release(Found, bool),
     Updated(Result<PathBuf, String>),
     Staged(String, Result<PathBuf, String>),
     Lyrics(u64, String, Result<Option<Lyrics>, String>, i32),
@@ -657,6 +660,7 @@ pub struct App {
     pub check_failed: bool,
     in_use: bool,
     pub restart_when_staged: bool,
+    moonlight_asked: bool,
     resume_after_restart: bool,
     pub beta_supported: bool,
     pub discord_linked: Option<bool>,
@@ -877,6 +881,7 @@ impl App {
             check_failed: false,
             in_use: false,
             restart_when_staged: false,
+            moonlight_asked: false,
             resume_after_restart: false,
             beta_supported: matches!(update::plan(), Plan::InPlace),
             discord_linked: None,
@@ -937,7 +942,8 @@ impl App {
     }
 
     pub fn follows_betas(&self) -> bool {
-        self.saved.beta_updates || self.saved.auto_update && update::is_beta(VERSION)
+        let early = update::is_beta(VERSION) || update::is_moonlight(VERSION);
+        self.saved.beta_updates || self.saved.moonlight || self.saved.auto_update && early
     }
 
     fn restart_arguments(&self) -> Vec<String> {
@@ -961,6 +967,30 @@ impl App {
         });
     }
 
+    fn on_moonlight(&self) -> bool {
+        let staged = self.staged.as_ref().map(|(version, _)| version.as_str());
+        update::is_moonlight(staged.unwrap_or(VERSION))
+    }
+
+    fn go_back(&mut self, words: &str, install: fn(&ureq::Agent, &[u8], &str) -> Result<PathBuf, String>) {
+        let Ok(live_state) = serde_json::to_vec(&self.saved) else {
+            self.saved.moonlight |= self.on_moonlight();
+            self.notify("Your data could not be prepared for a backup, so nothing was changed.");
+            return;
+        };
+        self.updating = true;
+        self.resume_after_restart = self.playing();
+        self.offer(
+            format!("{words}. Your data is backed up first. {APP_NAME} restarts by itself."),
+            None,
+            UPDATE_NOTICE_TIME,
+        );
+        self.background(move |yt| {
+            crate::meter::this_thread_loads(Kind::Updates);
+            Some(Event::Updated(install(&yt.agent, &live_state, VERSION)))
+        });
+    }
+
     fn restart_into(&mut self, program: PathBuf) {
         self.restart = Some(program);
         tray::begin_quit();
@@ -973,13 +1003,17 @@ impl App {
         }
         self.checking = true;
         self.checked = Some(Instant::now());
-        let beta = self.follows_betas() && self.beta_supported;
+        let asked = std::mem::take(&mut self.moonlight_asked);
+        let lanes = update::Lanes {
+            beta: self.follows_betas() && self.beta_supported,
+            moonlight: self.saved.moonlight && self.beta_supported,
+        };
         let current = self.staged.as_ref().map_or(VERSION, |(version, _)| version).to_owned();
         self.background(move |yt| {
             if refresh_clients {
                 yt.refresh_clients();
             }
-            Some(Event::Release(update::latest(&yt.agent, beta, &current)))
+            Some(Event::Release(update::latest(&yt.agent, lanes, &current), asked))
         });
     }
 
@@ -2083,11 +2117,31 @@ impl App {
                         self.translation = Some((video_id, target, state));
                     }
                 }
-                Event::Release(found) => {
+                Event::Release(found, asked) => {
                     self.checking = false;
                     self.check_failed = found == Found::Unreachable;
-                    let Found::Newer(version) = found else { continue };
-                    if update::is_beta(&version) && !self.follows_betas() {
+                    let Found::Newer(version) = found else {
+                        if asked {
+                            self.notify(if self.check_failed {
+                                "GitHub could not be reached. The Moonlight build comes as soon as it can be."
+                            } else {
+                                "You already have the newest build. The next Moonlight build comes by itself."
+                            });
+                        }
+                        continue;
+                    };
+                    if update::is_beta(&version) && !self.follows_betas() || update::is_moonlight(&version) && !self.saved.moonlight {
+                        continue;
+                    }
+                    if asked && !self.updating {
+                        self.offer(
+                            format!("Downloading {}. Drift restarts by itself.", update::title(&version)),
+                            None,
+                            UPDATE_NOTICE_TIME,
+                        );
+                        self.update = Some(version.clone());
+                        self.restart_when_staged = true;
+                        self.stage(version);
                         continue;
                     }
                     let by_itself = self.saved.auto_update && !self.saved.plugins.hotspot_saver && matches!(update::plan(), Plan::InPlace);
@@ -2097,7 +2151,7 @@ impl App {
                         continue;
                     }
                     self.offer(
-                        format!("{APP_NAME} {version} is out"),
+                        format!("{} is out", update::title(&version)),
                         Some(("Update", Action::GetUpdate)),
                         UPDATE_NOTICE_TIME,
                     );
@@ -2112,7 +2166,7 @@ impl App {
                         continue;
                     }
                     self.offer(
-                        format!("{APP_NAME} {version} is ready. It opens next time, or restart now."),
+                        format!("{} is ready. It opens next time, or restart now.", update::title(&version)),
                         Some(("Restart", Action::GetUpdate)),
                         UPDATE_NOTICE_TIME,
                     );
@@ -2129,6 +2183,7 @@ impl App {
                 Event::Updated(Ok(program)) => self.restart_into(program),
                 Event::Updated(Err(reason)) => {
                     self.updating = false;
+                    self.saved.moonlight |= self.on_moonlight();
                     let page = Some(("Download page", Action::OpenRelease));
                     self.offer(format!("The update did not install: {reason}"), page, UPDATE_NOTICE_TIME);
                 }
@@ -3120,7 +3175,7 @@ impl App {
                 match update::plan() {
                     Plan::InPlace => {
                         self.offer(
-                            format!("Downloading {APP_NAME} {version}. It restarts by itself."),
+                            format!("Downloading {}. Drift restarts by itself.", update::title(&version)),
                             None,
                             UPDATE_NOTICE_TIME,
                         );
@@ -3159,22 +3214,32 @@ impl App {
             }
             Action::Accent(accent) => self.saved.accent = accent,
             Action::Style(style) => self.saved.style = style,
-            Action::StayOnBeta => self.saved.beta_stay = true,
-            Action::LeaveBeta => {
+            Action::Moonlight(wanted) => {
                 if self.updating {
+                    self.notify("An update is downloading. Try again when it is done.");
                     return;
                 }
-                let Ok(live_state) = serde_json::to_vec(&self.saved) else {
-                    self.notify("Your data could not be prepared for a backup, so nothing was changed.");
+                self.moonlight_asked = wanted;
+                if wanted {
+                    self.saved.moonlight = true;
+                    self.notify("Looking for the newest Moonlight build");
+                    self.check_for_update(false);
                     return;
-                };
-                self.updating = true;
-                self.offer(
-                    format!("Going back to the latest stable release. Your data is backed up first. {APP_NAME} restarts by itself."),
-                    None,
-                    UPDATE_NOTICE_TIME,
-                );
-                self.background(move |yt| Some(Event::Updated(update::downgrade_to_stable(&yt.agent, &live_state, VERSION))));
+                }
+                let leaving = self.on_moonlight();
+                self.saved.moonlight = false;
+                if self.update.as_deref().is_some_and(update::is_moonlight) {
+                    self.update = None;
+                }
+                if leaving {
+                    self.go_back("Going back to normal Drift", update::leave_moonlight);
+                }
+            }
+            Action::StayOnBeta => self.saved.beta_stay = true,
+            Action::LeaveBeta => {
+                if !self.updating {
+                    self.go_back("Going back to the latest stable release", update::downgrade_to_stable);
+                }
             }
             Action::OpenRelease => {
                 self.notice = None;
@@ -3786,6 +3851,7 @@ impl App {
             check_failed: false,
             in_use: false,
             restart_when_staged: false,
+            moonlight_asked: false,
             resume_after_restart: false,
             beta_supported: false,
             discord_linked: None,
@@ -4755,11 +4821,43 @@ mod tests {
         assert!(saved.plugins.crossfade && !saved.plugins.extreme_saver);
     }
 
+    fn drain(app: &mut App) {
+        let playback = app.playback.clone();
+        app.drain(&mut playback.lock().unwrap());
+    }
+
+    fn told(app: &App) -> String {
+        app.notice.as_ref().map(|notice| notice.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn moonlight_builds_come_only_to_those_who_ask_and_turning_them_off_goes_back() {
+        let mut app = App::offline(Saved::default(), None);
+        let build = || Found::Newer("9.0.0-moonlight.3".to_owned());
+        app.sender.send(Event::Release(build(), false)).unwrap();
+        drain(&mut app);
+        assert!(app.update.is_none() && !app.updating);
+
+        app.saved.moonlight = true;
+        app.sender.send(Event::Release(Found::Nothing, true)).unwrap();
+        drain(&mut app);
+        assert!(told(&app).starts_with("You already have the newest build"));
+
+        app.staged = Some(("9.0.0-moonlight.3".to_owned(), PathBuf::new()));
+        assert!(app.on_moonlight());
+        app.saved.moonlight = false;
+        app.updating = true;
+        app.sender.send(Event::Updated(Err("no connection".to_owned()))).unwrap();
+        drain(&mut app);
+        assert!(app.saved.moonlight && !app.updating);
+        assert!(told(&app).contains("no connection"));
+    }
+
     #[test]
     fn a_save_from_before_beta_updates_loads_with_them_off() {
         let storage = stored("(volume: 0.25)");
         let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
-        assert!(!saved.beta_updates);
+        assert!(!saved.beta_updates && !saved.moonlight);
     }
 
     #[test]

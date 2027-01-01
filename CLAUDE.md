@@ -71,6 +71,10 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 - Lines are for users: short, plain, no PR numbers or code names.
 - When the version is bumped, `RELEASE_NOTES.md` must describe only that version. Remove the previous release's lines.
 
+## Moonlight builds
+
+Push to `moonlight-builds` to publish a test version. The workflow runs the tests on ARM64 first, then replaces the `moonlight` prerelease. Only people who turned on Moonlight builds get it, inside the app. Keep `version` in `Cargo.toml` at the last released version on that branch: `0.28.2-moonlight.N` sorts after 0.28.2 and before 0.29.0, so the real release replaces it.
+
 ## Releasing
 
 1. Bump `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` updates, add new features to the README table, check `RELEASE_NOTES.md`.
