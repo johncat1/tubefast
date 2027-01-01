@@ -2,6 +2,7 @@
 name = "spike"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
 [target.'cfg(windows)'.dependencies]
