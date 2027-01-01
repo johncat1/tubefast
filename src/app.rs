@@ -3638,7 +3638,7 @@ mod tests {
 
     fn settle_typing(app: &mut App, text: &str) {
         app.query = text.into();
-        app.typed = Instant::now().checked_sub(SEARCH_DEBOUNCE);
+        app.typed = Instant::now().checked_sub(FRUGAL_SEARCH_DEBOUNCE);
         assert!(app.typed.is_some());
         let playback = app.playback.clone();
         app.drain(&mut playback.lock().unwrap());
