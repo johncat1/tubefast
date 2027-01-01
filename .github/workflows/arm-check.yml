@@ -1,0 +1,38 @@
+name: ARM64 check
+
+on:
+  push:
+    branches: [slint-ui]
+
+concurrency:
+  group: arm-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install 1.95 --profile minimal
+          rustup default 1.95
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spike
+      - run: cargo build --release
+        working-directory: spike
+      - shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "$_" }
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $env:SLINT_SCALE_FACTOR = "1.5"
+          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label idle
+          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label busy -Arguments "--busy"
+          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label trimmed -Arguments "--trim"
+          $env:SLINT_SCALE_FACTOR = "0.5"
+          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label small
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm-check
+          path: shots

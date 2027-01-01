@@ -1,0 +1,19 @@
+[package]
+name = "spike"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+[build-dependencies]
+slint-build = "=1.19.1"
+[features]
+accessible = ["slint/accessibility"]
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[workspace]
