@@ -1,0 +1,40 @@
+name: Compare
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the programs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download moonlight --repo johncat1/nightboat --pattern nightboat.exe
+          $latest = gh api repos/pear-devs/pear-desktop/releases/latest | ConvertFrom-Json
+          "PEAR $($latest.tag_name)"
+          $latest.assets.name
+          $asset = $latest.assets | Where-Object name -match "arm64.*\.exe$" | Select-Object -First 1
+          if (-not $asset) { $asset = $latest.assets | Where-Object name -match "(Web-)?Setup.*\.exe$|\.exe$" | Select-Object -First 1 }
+          "PICKED $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile pear-setup.exe
+      - name: Measure
+        shell: pwsh
+        run: |
+          ./.github/largest-screen.ps1
+          $edge = "${env:ProgramFiles(x86)}/Microsoft/Edge/Application/msedge.exe"
+          Set-NetFirewallProfile -All -NotifyOnListen False
+          Get-Process | Where-Object ProcessName -match "WWAHost|OOBE|CloudExperience|msoobe" | ForEach-Object { "CLOSED $($_.ProcessName)"; Stop-Process $_ -Force -ErrorAction SilentlyContinue }
+          "EDGE $((Get-Item $edge).VersionInfo.ProductVersion)"
+          foreach ($round in 1, 2) {
+            ./.github/compare.ps1 -Label "Nightboat $round" -Exe "$PWD/nightboat.exe" -Names nightboat -Minimize
+            ./.github/compare.ps1 -Label "Edge $round" -Exe $edge -Arguments "--user-data-dir=$env:RUNNER_TEMP/edge", "--no-first-run", "--disable-sync", "--new-window", "https://music.youtube.com" -Names msedge -Minimize
+            ./.github/compare.ps1 -Label "Pear $round" -Exe "$PWD/pear-setup.exe" -Names "YouTube Music", "pear-setup" -Minimize
+          }

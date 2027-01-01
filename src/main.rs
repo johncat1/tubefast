@@ -57,6 +57,8 @@ mod telemetry;
 mod translate;
 mod tray;
 mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod verse;
 mod wake;
 mod window;
 mod ytm;

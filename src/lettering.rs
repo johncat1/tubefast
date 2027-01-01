@@ -3,8 +3,8 @@ use crate::ytm::Item;
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::{Arc, LazyLock, Mutex};
 
-static FAMILIES: LazyLock<[FontFamily; 4]> =
-    LazyLock::new(|| ["medium", "bold", "icons", "icons-fill"].map(|name| FontFamily::Name(name.into())));
+static FAMILIES: LazyLock<[FontFamily; 8]> =
+    LazyLock::new(|| ["medium", "bold", "icons", "icons-fill", "loud", "plain", "heavy", "soft"].map(|name| FontFamily::Name(name.into())));
 static PAGE: Mutex<Option<egui::Context>> = Mutex::new(None);
 
 pub fn page() -> egui::Context {
@@ -38,6 +38,11 @@ pub fn mini_fonts() -> [FontId; 2] {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn icon_fonts() -> [FontFamily; 2] {
     [FAMILIES[3].clone(), FAMILIES[2].clone()]
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn verse_font(voice: crate::verse::Voice) -> FontId {
+    FontId::new(voice.size(), FAMILIES[4 + voice as usize].clone())
 }
 
 pub fn caption_font(size: f32) -> FontId {
@@ -154,10 +159,14 @@ fn fallback_fonts() -> Vec<(String, &'static [u8])> {
 
 fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
-    let embedded: [(&str, &'static [u8]); 3] = [
+    let embedded: [(&str, &'static [u8]); 7] = [
         ("gabarito-400", include_bytes!("../assets/fonts/gabarito-400.ttf")),
         ("gabarito-500", include_bytes!("../assets/fonts/gabarito-500.ttf")),
         ("gabarito-600", include_bytes!("../assets/fonts/gabarito-600.ttf")),
+        ("loud", include_bytes!("../assets/fonts/intertight-800.ttf")),
+        ("plain", include_bytes!("../assets/fonts/arimo-400.ttf")),
+        ("heavy", include_bytes!("../assets/fonts/anton-400.ttf")),
+        ("soft", include_bytes!("../assets/fonts/intertight-500.ttf")),
     ];
     for (name, bytes) in embedded {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
@@ -212,6 +221,17 @@ fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, stack(["gabarito-400"], "segoe"));
     fonts.families.insert(FAMILIES[0].clone(), stack(["gabarito-500"], "segoe"));
     fonts.families.insert(FAMILIES[1].clone(), stack(["gabarito-600"], "segoe-bold"));
+    for (at, (name, system)) in [
+        ("loud", "segoe-bold"),
+        ("plain", "segoe"),
+        ("heavy", "segoe-bold"),
+        ("soft", "segoe"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fonts.families.insert(FAMILIES[4 + at].clone(), stack([name], system));
+    }
     fonts.families.insert(FAMILIES[2].clone(), vec!["phosphor".to_owned()]);
     fonts.families.insert(FAMILIES[3].clone(), vec!["phosphor-fill".to_owned()]);
     ctx.set_fonts(fonts);

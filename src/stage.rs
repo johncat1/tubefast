@@ -19,38 +19,11 @@ const NEIGHBOUR_LIGHT: f32 = 0.5;
 const LOOSE_LIGHT: f32 = 0.72;
 const ENTER_FROM: f32 = 24.0;
 const SLIDE: f32 = 16.0;
+const HALO_LIGHT: f32 = 0.55;
 const GLASS_COVER: f32 = 0.74;
 const LONGEST_STEP: f32 = 0.05;
 const SPRING_STEP: f32 = 1.0 / 240.0;
 const NIGHT: [f32; 3] = [17.0, 17.0, 22.0];
-const PAPER: [f32; 3] = [252.0, 252.0, 254.0];
-const PAPER_COVER: f32 = 0.96;
-const PAPER_INK: [u32; 3] = [26, 30, 40];
-const TAIL: f32 = 10.0;
-const OPEN_NEIGHBOUR_LIGHT: f32 = 0.66;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Cloth {
-    #[default]
-    Glass,
-    Bubble,
-    Clean,
-    Caption,
-}
-
-impl Cloth {
-    pub fn alone(self) -> bool {
-        matches!(self, Self::Bubble | Self::Caption)
-    }
-
-    pub fn loud(self) -> bool {
-        self == Self::Caption
-    }
-
-    fn open(self) -> bool {
-        matches!(self, Self::Clean | Self::Caption)
-    }
-}
 
 pub fn blurred(ink: &[u16], [width, height]: [usize; 2], reach: usize) -> Vec<u16> {
     let share = 65_536 / (2 * reach as u32 + 1);
@@ -151,7 +124,7 @@ pub struct Part {
 }
 
 impl Part {
-    fn with(self, other: Self) -> Self {
+    pub fn with(self, other: Self) -> Self {
         Self {
             left: self.left.min(other.left),
             top: self.top.min(other.top),
@@ -205,8 +178,7 @@ fn channels(color: Color32) -> [f32; 3] {
 }
 
 impl Pane {
-    fn of(cloth: Cloth, tint: Color32, scale: f32) -> Self {
-        let paper = cloth == Cloth::Bubble;
+    fn of(tint: Color32, scale: f32) -> Self {
         let (radius, reach) = (RADIUS * scale, (SHADOW * scale).ceil());
         let cap = (radius + reach).ceil() as usize + 1;
         let side = cap * 2 + 1;
@@ -215,12 +187,7 @@ impl Pane {
             let (across, down) = (x.abs() - half + radius, y.abs() - half + radius);
             across.max(0.0).hypot(down.max(0.0)) + across.max(down).min(0.0) - radius
         };
-        let glass = if paper {
-            PAPER
-        } else {
-            blend(NIGHT, channels(tint).map(|ink| ink * 0.42), 0.55)
-        };
-        let whole = if paper { PAPER_COVER } else { GLASS_COVER };
+        let glass = blend(NIGHT, channels(tint).map(|ink| ink * 0.42), 0.55);
         let middle = side as f32 / 2.0;
         let pixel = |at: usize| {
             let (x, y) = ((at % side) as f32 + 0.5 - middle, (at / side) as f32 + 0.5 - middle);
@@ -232,7 +199,7 @@ impl Pane {
             let rim = (1.0 - (edge + 0.9 * scale).abs() / (0.9 * scale)).clamp(0.0, 1.0);
             let shine = 0.085 * (1.0 - from_top).powi(2) + rim * (0.07 + 0.22 * (1.0 - from_top));
             let color = blend(glass, [255.0; 3], shine);
-            let cover = (whole + rim * 0.12).min(1.0) * inside;
+            let cover = (GLASS_COVER + rim * 0.12).min(1.0) * inside;
             let all = cover + shadow * (1.0 - cover);
             let [red, green, blue] = color.map(|ink| (ink * cover + 0.5) as u8);
             [blue, green, red, (all * 255.0 + 0.5) as u8]
@@ -268,7 +235,6 @@ impl Pane {
 pub struct Tone {
     pub tint: Color32,
     pub loose: bool,
-    pub cloth: Cloth,
 }
 
 pub struct Stage {
@@ -293,7 +259,7 @@ impl Stage {
             size: size.map(|side| (side * scale).ceil() as usize),
             scale,
             tone,
-            pane: Pane::of(tone.cloth, tone.tint, scale),
+            pane: Pane::of(tone.tint, scale),
             lines: Vec::new(),
             current: None,
             card: [Spring::resting(0.0); 2],
@@ -305,8 +271,8 @@ impl Stage {
     }
 
     pub fn dress(&mut self, tone: Tone) {
-        if (self.tone.tint, self.tone.cloth) != (tone.tint, tone.cloth) {
-            self.pane = Pane::of(tone.cloth, tone.tint, self.scale);
+        if self.tone.tint != tone.tint {
+            self.pane = Pane::of(tone.tint, self.scale);
             self.settled = false;
             self.drawn = None;
         }
@@ -376,7 +342,6 @@ impl Stage {
                 (true, false) => 1.0,
                 (true, true) => 0.92,
                 (false, true) => LOOSE_LIGHT,
-                (false, false) if self.tone.cloth.open() => OPEN_NEIGHBOUR_LIGHT,
                 (false, false) => NEIGHBOUR_LIGHT,
             };
             let glow = f32::from(u8::from(singing && !self.tone.loose));
@@ -463,9 +428,7 @@ impl Stage {
         if self.lines.is_empty() {
             return Some(part);
         }
-        if !self.tone.cloth.open() {
-            self.pane.lay(canvas, room);
-        }
+        self.pane.lay(canvas, room);
         let edge = (SHADOW * self.scale).ceil() as usize;
         let inner = Part {
             left: room.left + edge,
@@ -473,70 +436,27 @@ impl Stage {
             right: room.right - edge,
             bottom: room.bottom - edge,
         };
-        if self.tone.cloth == Cloth::Bubble {
-            tail(canvas, self.size[0] as f32 / 2.0, inner.bottom, TAIL * self.scale);
-        }
         let tint = blend(channels(self.tone.tint), [255.0; 3], 0.35).map(|ink| ink as u32);
-        let pen = match self.tone.cloth {
-            Cloth::Glass => Pen {
-                ink: [255; 3],
-                halo: tint,
-                lit: 0.55,
-                always: 0.0,
-            },
-            Cloth::Bubble => Pen {
-                ink: PAPER_INK,
-                halo: PAPER_INK,
-                lit: 0.0,
-                always: 0.0,
-            },
-            Cloth::Clean | Cloth::Caption => Pen {
-                ink: [255; 3],
-                halo: [4, 6, 14],
-                lit: 0.0,
-                always: 0.92,
-            },
-        };
         for line in &self.lines {
-            write(canvas, self.size, line, inner, EDGE_FADE * self.scale, &pen);
+            write(canvas, self.size, line, inner, EDGE_FADE * self.scale, tint);
         }
         Some(part)
     }
 }
 
-fn between(one: u32, other: u32, share: u32) -> u32 {
+pub fn between(one: u32, other: u32, share: u32) -> u32 {
     const HALF: u32 = 0x00ff_00ff;
     let even = ((one & HALF) * (256 - share) + (other & HALF) * share) >> 8;
     let odd = ((one >> 8) & HALF) * (256 - share) + ((other >> 8) & HALF) * share;
     even & HALF | odd & !HALF
 }
 
-fn part_of(ink: u32, level: u32) -> u32 {
+pub fn part_of(ink: u32, level: u32) -> u32 {
     let product = ink * level + 128;
     (product + (product >> 8)) >> 8
 }
 
-struct Pen {
-    ink: [u32; 3],
-    halo: [u32; 3],
-    lit: f32,
-    always: f32,
-}
-
-fn tail(canvas: &mut Canvas, middle: f32, top: usize, reach: f32) {
-    for y in 0..reach.ceil() as usize {
-        let half = (reach - y as f32 - 0.5) * 1.05;
-        for x in (middle - half - 1.0).max(0.0) as usize..(middle + half + 1.0) as usize {
-            let cover = (half + 0.5 - (x as f32 + 0.5 - middle).abs()).clamp(0.0, 1.0) * PAPER_COVER;
-            let through = 1.0 - cover;
-            let onto = &mut canvas.pixels[(top + y) * canvas.width + x];
-            let paper = [PAPER[2], PAPER[1], PAPER[0], 255.0];
-            *onto = std::array::from_fn(|side| (paper[side] * cover + f32::from(onto[side]) * through) as u8);
-        }
-    }
-}
-
-fn write(canvas: &mut Canvas, size: [usize; 2], line: &Line, inner: Part, fade: f32, pen: &Pen) {
+fn write(canvas: &mut Canvas, size: [usize; 2], line: &Line, inner: Part, fade: f32, halo: [u32; 3]) {
     let (light, scale) = (line.light.at.clamp(0.0, 1.0), line.size.at.max(0.05));
     if light <= 0.004 {
         return;
@@ -556,11 +476,10 @@ fn write(canvas: &mut Canvas, size: [usize; 2], line: &Line, inner: Part, fade: 
     if from_x >= to_x {
         return;
     }
-    let glow_level = line.glow.at.clamp(0.0, 1.0) * pen.lit + pen.always;
+    let glow_level = line.glow.at.clamp(0.0, 1.0) * HALO_LIGHT;
     let step = (65_536.0 / scale) as i64;
     let begins = (((0.5 - left) / scale - 0.5) * 65_536.0) as i64 + from_x as i64 * step;
-    let [red, green, blue] = pen.halo;
-    let inks = [pen.ink[2], pen.ink[1], pen.ink[0], 255];
+    let [red, green, blue] = halo;
     for y in from_y..to_y {
         let near = ((y - inner.top) as f32 + 0.5).min((inner.bottom - y) as f32 - 0.5) / fade;
         let level = light * near.clamp(0.0, 1.0);
@@ -585,9 +504,9 @@ fn write(canvas: &mut Canvas, size: [usize; 2], line: &Line, inner: Part, fade: 
             let mixed = between(between(around[0], around[1], beside), between(around[2], around[3], beside), below);
             let halo = ((mixed & 255) * glow_level) >> 8;
             let ink = ((mixed >> 16) * ink_level) >> 8;
-            for ((side, color), own) in onto.iter_mut().zip([blue, green, red, 255]).zip(inks) {
+            for (side, color) in onto.iter_mut().zip([blue, green, red, 255]) {
                 let glowing = part_of(color, halo) + part_of(u32::from(*side), 255 - halo);
-                *side = (part_of(own, ink) + part_of(glowing, 255 - ink)).min(255) as u8;
+                *side = (part_of(255, ink) + part_of(glowing, 255 - ink)).min(255) as u8;
             }
         }
     }
@@ -600,7 +519,6 @@ mod tests {
     const TONE: Tone = Tone {
         tint: Color32::from_rgb(90, 160, 255),
         loose: false,
-        cloth: Cloth::Glass,
     };
 
     fn block(width: usize, rows: usize) -> Rc<Print> {
@@ -698,14 +616,9 @@ mod tests {
     }
 
     #[test]
-    fn colours_stay_valid_and_every_style_fits_every_size() {
-        let cloths = [Cloth::Glass, Cloth::Bubble, Cloth::Clean, Cloth::Caption];
-        for (scale, cloth) in [0.7, 1.0, 1.25, 1.5, 2.0, 3.2]
-            .into_iter()
-            .flat_map(|scale| cloths.map(|cloth| (scale, cloth)))
-        {
+    fn colours_stay_valid_at_every_size() {
+        for scale in [0.7, 1.0, 1.25, 1.5, 2.0, 3.2] {
             let (mut stage, mut pixels) = stage(scale);
-            stage.dress(Tone { cloth, ..TONE });
             let wide = Rc::new(Print::of(
                 &ColorImage::filled([(WIDEST * scale) as usize, (93.0 * scale) as usize], Color32::WHITE),
                 scale,

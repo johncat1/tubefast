@@ -51,6 +51,7 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/alphabets.rs` | The Windows fonts offered for letters the app's own font does not have |
 | `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |
 | `src/captions.rs`, `src/stage.rs`, `src/sign.rs` | Floating lyrics: cues, placement and the window loop; the glass card and its springs; the neon sign (English letters only, other alphabets use the glass card). `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
+| `src/verse.rs` | The word-by-word floating lyrics (Slam, Glow, Pulse, Whisper): each word is drawn once, then moved, and only the part that changed is painted |
 | `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on. Windows only |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |

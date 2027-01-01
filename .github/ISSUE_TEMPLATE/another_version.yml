@@ -1,0 +1,33 @@
+name: Ask for another version
+description: Intel, AMD, macOS, Linux or something else
+title: "Version for: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Nightboat is only ready for Windows on ARM so far. Say what you have, and it helps decide what comes next.
+  - type: dropdown
+    id: computer
+    attributes:
+      label: What would you run it on?
+      options:
+        - Windows on Intel or AMD (x64)
+        - Mac with Apple silicon
+        - Mac with Intel
+        - Linux on Intel or AMD (x64)
+        - Linux on ARM
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Which computer and version?
+      description: Only if you know it.
+      placeholder: Windows 11 on a Ryzen 5 laptop
+  - type: checkboxes
+    id: trying
+    attributes:
+      label: Would you try it early?
+      options:
+        - label: Yes, I can test it and say what breaks

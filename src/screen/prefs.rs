@@ -721,7 +721,7 @@ fn floating(app: &App, list: &mut List) {
         now.visualizer,
         None,
     );
-    let detail = "The scene moves while music plays, and rests when you can't see it";
+    let detail = "Moves while music plays, and rests when you can't see it";
     list.plug(
         "motion",
         icon::WIND,

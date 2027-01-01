@@ -1,6 +1,7 @@
 use crate::player::Status;
 use crate::popup;
-use crate::stage::{Cloth, Print, ROWS, TEXT_SIZE, Tone};
+use crate::stage::{Print, ROWS, TEXT_SIZE, Tone};
+use crate::verse::Look;
 use crate::ytm::{Lyrics, PAUSE};
 use egui::{self, Color32};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
@@ -14,6 +15,8 @@ const LOOK_FOR_GAME: Duration = Duration::from_secs(1);
 const WAIT_FOR_MUSIC: Duration = Duration::from_secs(60);
 const LONGEST_REST: Duration = Duration::from_secs(20);
 const SHORTEST_FRAME: Duration = Duration::from_millis(4);
+#[cfg_attr(not(windows), allow(dead_code))]
+const WORDS_FRAME: Duration = Duration::from_millis(10);
 const LETTER_MS: u64 = 72;
 const SHORTEST_SUNG_MS: u64 = 700;
 const LINGER_MS: u64 = 2_500;
@@ -27,7 +30,7 @@ const LONGEST_INTRO_MS: f64 = 15_000.0;
 const LINE_WEIGHT: f64 = 14.0;
 const NOTHING_FOUND: &str = "No lyrics for this song";
 const NOTE_LASTS_MS: u64 = 2_600;
-pub const STYLES: [&str; 5] = ["Glass", "Neon", "Bubble", "Clean", "Caption"];
+pub const STYLES: [&str; 6] = ["Glass", "Neon", "Slam", "Glow", "Pulse", "Whisper"];
 #[cfg_attr(not(windows), allow(dead_code))]
 const NEON: u8 = 1;
 const SMALLEST: f32 = 0.7;
@@ -158,12 +161,14 @@ pub struct Wear {
 }
 
 impl Wear {
-    fn cloth(&self) -> Cloth {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn words(&self) -> Option<Look> {
         match self.look {
-            2 => Cloth::Bubble,
-            3 => Cloth::Clean,
-            4 => Cloth::Caption,
-            _ => Cloth::Glass,
+            2 => Some(Look::Slam),
+            3 => Some(Look::Glow),
+            4 => Some(Look::Pulse),
+            5 => Some(Look::Whisper),
+            _ => None,
         }
     }
 
@@ -242,7 +247,6 @@ impl Captions {
             tone: Tone {
                 tint: Color32::WHITE,
                 loose: false,
-                cloth: wear.cloth(),
             },
             missing: false,
             wear,
@@ -287,7 +291,6 @@ impl Captions {
         self.shared.own.store(own, Relaxed);
         let mut sheet = self.shared.sheet.lock().unwrap();
         if sheet.wear != wear {
-            sheet.tone.cloth = wear.cloth();
             sheet.wear = wear;
             drop(sheet);
             self.wake();
@@ -343,7 +346,6 @@ impl Captions {
             sheet.tone = Tone {
                 tint: song.tint,
                 loose: song.lyrics.is_some_and(|lyrics| !lyrics.synced),
-                cloth: sheet.wear.cloth(),
             };
         }
         drop(sheet);
@@ -359,10 +361,9 @@ impl Drop for Captions {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn print_line(ctx: &egui::Context, line: &str, cloth: Cloth, widest: f32, scale: f32) -> Print {
+pub fn print_line(ctx: &egui::Context, line: &str, widest: f32, scale: f32) -> Print {
     let font = crate::lettering::caption_font(TEXT_SIZE);
     let line = readable(ctx, line);
-    let line = if cloth.loud() { line.to_uppercase() } else { line };
     Print::of(&popup::lettering(ctx, &line, font, scale, widest, ROWS), scale)
 }
 
@@ -388,6 +389,7 @@ mod native {
     };
     use crate::sign::Sign;
     use crate::stage::{Canvas, Part, Stage, WIDEST};
+    use crate::verse::{Verse, Voice};
     use std::rc::Rc;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::HWND;
@@ -430,9 +432,14 @@ mod native {
         }
     }
 
+    fn spell(ctx: &egui::Context, word: &str, voice: Voice, scale: f32) -> popup::Spelled {
+        popup::spelled(ctx, word, crate::lettering::verse_font(voice), scale, voice.tracking())
+    }
+
     enum Face {
         Neon(Box<Sign>),
         Glass(Box<Stage>),
+        Words(Box<Verse>),
     }
 
     impl Face {
@@ -440,6 +447,7 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.size,
                 Self::Glass(stage) => stage.size,
+                Self::Words(verse) => verse.size,
             }
         }
 
@@ -447,6 +455,7 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.current(),
                 Self::Glass(stage) => stage.current(),
+                Self::Words(verse) => verse.current(),
             }
         }
 
@@ -454,6 +463,7 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.empty(),
                 Self::Glass(stage) => stage.empty(),
+                Self::Words(verse) => verse.empty(),
             }
         }
 
@@ -461,6 +471,7 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.hide(now),
                 Self::Glass(stage) => stage.hide(),
+                Self::Words(verse) => verse.hide(now),
             }
         }
 
@@ -468,12 +479,13 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.paint(canvas, now, sung),
                 Self::Glass(stage) => stage.paint(canvas, now),
+                Self::Words(verse) => verse.paint(canvas, now, sung),
             }
         }
 
         fn entrance(&self) -> (f32, f32) {
             match self {
-                Self::Neon(_) => (0.0, 1.0),
+                Self::Neon(_) | Self::Words(_) => (0.0, 1.0),
                 Self::Glass(stage) => stage.entrance(),
             }
         }
@@ -482,6 +494,15 @@ mod native {
             match self {
                 Self::Neon(sign) => sign.moving(now),
                 Self::Glass(stage) => stage.moving(),
+                Self::Words(verse) => verse.moving(now),
+            }
+        }
+
+        fn next_change(&self, sung: f32) -> Option<f32> {
+            match self {
+                Self::Neon(sign) => sign.next_change(sung),
+                Self::Glass(_) => None,
+                Self::Words(verse) => verse.next_change(sung),
             }
         }
     }
@@ -505,10 +526,11 @@ mod native {
             let neon = (wear.look == NEON && crate::sign::can_show(lines))
                 .then(|| Sign::new(widest, scale))
                 .flatten();
-            let face = neon.map_or_else(
-                || Face::Glass(Box::new(Stage::new(widest, scale, tone))),
-                |sign| Face::Neon(Box::new(sign)),
-            );
+            let face = match (neon, wear.words()) {
+                (Some(sign), _) => Face::Neon(Box::new(sign)),
+                (None, Some(look)) => Face::Words(Box::new(Verse::new(look, widest, scale, tone.tint))),
+                (None, None) => Face::Glass(Box::new(Stage::new(widest, scale, tone))),
+            };
             let window = Window::blank(face.size())?;
             window.let_be_moved(wear.moving);
             Some(Self {
@@ -539,18 +561,16 @@ mod native {
                 return;
             };
             let (cues, scale, widest) = (self.cues.clone(), self.scale, self.widest);
-            let (low, cloth) = (self.wear.spot()[1] > 0.5, self.wear.cloth());
+            let low = self.wear.spot()[1] > 0.5;
             match &mut self.face {
                 Face::Neon(sign) => sign.show(now, line, &cues[line].words, low),
                 Face::Glass(stage) => {
-                    let mut print = |line: usize| Rc::new(print_line(ctx, &cues[line].words, cloth, widest, scale));
-                    let around = if cloth.alone() {
-                        [None; 2]
-                    } else {
-                        [before(&cues, line), following(&cues, line)]
-                    };
-                    stage.show(line, around, &mut print);
+                    let mut print = |line: usize| Rc::new(print_line(ctx, &cues[line].words, widest, scale));
+                    stage.show(line, [before(&cues, line), following(&cues, line)], &mut print);
                 }
+                Face::Words(verse) => verse.show(now, line, &readable(ctx, &cues[line].words), &mut |word, voice| {
+                    spell(ctx, word, voice, scale)
+                }),
             }
         }
 
@@ -558,15 +578,19 @@ mod native {
             matches!(self.face, Face::Glass(_)) || self.cues[line].words != COUNT_IN
         }
 
-        fn get_ready(&mut self) -> bool {
-            let low = self.wear.spot()[1] > 0.5;
-            if let Face::Neon(sign) = &mut self.face
-                && let Some(next) = sign.current().map(|line| line + 1)
-                && let Some(cue) = self.cues.get(next).filter(|cue| cue.words != COUNT_IN)
-            {
-                return sign.prepare(next, &cue.words, low);
+        fn get_ready(&mut self, ctx: &egui::Context) -> bool {
+            let (low, scale) = (self.wear.spot()[1] > 0.5, self.scale);
+            let Some(next) = self.face.current().map(|line| line + 1) else {
+                return false;
+            };
+            let Some(cue) = self.cues.get(next).filter(|cue| cue.words != COUNT_IN) else {
+                return false;
+            };
+            match &mut self.face {
+                Face::Neon(sign) => sign.prepare(next, &cue.words, low),
+                Face::Glass(_) => false,
+                Face::Words(verse) => verse.prepare(next, &readable(ctx, &cue.words), &mut |word, voice| spell(ctx, word, voice, scale)),
             }
-            false
         }
 
         fn draw(&mut self, now: f32, sung: f32) -> bool {
@@ -730,23 +754,23 @@ mod native {
                     stage.place = place;
                     (stage.wear.spot, stage.wear.low) = (wear.spot, wear.low);
                 }
-                if let Face::Glass(glass) = &mut stage.face
-                    && same
-                    && stage.wear.look == wear.look
-                {
-                    glass.dress(tone);
+                if same && stage.wear.look == wear.look {
+                    match &mut stage.face {
+                        Face::Glass(glass) => glass.dress(tone),
+                        Face::Words(verse) => verse.dress(tone.tint),
+                        Face::Neon(_) => {}
+                    }
                 }
                 stage.follow(ctx, time, line);
                 let sung = line.map_or(1.0, |line| share_sung(&cues[line], now));
                 let fine = stage.draw(time, sung);
                 busy = stage.face.moving(time);
                 if !busy {
-                    let more = stage.get_ready();
-                    if let Face::Neon(sign) = &stage.face
-                        && let Some(line) = line
-                    {
+                    let more = stage.get_ready(ctx);
+                    if let Some(line) = line {
                         let whole = (cues[line].sung_by - cues[line].start) as f32;
-                        quiet = sign
+                        quiet = stage
+                            .face
                             .next_change(sung)
                             .map(|next| Duration::from_millis(((next - sung) * whole) as u64 + 1));
                     }
@@ -779,7 +803,9 @@ mod native {
             }
             if busy {
                 next_frame();
-                std::thread::sleep(SHORTEST_FRAME.saturating_sub(turn.elapsed()));
+                let words = matches!(&shown, Some(shown) if matches!(shown.face, Face::Words(_)));
+                let least = if words { WORDS_FRAME } else { SHORTEST_FRAME };
+                std::thread::sleep(least.saturating_sub(turn.elapsed()));
                 continue;
             }
             if music.paused() && shown.is_none() && script.is_none() {
@@ -823,7 +849,6 @@ mod native {
         const TONE: Tone = Tone {
             tint: Color32::LIGHT_BLUE,
             loose: false,
-            cloth: Cloth::Glass,
         };
 
         #[test]
@@ -832,12 +857,8 @@ mod native {
             let desktop = unsafe { GetDesktopWindow() } as isize;
             let cues: Cues = Arc::new(cues(&[(0, "sing along".to_owned()), (2_000, "and again".to_owned())]));
             for look in 0..STYLES.len() as u8 {
-                let tone = Tone {
-                    cloth: wear(look).cloth(),
-                    ..TONE
-                };
                 let place = Place::inside(desktop).unwrap();
-                let mut shown = Shown::over(place, &cues, tone, wear(look)).unwrap();
+                let mut shown = Shown::over(place, &cues, TONE, wear(look)).unwrap();
                 assert_eq!(matches!(shown.face, Face::Neon(_)), look == 1);
                 shown.follow(&ctx, 0.0, Some(0));
                 for step in 0..150 {
@@ -1026,120 +1047,7 @@ mod tests {
             &"long ".repeat(400),
             &"w".repeat(900),
         ] {
-            print_line(&ctx, line, Cloth::Caption, 300.0, 1.5);
-        }
-    }
-
-    #[test]
-    #[ignore = "writes pictures, run it in release"]
-    fn show_it() {
-        use crate::stage::{Canvas, Stage, WIDEST};
-        use std::rc::Rc;
-        let folder = std::env::var("SIGN_OUT").unwrap();
-        let ctx = crate::lettering::page();
-        let scale = 1.5;
-        let songs: [(&str, Color32, bool, Vec<&str>); 6] = [
-            (
-                "blue",
-                Color32::from_rgb(80, 150, 230),
-                false,
-                vec![
-                    "throw the line out past the breakers",
-                    "let the evening do the talking",
-                    "every light along the harbour",
-                ],
-            ),
-            (
-                "red",
-                Color32::from_rgb(220, 90, 70),
-                false,
-                vec![
-                    "hey",
-                    "a much longer line that has to wrap because somebody kept on singing without taking a breath at all",
-                    "さくら さくら 夜の雨",
-                ],
-            ),
-            (
-                "grey",
-                Color32::from_rgb(150, 150, 150),
-                true,
-                vec!["first words", "second words here", "third"],
-            ),
-            (
-                "bubble",
-                Color32::GRAY,
-                false,
-                vec![
-                    "throw the line out",
-                    "let the evening do the talking",
-                    "every light along the harbour",
-                ],
-            ),
-            (
-                "clean",
-                Color32::GRAY,
-                false,
-                vec![
-                    "throw the line out",
-                    "let the evening do the talking",
-                    "every light along the harbour",
-                ],
-            ),
-            (
-                "caption",
-                Color32::GRAY,
-                false,
-                vec![
-                    "throw the line out",
-                    "let the evening do the talking",
-                    "every light along the harbour",
-                ],
-            ),
-        ];
-        for (name, tint, loose, words) in songs {
-            let cloth = match name {
-                "bubble" => Cloth::Bubble,
-                "clean" => Cloth::Clean,
-                "caption" => Cloth::Caption,
-                _ => Cloth::Glass,
-            };
-            let around = |around: [Option<usize>; 2]| if cloth.alone() { [None; 2] } else { around };
-            let mut stage = Stage::new(WIDEST, scale, Tone { tint, loose, cloth });
-            let mut pixels = vec![[0_u8; 4]; stage.size[0] * stage.size[1]];
-            let width = stage.size[0];
-            let prints: Vec<Rc<Print>> = words
-                .iter()
-                .map(|line| Rc::new(print_line(&ctx, line, cloth, WIDEST, scale)))
-                .collect();
-            let mut time = 0.0;
-            let mut shots = 0;
-            let mut run = |stage: &mut Stage, frames: usize, every: usize| {
-                for frame in 1..=frames {
-                    time += 1.0 / 120.0;
-                    stage.paint(
-                        &mut Canvas {
-                            pixels: &mut pixels,
-                            width,
-                        },
-                        time,
-                    );
-                    if frame % every == 0 {
-                        let (slide, opacity) = stage.entrance();
-                        let picture = image::RgbaImage::from_fn(width as u32, stage.size[1] as u32, |x, y| {
-                            let [blue, green, red, all] = pixels[y as usize * width + x as usize].map(u32::from);
-                            let straight = |ink: u32| (ink * 255 / all.max(1)).min(255) as u8;
-                            image::Rgba([straight(red), straight(green), straight(blue), (all as f32 * opacity) as u8])
-                        });
-                        picture.save(format!("{folder}/{name}-{shots}-{:.0}.png", slide)).unwrap();
-                        shots += 1;
-                    }
-                }
-            };
-            stage.show(0, around([None, Some(1)]), &mut |line| prints[line].clone());
-            run(&mut stage, 140, 140);
-            stage.show(1, around([Some(0), Some(2)]), &mut |line| prints[line].clone());
-            run(&mut stage, 24, 8);
-            run(&mut stage, 160, 160);
+            print_line(&ctx, line, 300.0, 1.5);
         }
     }
 

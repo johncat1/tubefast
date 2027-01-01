@@ -79,6 +79,28 @@ pub fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32
         job.wrap.break_anywhere = false;
         job.halign = egui::Align::Center;
     }
+    inked(ctx, job).0
+}
+
+pub struct Spelled {
+    pub ink: ColorImage,
+    pub cuts: Vec<f32>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn spelled(ctx: &egui::Context, word: &str, font: egui::FontId, scale: f32, tracking: f32) -> Spelled {
+    let points = ctx.pixels_per_point();
+    let size = font.size * scale / points;
+    let mut job = egui::text::LayoutJob::simple_singleline(word.to_owned(), egui::FontId::new(size, font.family), Color32::WHITE);
+    for section in &mut job.sections {
+        section.format.extra_letter_spacing = tracking * size;
+    }
+    let (ink, cuts) = inked(ctx, job);
+    Spelled { ink, cuts }
+}
+
+fn inked(ctx: &egui::Context, job: egui::text::LayoutJob) -> (ColorImage, Vec<f32>) {
+    let points = ctx.pixels_per_point();
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
     let atlas = ctx.fonts(|fonts| fonts.image());
     let size = [
@@ -102,7 +124,13 @@ pub fn lettering(ctx: &egui::Context, text: &str, font: egui::FontId, scale: f32
             }
         }
     }
-    drawn
+    let cuts = galley
+        .rows
+        .iter()
+        .flat_map(|row| &row.glyphs)
+        .map(|glyph| (glyph.pos.x * points).max(0.0))
+        .collect();
+    (drawn, cuts)
 }
 
 pub fn words(ctx: &egui::Context, item: &Item, fonts: [egui::FontId; 2], scale: f32) -> Words {
