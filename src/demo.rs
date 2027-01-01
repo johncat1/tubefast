@@ -44,27 +44,63 @@ const WORDS: [&str; 14] = [
     "The tide will do the rest",
 ];
 
+const COVER: u32 = 544;
+const PHOTOS: [&[u8]; 3] = [
+    include_bytes!("../assets/scenes/afterglow.jpg"),
+    include_bytes!("../assets/scenes/harbour.jpg"),
+    include_bytes!("../assets/scenes/rain.jpg"),
+];
+const INKS: [[[f32; 3]; 3]; 8] = [
+    [[24.0, 30.0, 54.0], [176.0, 84.0, 78.0], [255.0, 214.0, 160.0]],
+    [[10.0, 32.0, 44.0], [48.0, 124.0, 132.0], [226.0, 236.0, 214.0]],
+    [[38.0, 20.0, 46.0], [150.0, 70.0, 118.0], [255.0, 196.0, 188.0]],
+    [[16.0, 22.0, 30.0], [92.0, 104.0, 122.0], [238.0, 234.0, 226.0]],
+    [[44.0, 24.0, 18.0], [198.0, 112.0, 52.0], [255.0, 226.0, 170.0]],
+    [[14.0, 20.0, 60.0], [74.0, 92.0, 186.0], [214.0, 222.0, 255.0]],
+    [[20.0, 34.0, 26.0], [98.0, 130.0, 84.0], [240.0, 236.0, 196.0]],
+    [[52.0, 14.0, 24.0], [190.0, 54.0, 56.0], [255.0, 206.0, 178.0]],
+];
+
+fn marked(mark: usize, x: f32, y: f32) -> f32 {
+    let away = ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt();
+    let edge = |inside: f32| (inside * COVER as f32).clamp(0.0, 1.0);
+    match mark {
+        0 => edge(0.27 - away),
+        1 => edge(0.006 - (away - 0.3).abs()),
+        2 => edge(0.3 - away) * edge(0.012 - ((y * 18.0).fract() - 0.5).abs() / 18.0),
+        3 => edge(0.2 - (x - 0.5).abs()) * edge(0.31 - (y - 0.5).abs()),
+        _ => 0.0,
+    }
+}
+
 fn cover(index: usize) -> Vec<u8> {
     let chance = |salt: usize| ((((index + 1) * 7919 + salt * 104_729) % 1009) as f32) / 1009.0;
-    let hue = |turn: f32| {
-        let wave = |offset: f32| 0.5 + 0.5 * ((turn + offset) * std::f32::consts::TAU).cos();
-        [wave(0.0), wave(0.33), wave(0.67)]
-    };
-    let (sky, sea, sun) = (hue(chance(1)), hue(chance(1) + 0.12 + 0.2 * chance(2)), hue(chance(1) + 0.45));
-    let (across, up, size) = (0.25 + 0.5 * chance(3), 0.25 + 0.35 * chance(4), 0.1 + 0.16 * chance(5));
-    let level = 0.5 + 0.25 * chance(6);
-    let picture = image::RgbImage::from_fn(544, 544, |x, y| {
-        let (x, y) = (x as f32 / 544.0, y as f32 / 544.0);
-        let ridge = level + 0.05 * ((x * (4.0 + 5.0 * chance(7)) + index as f32).sin() + 0.5 * (x * 17.0).sin());
-        let away = ((x - across).powi(2) + (y - up).powi(2)).sqrt();
-        let (ink, light) = if y > ridge {
-            (sea, 0.24 + 0.3 * (1.0 - y))
-        } else if away < size {
-            (sun, 0.95)
+    let photo = image::load_from_memory(PHOTOS[index % PHOTOS.len()]).unwrap_or_default();
+    let side = 360 + (560.0 * chance(2)) as u32;
+    let (across, down) = (
+        photo.width().saturating_sub(side) as f32,
+        photo.height().saturating_sub(side) as f32,
+    );
+    let photo = photo
+        .crop_imm((across * chance(3)) as u32, (down * (0.1 + 0.8 * chance(4))) as u32, side, side)
+        .resize_exact(COVER, COVER, image::imageops::FilterType::Triangle)
+        .into_luma8();
+    let (darkest, lightest) = photo
+        .iter()
+        .fold((255, 0), |(low, high), shade| (low.min(*shade), high.max(*shade)));
+    let (low, reach) = (f32::from(darkest), f32::from(lightest.saturating_sub(darkest)).max(1.0));
+    let inks = INKS[(index * 5 + index / 8) % INKS.len()];
+    let mark = index * 3 % 7;
+    let picture = image::RgbImage::from_fn(COVER, COVER, |x, y| {
+        let shade = ((f32::from(photo.get_pixel(x, y).0[0]) - low) / reach).powf(0.7);
+        let lifted = marked(mark, x as f32 / COVER as f32, y as f32 / COVER as f32);
+        let shade = shade + (0.86 - 0.4 * shade - shade) * lifted;
+        let (from, to, along) = if shade < 0.5 {
+            (inks[0], inks[1], shade * 2.0)
         } else {
-            (sky, 0.38 + 0.4 * y + 0.2 * (1.0 - away).max(0.0))
+            (inks[1], inks[2], shade * 2.0 - 1.0)
         };
-        image::Rgb(ink.map(|side| ((0.25 + 0.75 * side) * light * 255.0).clamp(0.0, 255.0) as u8))
+        image::Rgb([0, 1, 2].map(|part| (from[part] + (to[part] - from[part]) * along) as u8))
     });
     let mut bytes = Vec::new();
     let _ = image::DynamicImage::ImageRgb8(picture).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png);

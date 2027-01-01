@@ -1,56 +1,99 @@
-<p align="center"><img src="assets/icon.png" alt="Nightboat" width="96" height="96"></p>
+<p align="center"><img src="docs/banner.webp" alt="Nightboat. A calm, light YouTube Music player for Windows" width="100%"></p>
 
-<h1 align="center">Nightboat</h1>
+<p align="center">
+  <a href="https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe"><b>Download nightboat.exe</b></a>
+  &nbsp;·&nbsp; <a href="#what-it-does">What it does</a>
+  &nbsp;·&nbsp; <a href="#get-it">How to install</a>
+  &nbsp;·&nbsp; <a href="#questions">Questions</a>
+  &nbsp;·&nbsp; <a href="https://github.com/johncat1/nightboat/issues">Report a problem</a>
+</p>
 
-<p align="center">A calm, light YouTube Music player for Windows.<br>No browser inside, so it stays out of the way of your games.</p>
+Nightboat plays YouTube Music without a web browser inside it. It's a small Windows program written in Rust, with moving backgrounds, floating lyrics and almost no memory use while you're in a game.
 
-![Nightboat's Home in the Midnight style, with waves moving behind it](docs/home.png)
+![Home in the Night harbour style, with the harbour moving behind it](docs/harbour.webp)
 
-| | In use | Behind a fullscreen game | Minimized |
-|---|---|---|---|
-| Memory | about 23 MB | about 3 MB | about 3.5 MB |
+## How light is it?
 
-Measured on 1 January 2027 on a Windows 11 ARM64 test machine, with made-up songs in a 2304 × 1536 window. Yours will differ.
+| | Memory | Processor |
+|---|---|---|
+| **Open, with music and the moving background** | about 22 MB | about 5% |
+| **Behind a fullscreen window** | about 3 MB | 0% |
+| **Minimized** | about 3.5 MB | 0% |
+
+The download is one 28 MB file. These numbers were measured on 2 January 2027 on a Windows 11 ARM64 test machine with four cores, using made-up songs in a 2304 × 1536 window. Memory is what Task Manager shows. Yours will differ, and turning off the moving background brings the 5% down.
+
+## Four places to listen
+
+Each style has its own scene, which moves with the music and rests when you can't see it. The colours can follow the album cover.
+
+| | |
+|---|---|
+| ![Night harbour: a boat rocking under the moon, with a playlist open](docs/harbour-list.webp) | ![Midnight: soft ribbons of light, with the lyrics open](docs/midnight.webp) |
+| **Night harbour**, a boat rocking under the moon | **Midnight**, slow ribbons of light |
+| ![Rain room: raindrops sliding down a window, with Plugins open](docs/rain.webp) | ![Afterglow: a sunset over water, with the song and queue](docs/afterglow.webp) |
+| **Rain room**, drops sliding down a city window | **Afterglow**, the last light over the water |
+
+*The songs, artists and covers in these pictures are made up.*
+
+## Lyrics that float over your games
+
+![The five floating lyric styles: Neon, Glass, Bubble, Clean and Caption](docs/lyrics.webp)
+
+Five styles, in time with the song. Drag them anywhere and scroll to resize. Clicks go straight through to your game, and they never show up when you record or share your screen.
 
 ## What it does
 
-**Looks**
-- Four styles with moving backgrounds: Midnight, Rain room, Night harbour and Afterglow. They follow the music and stop when you can't see them
-- Accent colours from the album cover, the style or your own pick
-
-**Music**
+**Listening**
 - Search, artists, albums and playlists, plus your own Home and library if you sign in
-- A queue that is still there next time, smart shuffle and a radio when it runs out
-- DJ mode that mixes songs on the beat, a ten-band equalizer, slowed + reverb, nightcore and rain sounds
+- Smart shuffle, a radio when the queue runs out, and a queue that is still there next time
+- Timed lyrics, with extra searching for remixes and small artists, and translation if you add a DeepL key
 
-**Lyrics**
-- Timed lyrics that follow the song, with extra searching for remixes and small artists
-- Floating lyrics over your games, in five styles
+**Sound**
+- DJ mode that mixes one song into the next on the beat, or a plain crossfade
+- Ten-band equalizer that remembers a tune for each speaker or headphone
+- Slowed + reverb, nightcore, room reverb and a rain mixer
 
-**Games and hotspots**
-- Lets go of almost all its memory behind a fullscreen game
-- Data Saver that turns itself on when you're on a hotspot
-- Songs you've played replay without data, and playlists can be pinned offline
+**While you play or work**
+- Game mode that stops every animation when a game is in front
+- Smart volume that turns the music down while a video, game or call has sound
+- Mini-player, song pop-up, global hotkeys and Discord status
 
-**Privacy**
-- Songs play in a guest session that isn't linked to your Google account
-- The mini-player, floating lyrics and song pop-up stay out of recordings and screen shares
-- Your stats stay on your computer, and nothing is sent about you
+**On a hotspot**
+- Data Saver that turns itself on when you connect to one, and off again on Wi-Fi
+- Songs you've played replay without data, and playlists can be pinned for offline
+
+**Private by default**
+- Songs play in a guest session that is never linked to your Google account
+- Your sign-in is encrypted by Windows and only loads your own Home, playlists and library
+- Your listening stats stay on your computer. Nightboat sends nothing about you
 
 ## Get it
 
-Download **`nightboat.exe`** from [Releases](https://github.com/johncat1/nightboat/releases). It is for Windows on ARM, such as a Surface Laptop 7. Other kinds come later.
+1. Download [**nightboat.exe**](https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe). It is for **Windows on ARM**, such as a Surface Laptop 7. Intel and AMD come later.
+2. Put it in a folder of its own and open it. There is nothing to install.
+3. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. It says that because Nightboat isn't code signed.
 
-There is nothing to install. Put it in a folder of its own and open it. Nightboat isn't code signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. The SHA-256 of every download is in `SHA256SUMS.txt`, and Nightboat checks it before it updates itself.
+This is an early build, called a **Moonlight build**. To keep getting new ones inside the app, turn on **Moonlight builds** under Settings > Updates. Every update is checked against its SHA-256 before it is used, and you can check your download against `SHA256SUMS.txt` on the [release page](https://github.com/johncat1/nightboat/releases).
 
-To try new things early, turn on **Moonlight builds** under Settings > Updates.
+## Questions
 
-## Good to know
+**Do I have to sign in?**
+No. Search and play work signed out. Signing in adds your own Home, playlists and library.
 
-- **Nightboat is unofficial.** It isn't made, endorsed or sponsored by YouTube or Google. YouTube's terms don't provide for other players, so use it at your own risk. If that worries you, stay signed out.
-- **It can break** when YouTube changes something.
-- **Your data** is in `%APPDATA%\tubefast\data`. The folder kept its old name so nobody loses their library. If Nightboat crashes, the reason is in `crash.log` there.
-- **What it talks to:** YouTube, GitHub for updates and fixes, [lrclib.net](https://lrclib.net) for lyrics, DeepL if you turn on translation, and the Discord app on your computer if you turn that on.
+**Is it official?**
+No. Nightboat isn't made, endorsed or sponsored by YouTube or Google. YouTube's terms don't provide for other players, so use it at your own risk. If that worries you, stay signed out.
+
+**Will it stop working one day?**
+It can break when YouTube changes something. Small fixes reach the app by themselves, and bigger ones come as an update.
+
+**Will it run on my Intel or AMD computer?**
+There is no download for those yet, but you can [build it yourself](#build-it-yourself).
+
+**Where is my data?**
+In `%APPDATA%\tubefast\data`. The folder kept its old name so nobody loses their library. If Nightboat crashes, the reason is in `crash.log` there.
+
+**What does it connect to?**
+YouTube, GitHub for updates and fixes, [lrclib.net](https://lrclib.net) for lyrics, DeepL if you turn on translation, and the Discord app on your computer if you turn that on.
 
 ## Build it yourself
 
@@ -59,6 +102,8 @@ You need [Rust](https://rustup.rs) 1.95 or newer.
 ```sh
 cargo run --release
 ```
+
+Bug reports, ideas and fixes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says where to start. If you like Nightboat, a star helps other people find it.
 
 ## Where it came from
 
