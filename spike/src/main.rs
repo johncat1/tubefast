@@ -8,6 +8,7 @@ fn main() {
     let w = ui.as_weak(); let t = Timer::default(); let mut n = 0u32;
     let quick = std::env::args().any(|a| a == "--busy");
     t.start(TimerMode::Repeated, std::time::Duration::from_millis(if quick { 41 } else { 1000 }), move || { n += 1; let u = w.unwrap(); u.set_progress((n % 200) as f32 / 200.0); u.set_clock(format!("{}:{:02}", n / 60, n % 60).into());
+        if std::env::args().any(|a| a == "--back") { slint::Timer::single_shot(std::time::Duration::from_millis(300), softbuffer::hand_back); }
         #[cfg(windows)] if n == 12 && std::env::args().any(|a| a == "--trim") { unsafe { use windows_sys::Win32::System::Threading::*; SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX); } }
     });
     ui.run().unwrap();

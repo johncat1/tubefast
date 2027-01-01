@@ -29,7 +29,7 @@ jobs:
           $env:SLINT_SCALE_FACTOR = "1.5"
           ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label idle
           ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label busy -Arguments "--busy"
-          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label trimmed -Arguments "--trim"
+          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label handedback -Arguments "--back"
           $env:SLINT_SCALE_FACTOR = "0.5"
           ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label small
       - uses: actions/upload-artifact@v4
