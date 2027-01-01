@@ -8,10 +8,15 @@ Start-Sleep $Settle
 $app.Refresh()
 if ($app.HasExited) { "$Label exited with $($app.ExitCode)"; exit 1 }
 $cover = $null
-if ($State -eq "minimized") { [Native.Window]::ShowWindow($app.MainWindowHandle, 6) | Out-Null }
+$window = $app.MainWindowHandle
+if ($State -eq "minimized") { [Native.Window]::ShowWindow($window, 6) | Out-Null }
 if ($State -eq "covered") {
-  $form = 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.FormBorderStyle = "None"; $f.WindowState = "Maximized"; $f.TopMost = $true; $f.BackColor = "Black"; [Windows.Forms.Application]::Run($f)'
-  $cover = Start-Process pwsh -ArgumentList "-NoProfile", "-Command", $form -PassThru -WindowStyle Hidden
+  $cover = New-Object System.Windows.Forms.Form
+  $cover.FormBorderStyle = "None"
+  $cover.WindowState = "Maximized"
+  $cover.TopMost = $true
+  $cover.Show()
+  [System.Windows.Forms.Application]::DoEvents()
 }
 if ($State -ne "open") { Start-Sleep 20 }
 $app.Refresh()
@@ -22,15 +27,17 @@ $after = $app.TotalProcessorTime.TotalMilliseconds
 $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
 $private = (Get-Counter "\Process($name*)\Working Set - Private" -ErrorAction SilentlyContinue).CounterSamples | Select-Object -First 1
 $share = ($after - $before) / ($Seconds * 10)
+$shown = New-Object int[] 4
+[Native.Window]::GetClientRect($window, $shown) | Out-Null
+"WINDOW $($shown[2])x$($shown[3])"
 "MEASURED {0}, {1}: memory in Task Manager {2:N1} MB, whole working set {3:N1} MB, committed {4:N1} MB, CPU {5:N2}% of one core = {6:N3}% of the machine, {7} threads" -f $Label, $State, ($private.CookedValue / 1MB), ($app.WorkingSet64 / 1MB), ($app.PrivateMemorySize64 / 1MB), $share, ($share / [Environment]::ProcessorCount), $app.Threads.Count
 function Shoot([string]$Name) {
-  $app.Refresh()
   $area = New-Object int[] 4
-  [Native.Window]::GetClientRect($app.MainWindowHandle, $area) | Out-Null
+  [Native.Window]::GetClientRect($window, $area) | Out-Null
   $picture = New-Object System.Drawing.Bitmap $area[2], $area[3]
   $canvas = [System.Drawing.Graphics]::FromImage($picture)
   $paper = $canvas.GetHdc()
-  [Native.Window]::PrintWindow($app.MainWindowHandle, $paper, 3) | Out-Null
+  [Native.Window]::PrintWindow($window, $paper, 3) | Out-Null
   $canvas.ReleaseHdc($paper)
   $picture.Save("$PWD/shots/$Name.png")
   $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq "image/jpeg"
@@ -45,8 +52,8 @@ function Shoot([string]$Name) {
 }
 if ($Picture -and $State -eq "open") { Shoot $Label }
 if ($State -ne "open") {
-  if ($cover) { Stop-Process $cover -Force }
-  [Native.Window]::ShowWindow($app.MainWindowHandle, 9) | Out-Null
+  if ($cover) { $cover.Close(); [System.Windows.Forms.Application]::DoEvents() }
+  [Native.Window]::ShowWindow($window, 9) | Out-Null
   Start-Sleep -Milliseconds 700
   Shoot "$Label-back-from-$State"
 }

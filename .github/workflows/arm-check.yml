@@ -41,6 +41,7 @@ jobs:
       - name: Measure
         shell: pwsh
         run: |
+          ./.github/largest-screen.ps1
           $env:DRIFT_SIZE = "2304x1536"
           $env:DRIFT_SCALE = "1.5"
           $demo = "target/demo/release/tubefast.exe"

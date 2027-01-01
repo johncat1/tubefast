@@ -217,6 +217,9 @@ pub fn run(query: Option<String>, autoplay: bool, updated: bool) -> Result<(), s
     #[cfg(feature = "demo")]
     crate::demo::furnish(&mut app);
     let screen = Screen::new(&app)?;
+    if let Some(size) = first_size(&place, app.saved.ui_scale.unwrap_or(1.0)) {
+        screen.ui.window().set_size(size);
+    }
     let session = Rc::new(Session {
         app: RefCell::new(app),
         shelf,
@@ -244,16 +247,21 @@ pub fn run(query: Option<String>, autoplay: bool, updated: bool) -> Result<(), s
     Ok(())
 }
 
-fn dressed(attributes: winit::window::WindowAttributes, place: &Place) -> winit::window::WindowAttributes {
-    let mut attributes = attributes.with_maximized(place.maximized);
-    if let Some(size) = place.inner_size_points.filter(|size| size.x >= 600.0 && size.y >= 400.0) {
-        attributes = attributes.with_inner_size(dpi::LogicalSize::new(size.x, size.y));
-    }
+fn first_size(place: &Place, zoom: f32) -> Option<slint::WindowSize> {
     #[cfg(feature = "demo")]
     if let Some([width, height]) = crate::demo::window() {
-        return attributes
-            .with_maximized(false)
-            .with_inner_size(dpi::PhysicalSize::new(width, height));
+        return Some(slint::PhysicalSize::new(width, height).into());
+    }
+    let size = place.inner_size_points.filter(|size| size.x >= 600.0 && size.y >= 400.0)?;
+    Some(slint::LogicalSize::new(size.x * zoom, size.y * zoom).into())
+}
+
+fn dressed(attributes: winit::window::WindowAttributes, place: &Place) -> winit::window::WindowAttributes {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut attributes = attributes.with_maximized(place.maximized);
+    #[cfg(feature = "demo")]
+    if crate::demo::window().is_some() {
+        return attributes.with_maximized(false);
     }
     #[cfg(windows)]
     if let Some(at) = place.outer_position_pixels.filter(|_| place.fits(screens().into_iter())) {
@@ -618,6 +626,20 @@ mod tests {
         let place: Place = ron::from_str(old).unwrap();
         assert!(place.maximized && place.inner_size_points == Some(Spot { x: 1360.0, y: 860.0 }));
         assert_eq!(ron::ser::to_string(&place).unwrap(), old);
+    }
+
+    #[test]
+    fn the_window_opens_at_the_size_it_was_closed_with() {
+        let place = |x: f32, y: f32| Place {
+            inner_size_points: Some(Spot { x, y }),
+            ..Place::default()
+        };
+        let at = |zoom| match first_size(&place(1200.0, 800.0), zoom) {
+            Some(slint::WindowSize::Logical(size)) => (size.width, size.height),
+            _ => (0.0, 0.0),
+        };
+        assert_eq!((at(1.0), at(1.25)), ((1200.0, 800.0), (1500.0, 1000.0)));
+        assert!(first_size(&place(10.0, 10.0), 1.0).is_none() && first_size(&Place::default(), 1.0).is_none());
     }
 
     #[test]
