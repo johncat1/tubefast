@@ -2005,7 +2005,7 @@ impl App {
                 Event::Network(network) => {
                     self.network = network;
                     if self.follow_network() {
-                        self.tune();
+                        self.tune_with(playback);
                         self.notify(if self.saved.plugins.hotspot_saver {
                             "You're on a hotspot, so Data Saver is on"
                         } else {
@@ -4144,6 +4144,25 @@ mod tests {
         app.deliver(Event::Network(None));
         let Some(Load::Ready(page)) = app.pages.get(&route) else { panic!() };
         assert_eq!((page.songs().len(), page.partial), (2, false));
+    }
+
+    #[test]
+    fn a_hotspot_found_while_drift_opens_turns_data_saver_on_without_freezing() {
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut app = App::offline(Saved::default(), None);
+            app.saved.plugins.auto_saver = true;
+            app.saved.plugins.saver_followed = Some(false);
+            for metered in [true, false] {
+                app.deliver(Event::Network(Some(network::Network {
+                    name: "Phone".to_owned(),
+                    metered: Some(metered),
+                })));
+                let _ = done.send(app.saved.plugins.hotspot_saver);
+            }
+        });
+        let heard = || finished.recv_timeout(Duration::from_secs(20));
+        assert_eq!((heard(), heard()), (Ok(true), Ok(false)));
     }
 
     #[test]
