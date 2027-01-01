@@ -47,13 +47,17 @@ impl Area {
         }
     }
 
+    fn within(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        }
+    }
+
     fn without(self, cover: Self) -> impl Iterator<Item = Self> {
-        let shared = Self {
-            left: self.left.max(cover.left),
-            top: self.top.max(cover.top),
-            right: self.right.min(cover.right),
-            bottom: self.bottom.min(cover.bottom),
-        };
+        let shared = self.within(cover);
         let pieces = if shared.empty() {
             [Some(self), None, None, None]
         } else {
@@ -117,9 +121,10 @@ mod native {
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, GW_HWNDPREV, GWL_EXSTYLE,
-        GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MSG,
-        PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_TIMER, WS_EX_LAYERED,
-        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
+        MSG, PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, WINEVENT_OUTOFCONTEXT, WM_TIMER, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TRANSPARENT,
     };
     use windows_sys::core::GUID;
 
@@ -190,8 +195,24 @@ mod native {
         }
     }
 
+    fn every_screen() -> Area {
+        let [left, top, width, height] =
+            [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|what| unsafe { GetSystemMetrics(what) });
+        Area {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
     fn covered(window: HWND) -> bool {
-        let Some(area) = drawn_area(window) else { return false };
+        let Some(area) = drawn_area(window).map(|area| area.within(every_screen())) else {
+            return false;
+        };
+        if area.empty() {
+            return true;
+        }
         let above = |window: &HWND| Some(unsafe { GetWindow(*window, GW_HWNDPREV) }).filter(|next| !next.is_null());
         let windows = std::iter::successors(above(&window), above).take(MOST_WINDOWS);
         hidden_behind(area, windows.filter_map(solid_area))
@@ -308,7 +329,11 @@ mod native {
             assert!(covered(window));
             unsafe { DestroyWindow(cover) };
             assert!(!covered(window));
-            for left in [glass, window] {
+            let leaving = open(-100, 200, 0);
+            assert!(!covered(leaving));
+            let corner = open(-10, 300, 0);
+            assert!(covered(leaving));
+            for left in [glass, window, leaving, corner] {
                 unsafe { DestroyWindow(left) };
             }
         }

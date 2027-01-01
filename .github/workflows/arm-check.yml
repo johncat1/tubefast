@@ -41,7 +41,6 @@ jobs:
       - name: Measure
         shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "$_" }
           $env:DRIFT_SIZE = "2304x1536"
           $env:DRIFT_SCALE = "1.5"
           $demo = "target/demo/release/tubefast.exe"
