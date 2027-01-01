@@ -22,7 +22,7 @@ const UNREADABLE_STATE_PREFIX: &str = "unreadable-state-";
 const FILES_NOT_BACKED_UP: [&str; 2] = ["crash.log", "session.lock"];
 const FOLDERS_NOT_BACKED_UP: [&str; 2] = ["signin-profile", crate::cache::FOLDER];
 const PROGRAM: &str = if cfg!(target_arch = "aarch64") {
-    "nightboat-arm64.exe"
+    "nightboat.exe"
 } else {
     "nightboat-x64.exe"
 };

@@ -27,15 +27,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist/licenses | Out-Null
-          Copy-Item target/release/tubefast.exe dist/nightboat-arm64.exe
+          Copy-Item target/release/tubefast.exe dist/nightboat.exe
           Copy-Item README.md, LICENSE dist/
           Copy-Item assets/fonts/OFL-*.txt, assets/fonts/MIT-*.txt dist/licenses/
-          $hash = (Get-FileHash dist/nightboat-arm64.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  nightboat-arm64.exe" | Tee-Object dist/SHA256SUMS.txt
-          $about = (Get-Item dist/nightboat-arm64.exe).VersionInfo
+          $hash = (Get-FileHash dist/nightboat.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  nightboat.exe" | Tee-Object dist/SHA256SUMS.txt
+          $about = (Get-Item dist/nightboat.exe).VersionInfo
           "NAMED $($about.FileDescription), $($about.ProductName)"
           if ($about.FileDescription -ne "Nightboat") { exit 1 }
-          "SIZE {0:N1} MB" -f ((Get-Item dist/nightboat-arm64.exe).Length / 1MB)
+          "SIZE {0:N1} MB" -f ((Get-Item dist/nightboat.exe).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
           name: nightboat-slint-windows-arm64

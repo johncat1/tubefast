@@ -66,9 +66,11 @@ jobs:
           cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           cd dist
           echo "${cargo_version}-moonlight.${MOONLIGHT_NUMBER}" > version.txt
-          cp tubefast.exe nightboat-x64.exe
-          cp drift-arm64.exe nightboat-arm64.exe
-          programs="nightboat-arm64.exe nightboat-x64.exe drift-arm64.exe tubefast.exe"
+          programs="nightboat.exe"
+          if [ "$GH_REPO" = "johncat1/tubefast" ]; then
+            cp nightboat.exe drift-arm64.exe
+            programs="$programs drift-arm64.exe"
+          fi
           gzip -9 -k $programs
           sha256sum $programs > SHA256SUMS.txt
           title="Moonlight build ${MOONLIGHT_NUMBER}"
@@ -80,3 +82,6 @@ jobs:
           gh release upload moonlight $programs *.exe.gz --clobber
           gh release upload moonlight SHA256SUMS.txt --clobber
           gh release upload moonlight version.txt --clobber
+          gh release view moonlight --json assets --jq '.assets[].name' | while read -r published; do
+            [ -e "$published" ] || gh release delete-asset moonlight "$published" --yes
+          done

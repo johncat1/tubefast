@@ -39,10 +39,7 @@ Measured on 1 January 2027 on a Windows 11 ARM64 test machine, with made-up song
 
 ## Get it
 
-Download it from [Releases](https://github.com/johncat1/nightboat/releases):
-
-- **`nightboat-arm64.exe`** for Windows on ARM, such as a Surface Laptop 7
-- **`nightboat-x64.exe`** for Intel and AMD
+Download **`nightboat.exe`** from [Releases](https://github.com/johncat1/nightboat/releases). It is for Windows on ARM, such as a Surface Laptop 7. Other kinds come later.
 
 There is nothing to install. Put it in a folder of its own and open it. Nightboat isn't code signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. The SHA-256 of every download is in `SHA256SUMS.txt`, and Nightboat checks it before it updates itself.
 

@@ -15,60 +15,6 @@ env:
   TUBEFAST_MOONLIGHT_NUMBER: ${{ inputs.moonlight_number }}
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          rustup toolchain install 1.95 --profile minimal
-          rustup default 1.95
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path dist/licenses | Out-Null
-          Copy-Item target/release/tubefast.exe, README.md, LICENSE dist/
-          Copy-Item assets/fonts/OFL-*.txt dist/licenses/
-          Compress-Archive -Path dist/* -DestinationPath tubefast-windows-x64.zip
-          Copy-Item target/release/tubefast.exe tubefast.exe
-      - name: Write the Scoop manifest
-        if: inputs.beta_number == '' && inputs.moonlight_number == ''
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          $hash = (Get-FileHash tubefast-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
-          $manifest = @"
-          {
-              "version": "$version",
-              "description": "YouTube Music, native and fast. A lightweight desktop client with no browser engine.",
-              "homepage": "https://github.com/${{ github.repository }}",
-              "license": "MIT",
-              "architecture": {
-                  "64bit": {
-                      "url": "https://github.com/${{ github.repository }}/releases/download/v$version/tubefast-windows-x64.zip",
-                      "hash": "$hash"
-                  }
-              },
-              "bin": "tubefast.exe",
-              "shortcuts": [["tubefast.exe", "Tubefast"]]
-          }
-          "@
-          [System.IO.File]::WriteAllText("$PWD/tubefast.json", $manifest + "`n")
-      - uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            tubefast-windows-x64.zip
-            tubefast.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: |
-            tubefast-windows-x64.zip
-            tubefast.exe
-            tubefast.json
-
   windows-arm64:
     runs-on: windows-latest
     steps:
@@ -82,14 +28,11 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item target/aarch64-pc-windows-msvc/release/tubefast.exe drift-arm64.exe
-          Copy-Item drift-arm64.exe tubefast-arm64.exe
+          Copy-Item target/aarch64-pc-windows-msvc/release/tubefast.exe nightboat.exe
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: drift-arm64.exe
+          subject-path: nightboat.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-arm64
-          path: |
-            drift-arm64.exe
-            tubefast-arm64.exe
+          path: nightboat.exe
