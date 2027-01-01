@@ -225,8 +225,9 @@ mod native {
     fn look() {
         WATCHER.with_borrow_mut(|watcher| unsafe {
             let window = watcher.window;
-            let elsewhere = GetForegroundWindow() != window && IsWindowVisible(window) != 0 && IsIconic(window) == 0 && !cloaked(window);
-            let watchful = elsewhere && MOVING.load(Relaxed);
+            let behind = GetForegroundWindow() != window;
+            let elsewhere = behind && IsWindowVisible(window) != 0 && IsIconic(window) == 0 && !cloaked(window);
+            let watchful = behind && MOVING.load(Relaxed);
             if watchful && watcher.timer == 0 {
                 watcher.timer = SetTimer(null_mut(), 0, LOOK_AGAIN_MS, None);
             } else if !watchful && watcher.timer != 0 {
