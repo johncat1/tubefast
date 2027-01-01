@@ -1,6 +1,6 @@
 use crate::app::{App, Glance, Start, Wish};
 use crate::keep::Shelf;
-use crate::screen::{MainWindow, Screen};
+use crate::screen::Screen;
 use crate::telemetry::Telemetry;
 use crate::tray::{self, Closing};
 use crate::wake;
