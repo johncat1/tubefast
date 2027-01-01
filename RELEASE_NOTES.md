@@ -1,1 +1,1 @@
-- New switch in Settings > Updates: Midnight builds. Turn it on to get test versions inside Drift, and off to go back to normal
+- New switch in Settings > Updates: Moonlight builds. Turn it on to get test versions inside Drift, and off to go back to normal

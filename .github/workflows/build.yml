@@ -6,13 +6,13 @@ on:
       beta_number:
         type: string
         default: ""
-      midnight_number:
+      moonlight_number:
         type: string
         default: ""
 
 env:
   TUBEFAST_BETA_NUMBER: ${{ inputs.beta_number }}
-  TUBEFAST_MIDNIGHT_NUMBER: ${{ inputs.midnight_number }}
+  TUBEFAST_MOONLIGHT_NUMBER: ${{ inputs.moonlight_number }}
 
 jobs:
   windows:
@@ -34,7 +34,7 @@ jobs:
           Compress-Archive -Path dist/* -DestinationPath tubefast-windows-x64.zip
           Copy-Item target/release/tubefast.exe tubefast.exe
       - name: Write the Scoop manifest
-        if: inputs.beta_number == '' && inputs.midnight_number == ''
+        if: inputs.beta_number == '' && inputs.moonlight_number == ''
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")

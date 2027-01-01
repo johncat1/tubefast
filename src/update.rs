@@ -10,8 +10,8 @@ const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/downloa
 const BETA_TAG: &str = "beta";
 const BETA_MANIFEST: &str = "version.txt";
 const BETA_MARKER: &str = "-beta.";
-const MIDNIGHT_TAG: &str = "midnight";
-const MIDNIGHT_MARKER: &str = "-midnight.";
+const MOONLIGHT_TAG: &str = "moonlight";
+const MOONLIGHT_MARKER: &str = "-moonlight.";
 const STABLE_TAG_MARKER: &str = "/tag/v";
 const BACKUP_PREFIX: &str = "backup-";
 const BACKUPS_KEPT: usize = 3;
@@ -43,7 +43,7 @@ struct Version {
 }
 
 fn parse_version(text: &str) -> Option<Version> {
-    let marked = [(1, BETA_MARKER), (2, MIDNIGHT_MARKER)]
+    let marked = [(1, BETA_MARKER), (2, MOONLIGHT_MARKER)]
         .into_iter()
         .find_map(|(lane, marker)| text.split_once(marker).map(|(base, number)| (base, lane, number)));
     let (base, lane, number) = match marked {
@@ -59,13 +59,13 @@ pub fn is_beta(version: &str) -> bool {
     version.contains(BETA_MARKER)
 }
 
-pub fn is_midnight(version: &str) -> bool {
-    version.contains(MIDNIGHT_MARKER)
+pub fn is_moonlight(version: &str) -> bool {
+    version.contains(MOONLIGHT_MARKER)
 }
 
 pub fn title(version: &str) -> String {
-    match version.split_once(MIDNIGHT_MARKER) {
-        Some((_, number)) => format!("Midnight build {number}"),
+    match version.split_once(MOONLIGHT_MARKER) {
+        Some((_, number)) => format!("Moonlight build {number}"),
         None => format!("{} {version}", crate::APP_NAME),
     }
 }
@@ -116,19 +116,22 @@ fn weigh(current: &str, offers: Vec<String>) -> Found {
 #[derive(Clone, Copy)]
 pub struct Lanes {
     pub beta: bool,
-    pub midnight: bool,
+    pub moonlight: bool,
 }
 
 pub fn latest(agent: &ureq::Agent, lanes: Lanes, current: &str) -> Found {
     let stable = stable_version(agent);
     let beta = lanes.beta.then(|| rolling_version(agent, BETA_TAG, is_beta)).flatten();
-    let midnight = lanes.midnight.then(|| rolling_version(agent, MIDNIGHT_TAG, is_midnight)).flatten();
-    weigh(current, [stable, beta, midnight].into_iter().flatten().collect())
+    let moonlight = lanes
+        .moonlight
+        .then(|| rolling_version(agent, MOONLIGHT_TAG, is_moonlight))
+        .flatten();
+    weigh(current, [stable, beta, moonlight].into_iter().flatten().collect())
 }
 
 fn release_folder(version: &str) -> String {
-    if is_midnight(version) {
-        format!("{DOWNLOADS}/{MIDNIGHT_TAG}")
+    if is_moonlight(version) {
+        format!("{DOWNLOADS}/{MOONLIGHT_TAG}")
     } else if is_beta(version) {
         format!("{DOWNLOADS}/{BETA_TAG}")
     } else {
@@ -426,7 +429,7 @@ pub fn downgrade_to_stable(agent: &ureq::Agent, live_state: &[u8], from_version:
     install(agent, &version)
 }
 
-pub fn leave_midnight(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
+pub fn leave_moonlight(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
     let storage = eframe::storage_dir(crate::app_id()).ok_or("there is no folder to back your data up in")?;
     let version = normal_version(agent).ok_or("the normal version could not be found. Check your internet and try again")?;
     back_up_into(&storage, live_state, from_version, now_seconds())?;
@@ -643,16 +646,16 @@ mod tests {
     }
 
     #[test]
-    fn a_midnight_build_beats_normal_ones_until_the_next_release() {
+    fn a_moonlight_build_beats_normal_ones_until_the_next_release() {
         let order = |older: &str, newer: &str| parse_version(older).unwrap() < parse_version(newer).unwrap();
-        assert!(order("0.28.2-beta.24", "0.28.2-midnight.1"));
-        assert!(order("0.28.2-midnight.9", "0.28.2-midnight.10"));
-        assert!(order("0.28.2-midnight.10", "0.29.0-beta.25"));
-        assert!(order("0.28.2-midnight.10", "0.29.0"));
-        assert!(parse_version("0.28.2-midnight.0").is_none());
-        assert!(is_midnight("0.28.2-midnight.4") && !is_beta("0.28.2-midnight.4"));
-        assert!(release_folder("0.28.2-midnight.4").ends_with("/releases/download/midnight"));
-        assert_eq!(title("0.28.2-midnight.4"), "Midnight build 4");
+        assert!(order("0.28.2-beta.24", "0.28.2-moonlight.1"));
+        assert!(order("0.28.2-moonlight.9", "0.28.2-moonlight.10"));
+        assert!(order("0.28.2-moonlight.10", "0.29.0-beta.25"));
+        assert!(order("0.28.2-moonlight.10", "0.29.0"));
+        assert!(parse_version("0.28.2-moonlight.0").is_none());
+        assert!(is_moonlight("0.28.2-moonlight.4") && !is_beta("0.28.2-moonlight.4"));
+        assert!(release_folder("0.28.2-moonlight.4").ends_with("/releases/download/moonlight"));
+        assert_eq!(title("0.28.2-moonlight.4"), "Moonlight build 4");
         let normal = ["0.28.2-beta.24", "0.28.1"].map(str::to_owned);
         assert_eq!(newest(normal).as_deref(), Some("0.28.2-beta.24"));
     }

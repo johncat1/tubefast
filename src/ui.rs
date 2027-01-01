@@ -3728,8 +3728,8 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         if betas && switch_row(ui, size, icon::FLASK, "Beta updates", app.saved.beta_updates) {
             out.push(Action::BetaUpdates(!app.saved.beta_updates));
         }
-        if switch_row(ui, size, icon::MOON, "Midnight builds: try new things early", app.saved.midnight) {
-            out.push(Action::Midnight(!app.saved.midnight));
+        if switch_row(ui, size, icon::MOON, "Moonlight builds: try new things early", app.saved.moonlight) {
+            out.push(Action::Moonlight(!app.saved.moonlight));
         }
         if app.beta_choice() {
             let (row, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -3756,7 +3756,7 @@ fn updates_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     });
     let text = if app.beta_choice() {
         "Staying waits for the next stable release. Going back installs the latest stable now, after backing up your data.".to_owned()
-    } else if app.saved.midnight {
+    } else if app.saved.moonlight {
         "These are test versions, so expect a bug now and then. Turn them off to go back to normal Drift.".to_owned()
     } else if app.saved.auto_update && app.saved.plugins.hotspot_saver {
         "Data Saver is on, so new versions wait for your click before they download.".to_owned()
