@@ -1,6 +1,6 @@
 import { Ink, Motion, Size, Covers, Press, Keys, Hint } from "theme.slint";
 import { Icon } from "icons.slint";
-import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller, Keycap, Slider, Switch } from "parts.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller, Keycap, Slider, Switch, Sheet } from "parts.slint";
 
 export struct SideRow {
     kind: int,
@@ -255,7 +255,7 @@ component SideView inherits Rectangle {
     }
 }
 
-export component Sidebar inherits Rectangle {
+export component Sidebar inherits Sheet {
     property <bool> rail: Side.collapsed;
     property <length> pad: 12px;
     VerticalLayout {
@@ -788,30 +788,84 @@ export component QueueList inherits Scroller {
     }
 }
 
-export component QueuePanel inherits Rectangle {
-    border-radius: Size.radius;
-    background: Ink.painted ? Ink.sheet.with-alpha(0.72) : Ink.sheet;
+component NowCard inherits Rectangle {
+    in property <length> side;
+    property <bool> roomy: root.side > 140px;
+    height: root.roomy ? root.side + 66px : root.side;
+    Cover {
+        x: 0;
+        y: 0;
+        width: root.side;
+        height: root.side;
+        corner: root.roomy ? 14px : 10px;
+        url: Now.cover;
+        symbol: Icon.vinyl-record;
+        Rectangle {
+            background: #000000.with-alpha(open.lit ? 0.34 : 0);
+            animate background { duration: Motion.quick; }
+            if open.lit: Glyph { text: Icon.caret-up; font-size: 28px; }
+        }
+        open := Touch {
+            name: "Now playing";
+            ring-radius: 12px;
+            chosen => { Press.act("expand", ""); }
+        }
+    }
+    VerticalLayout {
+        x: root.roomy ? 2px : root.side + 16px;
+        y: root.roomy ? root.side + 14px : 0px;
+        width: root.width - self.x - (root.roomy ? 44px : 0px);
+        height: root.roomy ? 46px : root.side;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: Now.title;
+            font-size: 18px;
+            font-weight: 600;
+            letter-spacing: -0.2px;
+            wrap: root.roomy ? no-wrap : word-wrap;
+            max-lines: root.roomy ? 1 : 2;
+            overflow: elide;
+            color: Ink.text;
+        }
+        Words {
+            text: Now.credit;
+            font-size: 14px;
+            color: who.has-hover ? Ink.text : Ink.soft;
+            who := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Now.credit-menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+    if root.roomy: IconButton {
+        x: root.width - 40px;
+        y: root.side + 18px;
+        icon: Icon.heart;
+        filled: Now.liked;
+        ink: Now.liked ? Ink.accent : Ink.soft;
+        hint: Now.liked ? "Remove from Liked songs" : "Add to Liked songs";
+        clicked => { Press.act("like", ""); }
+    }
+}
+
+export component QueuePanel inherits Sheet {
     clip: true;
     VerticalLayout {
-        padding-top: 18px;
+        padding-top: 12px;
         HorizontalLayout {
             padding-left: 20px;
             padding-right: 12px;
             height: 38px;
             VerticalLayout {
                 alignment: center;
-                Words {
-                    text: "Queue";
-                    font-size: 19px;
-                    font-weight: 600;
-                }
-            }
-            Words {
-                text: Queue.summary;
-                font-size: 12.5px;
-                color: Ink.faint;
-                horizontal-alignment: right;
                 horizontal-stretch: 1;
+                Words {
+                    text: "Now playing";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Ink.soft;
+                }
             }
             IconButton {
                 icon: Icon.caret-line-right;
@@ -820,7 +874,34 @@ export component QueuePanel inherits Rectangle {
                 clicked => { Press.act("queue", ""); }
             }
         }
-        Rectangle { height: 10px; }
+        Rectangle { height: 8px; }
+        if Queue.count > 0: Rectangle {
+            height: card.height;
+            card := NowCard {
+                x: 20px;
+                width: parent.width - 40px;
+                side: root.height > 720px ? root.width - 40px : 84px;
+            }
+        }
+        if Queue.count > 0: HorizontalLayout {
+            height: 46px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 10px;
+            Words {
+                text: "Up next";
+                font-size: 15px;
+                font-weight: 600;
+                color: Ink.soft;
+                horizontal-stretch: 1;
+            }
+            Words {
+                text: Queue.summary;
+                font-size: 12.5px;
+                color: Ink.faint;
+                horizontal-alignment: right;
+            }
+        }
         if Queue.count > 0: QueueList { vertical-stretch: 1; }
         if Queue.count == 0: VerticalLayout {
             vertical-stretch: 1;
@@ -852,18 +933,21 @@ export component Waterline inherits Rectangle {
     property <float> shown: root.aim >= 0 && zone.pressed ? root.aim : Now.played;
     height: 18px;
     Rectangle {
-        height: root.lit ? 4px : 2px;
+        height: root.lit ? 5px : 3px;
+        border-radius: self.height / 2;
         background: Ink.text.with-alpha(0.13);
         animate height { duration: Motion.quick; }
         Rectangle {
             x: 0;
             width: parent.width * clamp(Now.buffered, 0, 1);
+            border-radius: self.height / 2;
             background: Ink.text.with-alpha(0.13);
         }
         Rectangle {
             x: 0;
             width: round(parent.width * clamp(root.shown, 0, 1) / 1phx) * 1phx;
-            background: Ink.accent;
+            border-radius: self.height / 2;
+            background: @linear-gradient(90deg, Ink.tide, Ink.accent);
         }
     }
     if root.lit: Rectangle {
@@ -929,20 +1013,24 @@ export component Waterline inherits Rectangle {
 
 export component PlayerBar inherits Rectangle {
     property <length> middle: root.width / 2;
-    property <length> mid: 52px;
-    height: Size.bar;
-    Rectangle { background: Ink.base.with-alpha(Ink.painted ? 0.8 : 1); y: 9px; height: root.height - 9px; }
+    property <length> mid: root.height / 2 + 4px;
+    Rectangle {
+        border-radius: Size.radius + 2px;
+        background: Ink.glass;
+        border-width: 1px;
+        border-color: Ink.rim;
+    }
     TouchArea {
         enabled: Now.any;
         clicked => { Press.act("expand", ""); }
     }
-    Waterline { x: 0; y: 0; width: root.width; }
+    Waterline { x: 20px; y: 0px; width: root.width - 40px; }
     Cover {
-        x: 20px;
+        x: 18px;
         y: root.mid - 27px;
         width: 54px;
         height: 54px;
-        corner: 8px;
+        corner: 10px;
         url: Now.cover;
         symbol: Icon.vinyl-record;
         if Now.any: Rectangle {

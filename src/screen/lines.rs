@@ -8,16 +8,18 @@ use crate::ytm::{Item, Layout, Page, Section};
 use std::collections::HashSet;
 
 pub const ROW: f32 = 56.0;
-const TILE_LEAST: f32 = 172.0;
-const TILE_GAP: f32 = 20.0;
+const TILE_LEAST: f32 = 158.0;
+const TILE_GAP: f32 = 24.0;
 const TILE_WORDS: f32 = 54.0;
-const CHIP_LEAST: f32 = 320.0;
-const CHIP_GAP: f32 = 12.0;
-const CHIP_ROWS: usize = 3;
+const CHIP_LEAST: f32 = 270.0;
+const CHIP_GAP: f32 = 14.0;
+const CHIP_ROWS: usize = 2;
 const CHIP: f32 = 68.0;
 const HERO: f32 = 216.0;
 const HEADING: f32 = 42.0;
-const LARGE_HEADING: f32 = 52.0;
+const NAMED_HEADING: f32 = 54.0;
+const LARGE_HEADING: f32 = 60.0;
+const LIKENESS: &str = "More like ";
 const FOOT: f32 = 48.0;
 const GHOST_ROWS: usize = 8;
 
@@ -202,6 +204,7 @@ fn chips(plan: &mut Plan, width: f32, section: usize, from: usize, count: usize)
             numbered: false,
         };
         plan.add(LineKind::Chips, CHIP, (across, CHIP_GAP), what);
+        plan.space(CHIP_GAP);
     }
 }
 
@@ -243,7 +246,7 @@ fn remote_page(app: &App, width: f32, opened: &Opened, plan: &mut Plan) {
     for (index, part) in page.sections.iter().enumerate() {
         plan.space(match (index == 0 && page.header.is_none(), *route == Route::Home) {
             (true, _) => 0.0,
-            (false, true) => 30.0,
+            (false, true) => 34.0,
             _ => 26.0,
         });
         section(app, width, opened, plan, page, index, part);
@@ -260,7 +263,9 @@ fn section(app: &App, width: f32, opened: &Opened, plan: &mut Plan, page: &Page,
     let single = matches!(route, Route::Home | Route::Search(_));
     let fetchable = page.header.as_ref().is_some_and(|header| header.is_artist);
     let count = part.items.len();
+    let quick = part.layout == Layout::Compact && (!home || index == 0);
     let visible = match part.layout {
+        Layout::Compact if !quick => columns(width, TILE_LEAST, TILE_GAP).0,
         Layout::Cards => columns(width, TILE_LEAST, TILE_GAP).0,
         Layout::Compact => columns(width, CHIP_LEAST, CHIP_GAP).0 * CHIP_ROWS,
         Layout::Tracks | Layout::Top => part.brief.unwrap_or(usize::MAX),
@@ -273,9 +278,14 @@ fn section(app: &App, width: f32, opened: &Opened, plan: &mut Plan, page: &Page,
     let open = opened.0.contains(&(route.clone(), index));
     let busy = app.fetching_all.contains(&(route.clone(), index));
     if !part.title.is_empty() || foldable {
+        let (kicker, title) = match part.title.strip_prefix(LIKENESS) {
+            Some(name) if home => (LIKENESS.trim_end(), name),
+            _ => ("", part.title.as_str()),
+        };
         let what = What::Heading {
             section: index,
-            title: part.title.clone(),
+            title: title.to_owned(),
+            kicker,
             action: match (foldable, open) {
                 (false, _) => "",
                 (true, true) => "Show less",
@@ -284,9 +294,13 @@ fn section(app: &App, width: f32, opened: &Opened, plan: &mut Plan, page: &Page,
             busy,
             large: home && index == 0,
         };
-        let height = if home && index == 0 { LARGE_HEADING } else { HEADING };
+        let height = match kicker {
+            _ if home && index == 0 => LARGE_HEADING,
+            "" => HEADING,
+            _ => NAMED_HEADING,
+        };
         plan.add(LineKind::Heading, height, (1, 0.0), what);
-        plan.space(8.0);
+        plan.space(if home { 14.0 } else { 8.0 });
     }
     let shown = if open { rest } else { rest.min(visible) };
     if skip == 1 {
@@ -301,7 +315,8 @@ fn section(app: &App, width: f32, opened: &Opened, plan: &mut Plan, page: &Page,
     }
     match part.layout {
         Layout::Cards => tiles(plan, width, index, skip, shown),
-        Layout::Compact => chips(plan, width, index, skip, shown),
+        Layout::Compact if quick => chips(plan, width, index, skip, shown),
+        Layout::Compact => tiles(plan, width, index, skip, shown),
         Layout::Tracks | Layout::Top => {
             let header = page.header.as_ref();
             let numbered = part.layout == Layout::Tracks

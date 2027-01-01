@@ -151,6 +151,17 @@ impl Controls {
         self.watched.load(Relaxed) || self.mini_watched.load(Relaxed)
     }
 
+    #[cfg(feature = "demo")]
+    pub fn pretend(&self, time: f32) {
+        let beat = 1.0 - (time * 1.6).fract();
+        for (at, slot) in self.bands.iter().enumerate() {
+            let along = at as f32 / BANDS as f32;
+            let wave = 0.5 + 0.5 * (at as f32 * 1.7 + time * (2.0 + along * 5.0)).sin();
+            let level = (1.0 - along * 0.75) * (0.25 + 0.45 * wave + 0.4 * beat * (1.0 - along));
+            slot.store(level.clamp(0.0, 1.0).to_bits(), Relaxed);
+        }
+    }
+
     pub fn bands(&self) -> [f32; BANDS] {
         std::array::from_fn(|band| f32::from_bits(self.bands[band].load(Relaxed)))
     }

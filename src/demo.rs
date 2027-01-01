@@ -2,7 +2,7 @@ use crate::app::{Action, App, Route};
 use crate::ytm::{Item, Layout, Lyrics, Page, Section};
 use std::time::Duration;
 
-const SONGS: [(&str, &str, &str, &str); 18] = [
+const SONGS: [(&str, &str, &str, &str); 22] = [
     ("Harbour Lights", "Mira Vale", "Small Hours", "3:34"),
     ("Slow Tide", "Paper Lanterns", "Undertow", "4:02"),
     ("Moth Season", "Oren Falk", "Porch Light", "2:58"),
@@ -21,6 +21,10 @@ const SONGS: [(&str, &str, &str, &str); 18] = [
     ("Paper Boats", "Hollow Pines", "Timberline", "3:29"),
     ("Cedar Street", "North Of Here", "Long Way Round", "4:07"),
     ("Warm Static", "Kestrel", "Coastal Radio", "3:56"),
+    ("夜の港 - 灯りの歌", "波音リサ", "夜の港", "3:12"),
+    ("𝓛𝓸𝓿𝓮 𝓶𝓮 𝓼𝓵𝓸𝔀𝓵𝔂 ♡ (slowed)", "ℌ𝔬𝔩𝔩𝔬𝔴", "Ｌｏｗ　Ｔｉｄｅ", "2:39"),
+    ("밤의 창문", "하늘 정원", "비 오는 날", "3:44"),
+    ("ليل هادئ | Тихая ночь", "Утка", "Тихая ночь", "4:20"),
 ];
 
 const WORDS: [&str; 14] = [
@@ -124,9 +128,10 @@ pub fn furnish(app: &mut App) {
     let home = Page {
         sections: vec![
             part("Listen again", Layout::Compact, songs(0, 9)),
+            part("More like Night Ferry", Layout::Compact, songs(14, 15)),
             part("Made for tonight", Layout::Cards, (3..15).map(album).collect()),
+            part("More like 夜の港 - 灯りの歌", Layout::Compact, songs(4, 15)),
             part("New this week", Layout::Cards, songs(6, 12)),
-            part("Long songs for late trains", Layout::Compact, songs(4, 12)),
         ],
         ..Page::default()
     };
@@ -155,6 +160,7 @@ pub fn furnish(app: &mut App) {
     app.saved.recent = songs(1, 30);
     app.saved.pinned = (0..9).map(album).collect();
     app.saved.queue_open = true;
+    app.saved.plugins.visualizer = true;
     let lines = WORDS
         .iter()
         .enumerate()
@@ -184,10 +190,11 @@ pub fn furnish(app: &mut App) {
     for (at, times) in [(3, 31), (4, 24), (0, 19), (8, 12), (11, 9), (6, 7), (1, 4)] {
         app.diary.play_for_tests(&song(at), times);
     }
-    let status = app.player.clone();
+    let (status, effects) = (app.player.clone(), app.effects.clone());
     let _ = std::thread::Builder::new().name("demo".into()).spawn(move || {
         for tenth in 0..u64::MAX {
             status.pretend((61_000 + tenth * 100) % 201_000, 201_000);
+            effects.pretend(tenth as f32 / 10.0);
             std::thread::sleep(Duration::from_millis(100));
         }
     });

@@ -14,7 +14,7 @@ const GREY_BELOW: f32 = 0.16;
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub name: &'static str,
-    pub scene: Option<Scene>,
+    pub scene: Scene,
     pub base: Color32,
     pub panel: Color32,
     pub raised: Color32,
@@ -22,12 +22,15 @@ pub struct Theme {
     pub accent: Color32,
     pub tide: Color32,
     pub on_accent: Color32,
+    pub glow: Color32,
+    pub veil: f32,
+    pub dusk: f32,
 }
 
 pub const THEMES: [Theme; 4] = [
     Theme {
         name: "Rain room",
-        scene: Some(Scene::Rain),
+        scene: Scene::Rain,
         base: rgb(0x14151B),
         panel: rgb(0x1B1A1E),
         raised: rgb(0x2C2826),
@@ -35,10 +38,13 @@ pub const THEMES: [Theme; 4] = [
         accent: rgb(0xEDCB96),
         tide: rgb(0xE6BE86),
         on_accent: rgb(0x2A2018),
+        glow: rgb(0x3A3550),
+        veil: 0.36,
+        dusk: 0.42,
     },
     Theme {
         name: "Midnight",
-        scene: None,
+        scene: Scene::Midnight,
         base: rgb(0x0F0C1F),
         panel: rgb(0x181430),
         raised: rgb(0x292248),
@@ -46,10 +52,13 @@ pub const THEMES: [Theme; 4] = [
         accent: rgb(0xB0A0FF),
         tide: rgb(0x7FD8F2),
         on_accent: rgb(0x15102E),
+        glow: rgb(0x24567C),
+        veil: 0.34,
+        dusk: 0.0,
     },
     Theme {
         name: "Night harbour",
-        scene: Some(Scene::Harbour),
+        scene: Scene::Harbour,
         base: rgb(0x0B151D),
         panel: rgb(0x101D27),
         raised: rgb(0x1D2D38),
@@ -57,10 +66,13 @@ pub const THEMES: [Theme; 4] = [
         accent: rgb(0xF1DDB4),
         tide: rgb(0xEBD09E),
         on_accent: rgb(0x1D232A),
+        glow: rgb(0x24445A),
+        veil: 0.34,
+        dusk: 0.34,
     },
     Theme {
         name: "Afterglow",
-        scene: Some(Scene::Afterglow),
+        scene: Scene::Afterglow,
         base: rgb(0x1E1416),
         panel: rgb(0x241819),
         raised: rgb(0x382726),
@@ -68,6 +80,9 @@ pub const THEMES: [Theme; 4] = [
         accent: rgb(0xFFD9A8),
         tide: rgb(0xF7C48C),
         on_accent: rgb(0x40241E),
+        glow: rgb(0x70404A),
+        veil: 0.4,
+        dusk: 0.5,
     },
 ];
 

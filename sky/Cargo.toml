@@ -1,0 +1,12 @@
+[package]
+name = "sky"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

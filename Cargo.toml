@@ -23,7 +23,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ron = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
+sky = { path = "sky" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030", "unstable-fontique-012"] }
 softbuffer = { version = "0.4.8", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mkv"] }
 ureq = { version = "2", features = ["json"] }
@@ -68,6 +69,12 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.release.package.sky]
+opt-level = 3
+
+[profile.release.package.softbuffer]
+opt-level = 3
 
 [profile.release.package.opus-decoder]
 opt-level = 3

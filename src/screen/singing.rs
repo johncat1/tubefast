@@ -1,17 +1,10 @@
 use super::{LyricLine, Lyrics, MainWindow, Stage, tone};
 use crate::app::{App, Translation, Words};
-use crate::effects::BANDS;
 use crate::ytm;
 use egui::Color32;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-const SHOWN_BANDS: usize = 42;
-pub const BAND_FRAME: Duration = Duration::from_millis(50);
-const RISE: f32 = 22.0;
-const FALL: f32 = 7.0;
-const LEVELS: f32 = 64.0;
+use std::time::Duration;
 
 #[derive(Default)]
 struct Shown {
@@ -24,9 +17,6 @@ struct Shown {
 
 pub struct Singing {
     lines: Rc<VecModel<LyricLine>>,
-    bands: Rc<VecModel<f32>>,
-    levels: [f32; BANDS],
-    stepped: Option<Instant>,
     shown: Shown,
 }
 
@@ -53,13 +43,9 @@ impl Singing {
     pub fn new(ui: &MainWindow) -> Self {
         let singing = Self {
             lines: Rc::default(),
-            bands: Rc::new(VecModel::from(vec![0.0; SHOWN_BANDS])),
-            levels: [0.0; BANDS],
-            stepped: None,
             shown: Shown::default(),
         };
         ui.global::<Lyrics>().set_lines(ModelRc::from(singing.lines.clone()));
-        ui.global::<Stage>().set_bands(ModelRc::from(singing.bands.clone()));
         singing
     }
 
@@ -70,7 +56,6 @@ impl Singing {
 
     pub fn refresh(&mut self, app: &App, ui: &MainWindow) {
         light(app, ui);
-        ui.global::<Stage>().set_bands_shown(app.saved.plugins.visualizer && !app.gaming());
         if app.saved.lyrics_open {
             self.show_lyrics(app, ui);
         } else if self.shown.count > 0 {
@@ -165,34 +150,6 @@ impl Singing {
         let Some((_, Words::Ready(lyrics))) = &app.lyrics else { return };
         let current = sung(lyrics, position(app)).map_or(-1, |at| at as i32);
         ui.global::<Lyrics>().set_current(current);
-    }
-
-    pub fn step_bands(&mut self, app: &App) -> bool {
-        let now = Instant::now();
-        let elapsed = self
-            .stepped
-            .replace(now)
-            .map_or(0.05, |before| (now - before).as_secs_f32().min(0.1));
-        let playing = app.playing() && !app.player.loading();
-        let heard = if playing { app.effects.bands() } else { [0.0; BANDS] };
-        for (level, target) in self.levels.iter_mut().zip(heard) {
-            let speed = if target > *level { RISE } else { FALL };
-            *level += (target - *level) * (1.0 - (-speed * elapsed).exp());
-        }
-        for at in 0..SHOWN_BANDS {
-            let place = at as f32 / (SHOWN_BANDS - 1) as f32 * (BANDS - 1) as f32;
-            let (band, part) = (place as usize, place.fract());
-            let level = egui::lerp(self.levels[band]..=self.levels[(band + 1).min(BANDS - 1)], part);
-            let level = (level * level * LEVELS).round() / LEVELS;
-            if self.bands.row_data(at) != Some(level) {
-                self.bands.set_row_data(at, level);
-            }
-        }
-        let moving = playing || self.levels.iter().any(|level| *level > 0.02);
-        if !moving {
-            self.stepped = None;
-        }
-        moving
     }
 }
 

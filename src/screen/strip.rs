@@ -10,6 +10,7 @@ const SLOTS_AT_ONCE: usize = 8;
 pub enum What {
     Gap,
     Heading {
+        kicker: &'static str,
         section: usize,
         title: String,
         action: &'static str,
@@ -175,12 +176,13 @@ fn line_of(spec: &Spec, index: usize, cells: &ModelRc<Cell>) -> Line {
         What::Gap | What::Ghost | What::Items { .. } | What::Tiles { .. } => {}
         What::Heading {
             title,
+            kicker,
             action,
             busy,
             large,
             ..
         } => {
-            (line.title, line.action) = (title.into(), (*action).into());
+            (line.title, line.detail, line.action) = (title.into(), (*kicker).into(), (*action).into());
             (line.busy, line.large) = (*busy, *large);
         }
         What::Hero(hero) => line.hero = (**hero).clone(),

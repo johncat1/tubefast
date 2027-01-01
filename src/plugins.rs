@@ -96,7 +96,7 @@ impl Default for Plugins {
             weather: false,
             rain: 0.5,
             waves: 0.35,
-            visualizer: false,
+            visualizer: true,
             skip_disliked: true,
             smart_shuffle: true,
             song_popup: true,

@@ -49,6 +49,7 @@ pub fn tone(color: Color32) -> slint::Color {
 }
 
 struct Tint {
+    style: u8,
     from: [Color32; 3],
     to: [Color32; 3],
     step: u32,
@@ -77,7 +78,6 @@ pub struct Screen {
     dressed: Held<Option<u8>>,
     prefs: RefCell<PrefsView>,
     singing: RefCell<Singing>,
-    dancing: Timer,
     scenery: Scenery,
     asleep: Held<bool>,
 }
@@ -119,8 +119,7 @@ impl Screen {
             dressed: Held::new(None),
             prefs: RefCell::new(PrefsView::new(&ui)),
             singing: RefCell::new(Singing::new(&ui)),
-            dancing: Timer::default(),
-            scenery: Scenery::new(&ui),
+            scenery: Scenery::new(),
             asleep: Held::new(false),
             ui,
         };
@@ -140,6 +139,10 @@ impl Screen {
 
     pub fn resized(&self, size: [u32; 2]) {
         self.scenery.resized(size);
+    }
+
+    pub fn moving(&self) -> bool {
+        self.scenery.moving()
     }
 
     pub fn ready(&self) -> bool {
@@ -169,7 +172,6 @@ impl Screen {
         self.sweep.stop();
         self.dropping.stop();
         self.close_menu();
-        self.dancing.stop();
         self.ui.global::<Motion>().set_still(true);
         self.ui.set_awake(false);
         self.scenery.rest(&self.ui);
@@ -280,22 +282,6 @@ impl Screen {
         if app.expanded {
             self.singing.borrow_mut().refresh(app, &self.ui);
         }
-        self.dance(app);
-    }
-
-    fn dance(&self, app: &App) {
-        let wanted = app.expanded && app.saved.plugins.visualizer && app.playing() && !app.unseen() && !app.gaming();
-        if !wanted || self.dancing.running() {
-            return;
-        }
-        self.dancing.start(TimerMode::Repeated, singing::BAND_FRAME, || {
-            window::with_app(|app, screen| {
-                let moving = screen.singing.borrow_mut().step_bands(app);
-                if !moving || !app.expanded || app.unseen() {
-                    screen.dancing.stop();
-                }
-            });
-        });
     }
 
     fn dress(&self, app: &App) {
@@ -306,9 +292,9 @@ impl Screen {
             ink.set_sheet(tone(style.panel));
             ink.set_raised(tone(style.raised));
             ink.set_text(tone(style.text));
-            ink.set_painted(style.scene.is_some());
+            ink.set_veil(style.veil);
+            ink.set_dusk(style.dusk);
             self.title_bar.borrow_mut().paint(style.base, style.text);
-            self.ui.global::<Backdrop>().set_ground(tone(style.base));
         }
         let wanted = app.inks();
         if self.inks.get() == wanted {
@@ -316,9 +302,14 @@ impl Screen {
         }
         let from = self.inks.replace(wanted);
         if from[0] == Color32::BLACK || self.asleep.get() {
-            return self.put_inks(wanted);
+            return self.put_inks(app.saved.style, wanted);
         }
-        *self.tint.borrow_mut() = Some(Tint { from, to: wanted, step: 0 });
+        *self.tint.borrow_mut() = Some(Tint {
+            style: app.saved.style,
+            from,
+            to: wanted,
+            step: 0,
+        });
         self.tinting.start(TimerMode::Repeated, TINT_STEP, || {
             window::with_screen(Screen::step_tint);
         });
@@ -330,15 +321,16 @@ impl Screen {
         going.step += 1;
         let part = going.step as f32 / TINT_STEPS as f32;
         let eased = part * part * (3.0 - 2.0 * part);
-        let (from, to) = (going.from, going.to);
-        self.put_inks([0, 1, 2].map(|at| from[at].lerp_to_gamma(to[at], eased)));
+        let (style, from, to) = (going.style, going.from, going.to);
+        self.put_inks(style, [0, 1, 2].map(|at| from[at].lerp_to_gamma(to[at], eased)));
         if going.step >= TINT_STEPS {
             *tint = None;
             self.tinting.stop();
         }
     }
 
-    fn put_inks(&self, [accent, tide, on_accent]: [Color32; 3]) {
+    fn put_inks(&self, style: u8, [accent, tide, on_accent]: [Color32; 3]) {
+        self.scenery.lit(style, [accent, tide], &self.ui);
         let ink = self.ui.global::<Ink>();
         ink.set_accent(tone(accent));
         ink.set_tide(tone(tide));
@@ -530,7 +522,7 @@ impl Screen {
         let mut view = self.queue.borrow_mut();
         if view.playing != playing {
             playing.clone_into(&mut view.playing);
-            let at = current.unwrap_or(0) as f32 * QUEUE_ROW;
+            let at = current.map_or(0, |at| (at + 1).min(queue.len().saturating_sub(1))) as f32 * QUEUE_ROW;
             ui.set_jump_to(at);
             ui.set_jump(ui.get_jump() + 1);
         }

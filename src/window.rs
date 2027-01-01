@@ -120,6 +120,18 @@ pub fn scale() -> f32 {
     session().map_or(1.0, |session| session.scale.get())
 }
 
+pub fn still_soon() {
+    if let Some(session) = session() {
+        session.still.start(TimerMode::SingleShot, STILL_AFTER, || {
+            with_screen(|screen| {
+                if !screen.moving() {
+                    softbuffer::hand_back();
+                }
+            });
+        });
+    }
+}
+
 pub fn show_in_folder(file: &std::path::Path) {
     if let Some(folder) = file.parent() {
         open_page(&folder.to_string_lossy());
@@ -218,6 +230,7 @@ pub fn run(query: Option<String>, autoplay: bool, updated: bool) -> Result<(), s
     #[cfg(feature = "demo")]
     crate::demo::furnish(&mut app);
     let screen = Screen::new(&app)?;
+    crate::alphabets::offer();
     if let Some(size) = first_size(&place, app.saved.ui_scale.unwrap_or(1.0)) {
         screen.ui.window().set_size(size);
     }
@@ -351,7 +364,7 @@ impl Session {
 
     fn hear(&self, event: &WindowEvent) -> EventResult {
         match event {
-            WindowEvent::RedrawRequested => self.still.start(TimerMode::SingleShot, STILL_AFTER, softbuffer::hand_back),
+            WindowEvent::RedrawRequested => still_soon(),
             WindowEvent::Focused(focused) => {
                 self.focused.set(*focused);
                 wake::wake();

@@ -163,7 +163,7 @@ pub fn tiles(pictures: Option<Vec<slint::Image>>) -> ModelRc<StyleTile> {
 
 fn paint_tiles() {
     let work = || {
-        let small = look::STYLE_ORDER.map(|at| look::THEMES[at].scene.and_then(scene::thumbnail));
+        let small = look::STYLE_ORDER.map(|at| scene::thumbnail(&look::THEMES[at]));
         let _ = slint::invoke_from_event_loop(move || {
             window::with_app(|app, screen| {
                 if *app.route() == Route::Settings {
@@ -717,7 +717,7 @@ fn floating(app: &App, list: &mut List) {
         "visualizer",
         icon::CHART_BAR,
         "Visualizer",
-        "Bars that move with the music, on Now playing",
+        "Bars that move with the music, along the player",
         now.visualizer,
         None,
     );

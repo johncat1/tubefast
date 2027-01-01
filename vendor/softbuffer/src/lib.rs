@@ -12,6 +12,7 @@ mod backend_interface;
 use backend_interface::*;
 mod backends;
 mod error;
+mod ground;
 mod util;
 
 use std::cell::Cell;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use error::InitError;
 pub use error::SoftBufferError;
+pub use ground::{lay, stir, want_whole, Ground};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 

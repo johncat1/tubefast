@@ -1718,7 +1718,7 @@ impl App {
     }
 
     fn note_unseen(&mut self, unseen: bool) {
-        let watched = !unseen && !self.gaming() && self.expanded && self.saved.plugins.visualizer;
+        let watched = !unseen && !self.gaming() && (self.saved.plugins.motion || self.saved.plugins.visualizer);
         self.effects.watch(watched);
         if !unseen {
             self.unseen_since = None;

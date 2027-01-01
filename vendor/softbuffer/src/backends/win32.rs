@@ -3,7 +3,7 @@
 //! This module converts the input buffer into a bitmap and then stretches it to the window.
 
 use crate::backend_interface::*;
-use crate::{Rect, SoftBufferError};
+use crate::{ground, Rect, SoftBufferError};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 
 use std::cell::RefCell;
@@ -36,6 +36,9 @@ unsafe impl Send for Buffer {}
 impl Drop for Buffer {
     fn drop(&mut self) {
         KEPT.with_borrow_mut(|kept| kept.retain(|buffer| *buffer != self.pixels));
+        if SHOWN.get().is_some_and(|shown| shown.pixels == self.pixels) {
+            SHOWN.set(None);
+        }
         unsafe { VirtualFree(self.pixels.as_ptr().cast(), 0, MEM_RELEASE) };
     }
 }
@@ -44,9 +47,21 @@ thread_local! {
     static KEPT: RefCell<Vec<NonNull<u32>>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Clone, Copy)]
+struct Shown {
+    dc: Gdi::HDC,
+    pixels: NonNull<u32>,
+    size: [u32; 2],
+}
+
+thread_local! {
+    static SHOWN: std::cell::Cell<Option<Shown>> = const { std::cell::Cell::new(None) };
+}
+
 static HELD: AtomicBool = AtomicBool::new(false);
 
 pub fn hand_back() {
+    SHOWN.set(None);
     KEPT.with_borrow(|kept| {
         for pixels in kept {
             let mut region = MEMORY_BASIC_INFORMATION::default();
@@ -62,6 +77,42 @@ pub fn hand_back() {
 
 pub fn hold(held: bool) {
     HELD.store(held, Ordering::Relaxed);
+}
+
+pub fn stir() -> bool {
+    if HELD.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Some(shown) = SHOWN.get() else {
+        return false;
+    };
+    let [width, height] = shown.size;
+    let drawn = unsafe { slice::from_raw_parts(shown.pixels.as_ptr(), width as usize * height as usize) };
+    let (Some(wide), Some(tall)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+        return false;
+    };
+    let all = Rect { x: 0, y: 0, width: wide, height: tall };
+    ground::mix(drawn, shown.size, all, |part, pixels| send(shown.dc, part, width, pixels.as_ptr()));
+    true
+}
+
+fn send(dc: Gdi::HDC, part: Rect, stride: u32, pixels: *const u32) {
+    let (x, y, width, height) = (part.x as i32, part.y as i32, part.width.get(), part.height.get());
+    let info = Gdi::BITMAPINFO {
+        bmiHeader: Gdi::BITMAPINFOHEADER {
+            biSize: mem::size_of::<Gdi::BITMAPINFOHEADER>() as u32,
+            biWidth: stride as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: Gdi::BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        Gdi::SetDIBitsToDevice(dc, x, y, width, height, 0, 0, 0, height, pixels.cast(), &info, Gdi::DIB_RGB_COLORS);
+    }
 }
 
 impl Buffer {
@@ -158,48 +209,26 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Win32Impl<D, W> {
             unsafe { Gdi::ValidateRect(self.window.0, ptr::null_mut()) };
             return Ok(());
         }
+        let size = [buffer.width.get() as u32, buffer.height.get() as u32];
+        let whole = ground::covers(damage, size);
         for rect in damage.iter().copied() {
-            let (x, y, width, height) = (|| {
-                Some((
-                    i32::try_from(rect.x).ok()?,
-                    i32::try_from(rect.y).ok()?,
-                    i32::try_from(rect.width.get()).ok()?,
-                    i32::try_from(rect.height.get()).ok()?,
-                ))
-            })()
-            .filter(|(x, y, width, height)| {
-                *x + *width <= buffer.width.get() && *y + *height <= buffer.height.get()
-            })
-            .ok_or(SoftBufferError::DamageOutOfRange { rect })?;
-            let info = Gdi::BITMAPINFO {
-                bmiHeader: Gdi::BITMAPINFOHEADER {
-                    biSize: mem::size_of::<Gdi::BITMAPINFOHEADER>() as u32,
-                    biWidth: buffer.width.get(),
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: Gdi::BI_RGB,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            unsafe {
-                let first_row = buffer.pixels.as_ptr().add(y as usize * buffer.width.get() as usize);
-                Gdi::SetDIBitsToDevice(
-                    self.dc.0,
-                    x,
-                    y,
-                    width as u32,
-                    height as u32,
-                    x,
-                    0,
-                    0,
-                    height as u32,
-                    first_row.cast(),
-                    &info,
-                    Gdi::DIB_RGB_COLORS,
-                );
+            let fits = |from: u32, long: u32, most: u32| from.checked_add(long).is_some_and(|to| to <= most);
+            if !fits(rect.x, rect.width.get(), size[0]) || !fits(rect.y, rect.height.get(), size[1]) {
+                return Err(SoftBufferError::DamageOutOfRange { rect });
             }
+            let dc = self.dc.0;
+            if !ground::mix(buffer.pixels(), size, rect, |part, pixels| send(dc, part, part.width.get(), pixels.as_ptr())) {
+                let first = rect.y as usize * size[0] as usize + rect.x as usize;
+                send(dc, rect, size[0], buffer.pixels()[first..].as_ptr());
+            }
+        }
+        if whole {
+            ground::whole_drawn();
+            SHOWN.set(Some(Shown {
+                dc: self.dc.0,
+                pixels: buffer.pixels,
+                size,
+            }));
         }
         unsafe { Gdi::ValidateRect(self.window.0, ptr::null_mut()) };
         buffer.presented = true;
@@ -309,7 +338,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> BufferInterface for BufferImpl<'_,
 
     fn age(&self) -> u8 {
         match self.0.buffer.as_ref() {
-            Some(buffer) if buffer.presented && !self.0.asked_for_by_windows() => 1,
+            Some(buffer) if buffer.presented && !ground::whole_wanted() && !self.0.asked_for_by_windows() => 1,
             _ => 0,
         }
     }

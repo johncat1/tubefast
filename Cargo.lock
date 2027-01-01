@@ -4371,6 +4371,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sky"
+version = "0.1.0"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5116,6 +5123,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sky",
  "slint",
  "slint-build",
  "softbuffer",

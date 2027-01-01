@@ -7,7 +7,7 @@
 
 use crate::backend_interface::*;
 use crate::error::{InitError, SwResultExt};
-use crate::{util, Rect, SoftBufferError};
+use crate::{ground, util, Rect, SoftBufferError};
 use raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, XcbDisplayHandle,
     XcbWindowHandle,
@@ -123,6 +123,58 @@ impl<D: ?Sized> X11DisplayImpl<D> {
             .as_ref()
             .expect("X11DisplayImpl::connection() called after X11DisplayImpl::drop()")
     }
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    connection: *const XCBConnection,
+    window: xproto::Window,
+    gc: xproto::Gcontext,
+    depth: u8,
+    pixels: *const u32,
+    size: [u32; 2],
+}
+
+thread_local! {
+    static SHOWN: std::cell::Cell<Option<Shown>> = const { std::cell::Cell::new(None) };
+}
+
+impl Shown {
+    fn send(&self, part: Rect, pixels: &[u32]) {
+        // SAFETY: cleared when the window that owns the connection goes away.
+        let connection = unsafe { &*self.connection };
+        let _ = connection
+            .put_image(
+                xproto::ImageFormat::Z_PIXMAP,
+                self.window,
+                self.gc,
+                part.width.get() as u16,
+                part.height.get() as u16,
+                part.x as i16,
+                part.y as i16,
+                0,
+                self.depth,
+                bytemuck::cast_slice(pixels),
+            )
+            .map(|cookie| cookie.ignore_error());
+    }
+}
+
+pub fn stir() -> bool {
+    let Some(shown) = SHOWN.get() else {
+        return false;
+    };
+    let [width, height] = shown.size;
+    // SAFETY: cleared when the buffer is replaced, and only the server reads it otherwise.
+    let drawn = unsafe { std::slice::from_raw_parts(shown.pixels, width as usize * height as usize) };
+    let (Some(wide), Some(tall)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+        return false;
+    };
+    let all = Rect { x: 0, y: 0, width: wide, height: tall };
+    ground::mix(drawn, shown.size, all, |part, pixels| shown.send(part, pixels));
+    // SAFETY: as above.
+    let _ = unsafe { &*shown.connection }.flush();
+    true
 }
 
 /// The handle to an X11 drawing context.
@@ -328,6 +380,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
         }))?;
 
         if self.size != Some((width, height)) {
+            SHOWN.set(None);
             self.buffer_presented = false;
             self.buffer
                 .resize(self.display.connection(), width.get(), height.get())
@@ -414,7 +467,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle + ?Sized> BufferInterface
     }
 
     fn age(&self) -> u8 {
-        if self.0.buffer_presented {
+        if self.0.buffer_presented && !ground::whole_wanted() {
             1
         } else {
             0
@@ -430,6 +483,31 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle + ?Sized> BufferInterface
             .expect("Must set size of surface before calling `present_with_damage()`");
 
         tracing::trace!("present: window={:X}", imp.window);
+
+        let shown = Shown {
+            connection: imp.display.connection(),
+            window: imp.window,
+            gc: imp.gc,
+            depth: imp.depth,
+            // SAFETY: the server is done with the buffer, as it was handed out to be drawn on.
+            pixels: unsafe { imp.buffer.buffer() }.as_ptr(),
+            size: [surface_width.get().into(), surface_height.get().into()],
+        };
+        if ground::covers(damage, shown.size) {
+            ground::whole_drawn();
+            SHOWN.set(Some(shown));
+        }
+        let drawn = unsafe { imp.buffer.buffer() };
+        if damage
+            .iter()
+            .filter(|rect| ground::mix(drawn, shown.size, **rect, |part, pixels| shown.send(part, pixels)))
+            .count()
+            > 0
+        {
+            let _ = imp.display.connection().flush();
+            imp.buffer_presented = true;
+            return Ok(());
+        }
 
         match imp.buffer {
             Buffer::Wire(ref wire) => {
@@ -800,6 +878,7 @@ impl<D: ?Sized> Drop for X11DisplayImpl<D> {
 
 impl<D: ?Sized, W: ?Sized> Drop for X11Impl<D, W> {
     fn drop(&mut self) {
+        SHOWN.set(None);
         // If we used SHM, make sure it's detached from the server.
         if let Buffer::Shm(mut shm) = mem::replace(
             &mut self.buffer,

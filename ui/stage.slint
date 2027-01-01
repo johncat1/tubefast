@@ -35,8 +35,6 @@ export global Lyrics {
 
 export global Stage {
     in property <color> glow: #1b1a1e;
-    in property <[float]> bands;
-    in property <bool> bands-shown;
 }
 
 component LyricRow inherits VerticalLayout {
@@ -227,8 +225,8 @@ export component StageView inherits Rectangle {
     property <bool> lyrics: Shell.page == "lyrics";
     property <length> card: clamp(root.width * 0.4, 380px, 620px);
     property <length> stage: root.width - root.card - 24px;
-    property <length> side: round(clamp(min(root.stage - 120px, root.tall - 250px), 160px, 520px) / 2px) * 2px;
-    Rectangle { background: @linear-gradient(150deg, Stage.glow.with-alpha(Ink.painted ? 0.62 : 1) 0%, Ink.base.with-alpha(Ink.painted ? 0.7 : 1) 72%); }
+    property <length> side: round(clamp(min(root.stage - 120px, root.tall - 250px), 160px, 680px) / 2px) * 2px;
+    Rectangle { background: @linear-gradient(150deg, Stage.glow.with-alpha(0.55) 0%, Ink.base.with-alpha(0.34) 70%); }
     TouchArea { }
     IconButton {
         x: 22px;
@@ -237,21 +235,6 @@ export component StageView inherits Rectangle {
         symbol: 21px;
         hint: "Collapse (Esc)";
         clicked => { Press.act("expand", ""); }
-    }
-    if Stage.bands-shown: Rectangle {
-        x: 40px;
-        y: root.tall - 150px;
-        width: root.stage - 60px;
-        height: 140px;
-        for level[at] in Stage.bands: Rectangle {
-            property <length> pitch: parent.width / Stage.bands.length;
-            x: at * self.pitch + self.pitch * 0.28;
-            y: parent.height - self.height;
-            width: self.pitch * 0.44;
-            height: max(3px, parent.height * level);
-            border-radius: 2px;
-            background: Ink.accent.with-alpha(0.3);
-        }
     }
     shade := Rectangle {
         x: (root.stage - self.width) / 2 + 8px;
@@ -306,7 +289,9 @@ export component StageView inherits Rectangle {
         width: root.card;
         height: root.tall - 32px;
         border-radius: 18px;
-        background: Ink.painted ? #00000052 : #0000003a;
+        background: Ink.glass;
+        border-width: 1px;
+        border-color: Ink.rim;
         clip: true;
         HorizontalLayout {
             x: 20px;

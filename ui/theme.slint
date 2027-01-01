@@ -12,7 +12,10 @@ export global Ink {
     in property <color> accent: #edcb96;
     in property <color> tide: #e6be86;
     in property <color> on-accent: #2a2018;
-    in property <bool> painted: true;
+    in property <float> veil: 0.4;
+    in property <float> dusk: 0.3;
+    out property <color> glass: root.sheet.with-alpha(min(1, root.veil + 0.2));
+    out property <color> rim: root.text.with-alpha(0.075);
     out property <color> soft: root.text.with-alpha(0.7);
     out property <color> faint: root.text.with-alpha(0.48);
     out property <color> hair: root.text.with-alpha(0.08);
@@ -30,12 +33,15 @@ export global Motion {
 }
 
 export global Size {
-    out property <length> margin: 28px;
+    out property <length> margin: 32px;
+    out property <length> edge: 12px;
+    out property <length> widest: 1340px;
     out property <length> gap: 20px;
-    out property <length> radius: 14px;
+    out property <length> radius: 18px;
     out property <length> row: 56px;
-    out property <length> bar: 92px;
-    out property <length> top: 64px;
+    out property <length> dock: 88px;
+    out property <length> bar: root.dock + 2 * root.edge;
+    out property <length> top: 72px;
 }
 
 export global Covers {

@@ -43,9 +43,9 @@ jobs:
         run: |
           ./.github/largest-screen.ps1
           $env:DRIFT_SIZE = "2304x1536"
-          $env:DRIFT_SCALE = "1.5"
+          $env:DRIFT_SCALE = "1"
           $demo = "target/demo/release/tubefast.exe"
-          $env:DRIFT_STYLE = "0"
+          $env:DRIFT_STYLE = "1"
           foreach ($page in "home", "list", "lyrics", "settings") {
             $env:DRIFT_PAGE = $page
             ./.github/measure.ps1 -Exe $demo -Label $page -Picture

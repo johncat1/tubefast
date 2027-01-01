@@ -190,6 +190,7 @@ pub fn plan(app: &App, width: f32, plan: &mut Plan) -> Shelf {
                 let what = What::Heading {
                     section,
                     title: title.to_owned(),
+                    kicker: "",
                     action: if count > PREVIEW { "See all" } else { "" },
                     busy: false,
                     large: false,
