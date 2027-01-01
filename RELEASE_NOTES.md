@@ -1,4 +1,5 @@
 - Drift no longer freezes on a white window when it opens on a hotspot
+- Windows now calls the app Drift in Task Manager and the volume mixer, not tubefast
 - A completely new window: glass panels, a floating player and much lighter on memory, with no OpenGL
 - The background flows behind everything and moves with the beat: waves in Midnight, sliding raindrops, a rocking boat and a shimmering sunset
 - Home is roomier, with big covers in place of long lists, and the song that is playing has its own card above the queue

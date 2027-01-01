@@ -18,6 +18,10 @@ fn main() {
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("assets/icon.ico")
+        .set("ProductName", "Drift")
+        .set("FileDescription", "Drift")
+        .set("InternalName", "Drift")
+        .set("OriginalFilename", "Drift.exe")
         .compile()
         .expect("the application icon should embed");
 }

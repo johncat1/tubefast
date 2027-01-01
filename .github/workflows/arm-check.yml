@@ -32,6 +32,9 @@ jobs:
           Copy-Item assets/fonts/OFL-*.txt, assets/fonts/MIT-*.txt dist/licenses/
           $hash = (Get-FileHash dist/drift-arm64.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  drift-arm64.exe" | Tee-Object dist/SHA256SUMS.txt
+          $about = (Get-Item dist/drift-arm64.exe).VersionInfo
+          "NAMED $($about.FileDescription), $($about.ProductName)"
+          if ($about.FileDescription -ne "Drift") { exit 1 }
           "SIZE {0:N1} MB" -f ((Get-Item dist/drift-arm64.exe).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
