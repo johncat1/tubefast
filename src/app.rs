@@ -34,7 +34,7 @@ use crate::songs::Songs;
 use crate::tapping::Tapping;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
-use crate::update::{self, Found, LATEST_RELEASE, Plan};
+use crate::update::{self, Found, Plan};
 use crate::wake;
 use crate::ytm::{
     Account, Client, FIRST_PUBLIC_ORDER, Item, Layout, LibraryParts, LibrarySource, Likes, Lyrics, Page, QUICK_PICKS, Section, Target,
@@ -3151,7 +3151,7 @@ impl App {
             }
             Action::OpenRelease => {
                 self.notice = None;
-                crate::window::open_page(LATEST_RELEASE);
+                crate::window::open_page(&update::download_page());
             }
             Action::CloseNotes => self.notes.clear(),
             Action::Move(from, gap) => playback.reorder(from, gap),

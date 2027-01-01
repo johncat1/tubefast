@@ -2,7 +2,7 @@
 
 A fork of Tubefast, shown to users as Drift. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `drift-arm64.exe` is the main program; the same file is also published as `tubefast-arm64.exe`, which older installs look for.
 
-YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.95, edition 2024.
+YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/tubefast`, moving to `johncat1/drift`; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
 
 ## Commands
 
@@ -54,7 +54,7 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on. Windows only |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
-| `src/update.rs` | Updater: checksum-verified download, swap exe, restart with `--updated` |
+| `src/update.rs` | Updater, which asks each address in `HOMES` in turn and stays with the first that has a release: checksum-verified download, swap exe, restart with `--updated` |
 | `src/auth.rs`, `src/art.rs`, `src/discord.rs` | Sign-in and cookie storage, artwork cache, Discord Rich Presence |
 
 ## How a feature is wired

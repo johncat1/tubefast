@@ -4,8 +4,8 @@ version = "0.28.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "YouTube Music, native and fast. A lightweight desktop client with no browser engine."
-repository = "https://github.com/johncat1/tubefast"
+description = "A calm, light YouTube Music player for Windows, with no browser engine."
+repository = "https://github.com/johncat1/drift"
 keywords = ["youtube-music", "music", "player", "slint", "desktop"]
 categories = ["multimedia::audio"]
 

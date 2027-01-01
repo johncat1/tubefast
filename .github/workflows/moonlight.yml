@@ -55,14 +55,15 @@ jobs:
           cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           cd dist
           echo "${cargo_version}-moonlight.${MOONLIGHT_NUMBER}" > version.txt
+          cp tubefast.exe drift-x64.exe
           gzip -9 -k drift-arm64.exe tubefast.exe
-          sha256sum tubefast.exe drift-arm64.exe > SHA256SUMS.txt
+          sha256sum tubefast.exe drift-arm64.exe drift-x64.exe > SHA256SUMS.txt
           title="Moonlight build ${MOONLIGHT_NUMBER}"
           if ! gh release view moonlight > /dev/null 2>&1; then
             gh release create moonlight --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file ../RELEASE_NOTES.md
           fi
           gh api --method PATCH "repos/$GH_REPO/git/refs/tags/moonlight" -f sha="$GITHUB_SHA" -F force=true
           gh release edit moonlight --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file ../RELEASE_NOTES.md
-          gh release upload moonlight drift-arm64.exe.gz tubefast.exe.gz drift-arm64.exe tubefast.exe --clobber
+          gh release upload moonlight drift-arm64.exe.gz tubefast.exe.gz drift-arm64.exe tubefast.exe drift-x64.exe --clobber
           gh release upload moonlight SHA256SUMS.txt --clobber
           gh release upload moonlight version.txt --clobber

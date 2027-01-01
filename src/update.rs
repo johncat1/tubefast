@@ -2,12 +2,13 @@ use flate2::read::GzDecoder;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 pub const UPDATED_FLAG: &str = "--updated";
 pub const RESUME_FLAG: &str = "--resume";
-pub const LATEST_RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
-const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download");
+const HOMES: [&str; 2] = ["https://github.com/johncat1/drift", "https://github.com/johncat1/tubefast"];
+static HOME: AtomicUsize = AtomicUsize::new(HOMES.len() - 1);
 const BETA_TAG: &str = "beta";
 const BETA_MANIFEST: &str = "version.txt";
 const BETA_MARKER: &str = "-beta.";
@@ -85,20 +86,40 @@ fn newest_offer(current: &str, offers: Vec<String>) -> Option<String> {
     newest(offers).filter(|offer| parse_version(offer).is_some_and(|version| version > current))
 }
 
-pub fn stable_version(agent: &ureq::Agent) -> Option<String> {
-    let latest = agent.head(LATEST_RELEASE).call().ok()?;
+fn first_home_with<T>(mut ask: impl FnMut(&str) -> Option<T>) -> Option<T> {
+    let (at, found) = HOMES.iter().enumerate().find_map(|(at, home)| Some((at, ask(home)?)))?;
+    HOME.store(at, Relaxed);
+    Some(found)
+}
+
+fn home() -> &'static str {
+    HOMES[HOME.load(Relaxed)]
+}
+
+pub fn download_page() -> String {
+    format!("{}/releases", home())
+}
+
+fn stable_version(agent: &ureq::Agent, home: &str) -> Option<String> {
+    let latest = agent.head(&format!("{home}/releases/latest")).call().ok()?;
     let version = latest.get_url().rsplit_once(STABLE_TAG_MARKER)?.1;
     parse_version(version).filter(|parsed| parsed.lane == 0).map(|_| version.to_owned())
 }
 
-fn rolling_version(agent: &ureq::Agent, tag: &str, belongs: fn(&str) -> bool) -> Option<String> {
-    let manifest = agent.get(&format!("{DOWNLOADS}/{tag}/{BETA_MANIFEST}")).call().ok()?;
+fn rolling_version(agent: &ureq::Agent, home: &str, tag: &str, belongs: fn(&str) -> bool) -> Option<String> {
+    let manifest = agent.get(&format!("{home}/releases/download/{tag}/{BETA_MANIFEST}")).call().ok()?;
     let version = manifest.into_string().ok()?.trim().to_owned();
     (belongs(&version) && parse_version(&version).is_some()).then_some(version)
 }
 
 fn normal_version(agent: &ureq::Agent) -> Option<String> {
-    newest(stable_version(agent).into_iter().chain(rolling_version(agent, BETA_TAG, is_beta)))
+    first_home_with(|home| {
+        newest(
+            stable_version(agent, home)
+                .into_iter()
+                .chain(rolling_version(agent, home, BETA_TAG, is_beta)),
+        )
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,22 +143,26 @@ pub struct Lanes {
 }
 
 pub fn latest(agent: &ureq::Agent, lanes: Lanes, current: &str) -> Found {
-    let stable = stable_version(agent);
-    let beta = lanes.beta.then(|| rolling_version(agent, BETA_TAG, is_beta)).flatten();
-    let moonlight = lanes
-        .moonlight
-        .then(|| rolling_version(agent, MOONLIGHT_TAG, is_moonlight))
-        .flatten();
-    weigh(current, [stable, beta, moonlight].into_iter().flatten().collect())
+    let offers = first_home_with(|home| {
+        let stable = stable_version(agent, home);
+        let beta = lanes.beta.then(|| rolling_version(agent, home, BETA_TAG, is_beta)).flatten();
+        let moonlight = lanes
+            .moonlight
+            .then(|| rolling_version(agent, home, MOONLIGHT_TAG, is_moonlight))
+            .flatten();
+        Some([stable, beta, moonlight].into_iter().flatten().collect::<Vec<_>>()).filter(|offers| !offers.is_empty())
+    });
+    weigh(current, offers.unwrap_or_default())
 }
 
 fn release_folder(version: &str) -> String {
+    let downloads = format!("{}/releases/download", home());
     if is_moonlight(version) {
-        format!("{DOWNLOADS}/{MOONLIGHT_TAG}")
+        format!("{downloads}/{MOONLIGHT_TAG}")
     } else if is_beta(version) {
-        format!("{DOWNLOADS}/{BETA_TAG}")
+        format!("{downloads}/{BETA_TAG}")
     } else {
-        format!("{DOWNLOADS}/v{version}")
+        format!("{downloads}/v{version}")
     }
 }
 
@@ -444,7 +469,7 @@ fn back_up_into(storage: &Path, live_state: &[u8], from_version: &str, seconds: 
 
 pub fn downgrade_to_stable(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
     let storage = crate::keep::folder(crate::app_id()).ok_or("there is no folder to back your data up in")?;
-    let version = stable_version(agent).ok_or("the latest stable release could not be found")?;
+    let version = first_home_with(|home| stable_version(agent, home)).ok_or("the latest stable release could not be found")?;
     back_up_into(&storage, live_state, from_version, now_seconds())?;
     install(agent, &version)
 }
@@ -706,6 +731,17 @@ mod tests {
         assert_eq!(title("0.28.2-moonlight.4"), "Moonlight build 4");
         let normal = ["0.28.2-beta.24", "0.28.1"].map(str::to_owned);
         assert_eq!(newest(normal).as_deref(), Some("0.28.2-beta.24"));
+    }
+
+    #[test]
+    fn updates_come_from_the_first_home_that_has_any() {
+        let only = |wanted: &'static str| first_home_with(|home| (home == wanted).then(|| home.to_owned()));
+        assert_eq!(only(HOMES[1]).as_deref(), Some(HOMES[1]));
+        assert!(release_folder("0.29.0").starts_with(HOMES[1]));
+        assert_eq!(first_home_with(|home| Some(home.to_owned())).as_deref(), Some(HOMES[0]));
+        assert!(release_folder("0.29.0").starts_with(HOMES[0]) && download_page().starts_with(HOMES[0]));
+        assert_eq!(first_home_with(|_| None::<()>), None);
+        assert!(release_folder("0.29.0").starts_with(HOMES[0]));
     }
 
     #[test]
