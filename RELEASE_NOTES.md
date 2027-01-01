@@ -1,1 +1,1 @@
-- Updates install even if you renamed Drift while it was open
+- New switch in Settings > Updates: Midnight builds. Turn it on to get test versions inside Drift, and off to go back to normal

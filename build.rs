@@ -1,11 +1,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=TUBEFAST_BETA_NUMBER");
+    println!("cargo:rerun-if-env-changed=TUBEFAST_MIDNIGHT_NUMBER");
     let release = std::env::var("CARGO_PKG_VERSION").expect("cargo sets the package version");
-    let beta_number = std::env::var("TUBEFAST_BETA_NUMBER").unwrap_or_default();
-    let version = match beta_number.trim() {
-        "" => release,
-        number => format!("{release}-beta.{number}"),
+    let number = |name: &str| std::env::var(name).unwrap_or_default().trim().to_owned();
+    let version = match (number("TUBEFAST_MIDNIGHT_NUMBER").as_str(), number("TUBEFAST_BETA_NUMBER").as_str()) {
+        ("", "") => release,
+        ("", beta) => format!("{release}-beta.{beta}"),
+        (midnight, _) => format!("{release}-midnight.{midnight}"),
     };
     println!("cargo:rustc-env=TUBEFAST_VERSION={version}");
     #[cfg(windows)]

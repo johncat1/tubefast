@@ -1,0 +1,68 @@
+name: Midnight
+
+on:
+  push:
+    branches: [midnight-builds]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: midnight
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      midnight_number: ${{ github.run_number }}
+
+  tests-on-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.90 --profile minimal
+          rustup default 1.90
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  publish:
+    needs: [build, tests-on-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Cargo.toml
+            RELEASE_NOTES.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MIDNIGHT_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          cd dist
+          echo "${cargo_version}-midnight.${MIDNIGHT_NUMBER}" > version.txt
+          gzip -9 -k drift-arm64.exe tubefast.exe
+          sha256sum tubefast.exe drift-arm64.exe > SHA256SUMS.txt
+          title="Midnight build ${MIDNIGHT_NUMBER}"
+          if ! gh release view midnight > /dev/null 2>&1; then
+            gh release create midnight --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file ../RELEASE_NOTES.md
+          fi
+          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/midnight" -f sha="$GITHUB_SHA" -F force=true
+          gh release edit midnight --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file ../RELEASE_NOTES.md
+          gh release upload midnight drift-arm64.exe.gz tubefast.exe.gz drift-arm64.exe tubefast.exe --clobber
+          gh release upload midnight SHA256SUMS.txt --clobber
+          gh release upload midnight version.txt --clobber

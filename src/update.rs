@@ -10,6 +10,8 @@ const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/downloa
 const BETA_TAG: &str = "beta";
 const BETA_MANIFEST: &str = "version.txt";
 const BETA_MARKER: &str = "-beta.";
+const MIDNIGHT_TAG: &str = "midnight";
+const MIDNIGHT_MARKER: &str = "-midnight.";
 const STABLE_TAG_MARKER: &str = "/tag/v";
 const BACKUP_PREFIX: &str = "backup-";
 const BACKUPS_KEPT: usize = 3;
@@ -36,44 +38,65 @@ const SCOOP_COMMAND: &str = "scoop update tubefast";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Version {
     base: (u32, u32, u32),
-    beta: u32,
+    lane: u8,
+    number: u32,
 }
 
 fn parse_version(text: &str) -> Option<Version> {
-    let (base, beta) = match text.split_once(BETA_MARKER) {
-        Some((base, number)) => (base, number.parse().ok().filter(|number| *number > 0)?),
-        None => (text, 0),
+    let marked = [(1, BETA_MARKER), (2, MIDNIGHT_MARKER)]
+        .into_iter()
+        .find_map(|(lane, marker)| text.split_once(marker).map(|(base, number)| (base, lane, number)));
+    let (base, lane, number) = match marked {
+        Some((base, lane, number)) => (base, lane, number.parse().ok().filter(|number| *number > 0)?),
+        None => (text, 0, 0),
     };
     let mut parts = base.split('.').map(|part| part.parse::<u32>().ok());
     let base = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(Version { base, beta })
+    parts.next().is_none().then_some(Version { base, lane, number })
 }
 
 pub fn is_beta(version: &str) -> bool {
     version.contains(BETA_MARKER)
 }
 
-fn newest_offer(current: &str, stable: Option<String>, beta: Option<String>) -> Option<String> {
-    let current = parse_version(current)?;
-    [stable, beta]
+pub fn is_midnight(version: &str) -> bool {
+    version.contains(MIDNIGHT_MARKER)
+}
+
+pub fn title(version: &str) -> String {
+    match version.split_once(MIDNIGHT_MARKER) {
+        Some((_, number)) => format!("Midnight build {number}"),
+        None => format!("{} {version}", crate::APP_NAME),
+    }
+}
+
+fn newest(offers: impl IntoIterator<Item = String>) -> Option<String> {
+    offers
         .into_iter()
-        .flatten()
-        .filter_map(|candidate| Some((parse_version(&candidate)?, candidate)))
-        .filter(|(version, _)| *version > current)
+        .filter_map(|offer| Some((parse_version(&offer)?, offer)))
         .max_by_key(|(version, _)| *version)
-        .map(|(_, candidate)| candidate)
+        .map(|(_, offer)| offer)
+}
+
+fn newest_offer(current: &str, offers: Vec<String>) -> Option<String> {
+    let current = parse_version(current)?;
+    newest(offers).filter(|offer| parse_version(offer).is_some_and(|version| version > current))
 }
 
 pub fn stable_version(agent: &ureq::Agent) -> Option<String> {
     let latest = agent.head(LATEST_RELEASE).call().ok()?;
     let version = latest.get_url().rsplit_once(STABLE_TAG_MARKER)?.1;
-    parse_version(version).filter(|parsed| parsed.beta == 0).map(|_| version.to_owned())
+    parse_version(version).filter(|parsed| parsed.lane == 0).map(|_| version.to_owned())
 }
 
-fn beta_version(agent: &ureq::Agent) -> Option<String> {
-    let manifest = agent.get(&format!("{DOWNLOADS}/{BETA_TAG}/{BETA_MANIFEST}")).call().ok()?;
+fn rolling_version(agent: &ureq::Agent, tag: &str, belongs: fn(&str) -> bool) -> Option<String> {
+    let manifest = agent.get(&format!("{DOWNLOADS}/{tag}/{BETA_MANIFEST}")).call().ok()?;
     let version = manifest.into_string().ok()?.trim().to_owned();
-    (is_beta(&version) && parse_version(&version).is_some()).then_some(version)
+    (belongs(&version) && parse_version(&version).is_some()).then_some(version)
+}
+
+fn normal_version(agent: &ureq::Agent) -> Option<String> {
+    newest(stable_version(agent).into_iter().chain(rolling_version(agent, BETA_TAG, is_beta)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,20 +106,30 @@ pub enum Found {
     Unreachable,
 }
 
-fn weigh(current: &str, stable: Option<String>, beta: Option<String>) -> Found {
-    if stable.is_none() && beta.is_none() {
+fn weigh(current: &str, offers: Vec<String>) -> Found {
+    if offers.is_empty() {
         return Found::Unreachable;
     }
-    newest_offer(current, stable, beta).map_or(Found::Nothing, Found::Newer)
+    newest_offer(current, offers).map_or(Found::Nothing, Found::Newer)
 }
 
-pub fn latest(agent: &ureq::Agent, beta: bool, current: &str) -> Found {
+#[derive(Clone, Copy)]
+pub struct Lanes {
+    pub beta: bool,
+    pub midnight: bool,
+}
+
+pub fn latest(agent: &ureq::Agent, lanes: Lanes, current: &str) -> Found {
     let stable = stable_version(agent);
-    weigh(current, stable, beta.then(|| beta_version(agent)).flatten())
+    let beta = lanes.beta.then(|| rolling_version(agent, BETA_TAG, is_beta)).flatten();
+    let midnight = lanes.midnight.then(|| rolling_version(agent, MIDNIGHT_TAG, is_midnight)).flatten();
+    weigh(current, [stable, beta, midnight].into_iter().flatten().collect())
 }
 
 fn release_folder(version: &str) -> String {
-    if is_beta(version) {
+    if is_midnight(version) {
+        format!("{DOWNLOADS}/{MIDNIGHT_TAG}")
+    } else if is_beta(version) {
         format!("{DOWNLOADS}/{BETA_TAG}")
     } else {
         format!("{DOWNLOADS}/v{version}")
@@ -392,6 +425,14 @@ pub fn downgrade_to_stable(agent: &ureq::Agent, live_state: &[u8], from_version:
     back_up_into(&storage, live_state, from_version, now_seconds())?;
     install(agent, &version)
 }
+
+pub fn leave_midnight(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
+    let storage = eframe::storage_dir(crate::app_id()).ok_or("there is no folder to back your data up in")?;
+    let version = normal_version(agent).ok_or("the normal version could not be found. Check your internet and try again")?;
+    back_up_into(&storage, live_state, from_version, now_seconds())?;
+    install(agent, &version)
+}
+
 fn keep_unreadable_into(storage: &Path, raw: &str, seconds: u64) {
     let mut kept: Vec<PathBuf> = std::fs::read_dir(storage)
         .into_iter()
@@ -582,6 +623,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    fn offers(all: [Option<String>; 2]) -> Vec<String> {
+        all.into_iter().flatten().collect()
+    }
+
     fn some(version: &str) -> Option<String> {
         Some(version.to_owned())
     }
@@ -595,6 +640,21 @@ mod tests {
         assert!(order("0.12.0-beta.43", "0.12.1"));
         assert!(order("0.9.1", "0.10.0"));
         assert_eq!(parse_version("0.12.0"), parse_version("0.12.0"));
+    }
+
+    #[test]
+    fn a_midnight_build_beats_normal_ones_until_the_next_release() {
+        let order = |older: &str, newer: &str| parse_version(older).unwrap() < parse_version(newer).unwrap();
+        assert!(order("0.28.2-beta.24", "0.28.2-midnight.1"));
+        assert!(order("0.28.2-midnight.9", "0.28.2-midnight.10"));
+        assert!(order("0.28.2-midnight.10", "0.29.0-beta.25"));
+        assert!(order("0.28.2-midnight.10", "0.29.0"));
+        assert!(parse_version("0.28.2-midnight.0").is_none());
+        assert!(is_midnight("0.28.2-midnight.4") && !is_beta("0.28.2-midnight.4"));
+        assert!(release_folder("0.28.2-midnight.4").ends_with("/releases/download/midnight"));
+        assert_eq!(title("0.28.2-midnight.4"), "Midnight build 4");
+        let normal = ["0.28.2-beta.24", "0.28.1"].map(str::to_owned);
+        assert_eq!(newest(normal).as_deref(), Some("0.28.2-beta.24"));
     }
 
     #[test]
@@ -618,31 +678,34 @@ mod tests {
 
     #[test]
     fn offers_the_newest_candidate_that_beats_this_build() {
-        assert_eq!(newest_offer("0.11.0", some("0.12.0"), None).as_deref(), Some("0.12.0"));
+        assert_eq!(newest_offer("0.11.0", offers([some("0.12.0"), None])).as_deref(), Some("0.12.0"));
         assert_eq!(
-            newest_offer("0.11.0", some("0.12.0"), some("0.12.0-beta.7")).as_deref(),
+            newest_offer("0.11.0", offers([some("0.12.0"), some("0.12.0-beta.7")])).as_deref(),
             Some("0.12.0-beta.7")
         );
         assert_eq!(
-            newest_offer("0.11.0", some("0.12.0"), some("0.11.0-beta.30")).as_deref(),
+            newest_offer("0.11.0", offers([some("0.12.0"), some("0.11.0-beta.30")])).as_deref(),
             Some("0.12.0")
         );
-        assert_eq!(newest_offer("0.12.0-beta.7", some("0.12.0"), some("0.12.0-beta.7")), None);
+        assert_eq!(newest_offer("0.12.0-beta.7", offers([some("0.12.0"), some("0.12.0-beta.7")])), None);
         assert_eq!(
-            newest_offer("0.12.0-beta.7", some("0.12.0"), some("0.12.0-beta.8")).as_deref(),
+            newest_offer("0.12.0-beta.7", offers([some("0.12.0"), some("0.12.0-beta.8")])).as_deref(),
             Some("0.12.0-beta.8")
         );
-        assert_eq!(newest_offer("0.12.0-beta.7", some("0.12.1"), None).as_deref(), Some("0.12.1"));
-        assert_eq!(newest_offer("0.11.0", some("garbage"), None), None);
-        assert_eq!(newest_offer("0.11.0", None, None), None);
+        assert_eq!(
+            newest_offer("0.12.0-beta.7", offers([some("0.12.1"), None])).as_deref(),
+            Some("0.12.1")
+        );
+        assert_eq!(newest_offer("0.11.0", offers([some("garbage"), None])), None);
+        assert_eq!(newest_offer("0.11.0", offers([None, None])), None);
     }
 
     #[test]
     fn a_failed_check_is_not_mistaken_for_being_up_to_date() {
-        assert_eq!(weigh("0.12.0-beta.7", None, None), Found::Unreachable);
-        assert_eq!(weigh("0.12.0-beta.7", None, some("0.12.0-beta.7")), Found::Nothing);
+        assert_eq!(weigh("0.12.0-beta.7", offers([None, None])), Found::Unreachable);
+        assert_eq!(weigh("0.12.0-beta.7", offers([None, some("0.12.0-beta.7")])), Found::Nothing);
         assert_eq!(
-            weigh("0.12.0-beta.7", None, some("0.12.0-beta.8")),
+            weigh("0.12.0-beta.7", offers([None, some("0.12.0-beta.8")])),
             Found::Newer("0.12.0-beta.8".to_owned())
         );
     }
