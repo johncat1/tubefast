@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const FRAME: Duration = Duration::from_millis(66);
+const FRAME: Duration = Duration::from_millis(80);
 const AFTER_RESIZING: Duration = Duration::from_millis(260);
 
 pub struct Scenery {

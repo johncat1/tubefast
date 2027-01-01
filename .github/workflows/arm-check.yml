@@ -52,6 +52,8 @@ jobs:
           }
           $env:DRIFT_PAGE = "home"
           ./.github/measure.ps1 -Exe $demo -Label home -State covered
+          $env:DRIFT_SIZE = "1920x1040"
+          ./.github/measure.ps1 -Exe $demo -Label small -State covered
           ./.github/measure.ps1 -Exe $demo -Label home -State minimized
           ./.github/measure.ps1 -Exe target/release/tubefast.exe -Label fresh -Picture
       - uses: actions/upload-artifact@v4

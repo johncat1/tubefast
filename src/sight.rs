@@ -182,7 +182,11 @@ mod native {
             if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
                 return None;
             }
-            if GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & SEE_THROUGH != 0 {
+            let look = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & SEE_THROUGH;
+            let game = look == WS_EX_NOREDIRECTIONBITMAP
+                && GetForegroundWindow() == window
+                && drawn_area(window).is_some_and(|area| fills_its_screen(window, area));
+            if look != 0 && !game {
                 return None;
             }
             let mut shape = RECT::default();

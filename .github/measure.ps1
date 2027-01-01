@@ -1,8 +1,9 @@
 param([string]$Exe, [string]$Label, [ValidateSet("open", "covered", "minimized")][string]$State = "open", [int]$Settle = 20, [int]$Seconds = 30, [switch]$Picture)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
+Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint how, System.UIntPtr extra); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
 [Native.Window]::SetProcessDPIAware() | Out-Null
 New-Item -ItemType Directory -Force shots | Out-Null
+Remove-Item "$env:APPDATA/tubefast" -Recurse -Force -ErrorAction SilentlyContinue
 $app = Start-Process $Exe -PassThru
 Start-Sleep $Settle
 $app.Refresh()
@@ -16,7 +17,11 @@ if ($State -eq "covered") {
   $cover.WindowState = "Maximized"
   $cover.TopMost = $true
   $cover.Show()
+  [Native.Window]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [Native.Window]::SetForegroundWindow($cover.Handle) | Out-Null
+  [Native.Window]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
   [System.Windows.Forms.Application]::DoEvents()
+  "COVER in front: $([Native.Window]::GetForegroundWindow() -eq $cover.Handle), $($cover.Bounds)"
 }
 if ($State -ne "open") { Start-Sleep 20 }
 $app.Refresh()
@@ -31,6 +36,7 @@ $shown = New-Object int[] 4
 [Native.Window]::GetClientRect($window, $shown) | Out-Null
 "WINDOW $($shown[2])x$($shown[3])"
 "MEASURED {0}, {1}: memory in Task Manager {2:N1} MB, whole working set {3:N1} MB, committed {4:N1} MB, CPU {5:N2}% of one core = {6:N3}% of the machine, {7} threads" -f $Label, $State, ($private.CookedValue / 1MB), ($app.WorkingSet64 / 1MB), ($app.PrivateMemorySize64 / 1MB), $share, ($share / [Environment]::ProcessorCount), $app.Threads.Count
+Get-Content "$env:APPDATA/tubefast/data/performance.csv" -ErrorAction SilentlyContinue | Select-Object -Last 2 | ForEach-Object { "OWN $_" }
 function Shoot([string]$Name) {
   $area = New-Object int[] 4
   [Native.Window]::GetClientRect($window, $area) | Out-Null
@@ -51,6 +57,7 @@ function Shoot([string]$Name) {
   "PICTURE-END $Name"
 }
 if ($Picture -and $State -eq "open") { Shoot $Label }
+if ($State -eq "covered") { Shoot "$Label-while-covered" }
 if ($State -ne "open") {
   if ($cover) { $cover.Close(); [System.Windows.Forms.Application]::DoEvents() }
   [Native.Window]::ShowWindow($window, 9) | Out-Null
