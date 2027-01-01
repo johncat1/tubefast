@@ -31,6 +31,7 @@ pub struct Telemetry {
     from: (Instant, Duration),
     due: Instant,
     state: &'static str,
+    settled: bool,
 }
 
 pub fn latest() -> Option<Measure> {
@@ -78,6 +79,7 @@ impl Telemetry {
             from: (now, spent()),
             due: now + FIRST_AFTER,
             state: "open",
+            settled: false,
         }
     }
 
@@ -90,6 +92,11 @@ impl Telemetry {
             self.due = now + FIRST_AFTER;
         }
         if now < self.due {
+            return;
+        }
+        if !std::mem::replace(&mut self.settled, true) {
+            self.from = (now, spent());
+            self.due = now + FIRST_AFTER;
             return;
         }
         self.due = now + EVERY;

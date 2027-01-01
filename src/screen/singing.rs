@@ -103,6 +103,7 @@ impl Singing {
         let Some((track, Words::Ready(lyrics))) = found else {
             view.set_may_romanize(false);
             view.set_synced(false);
+            view.set_source("".into());
             return self.forget();
         };
         view.set_synced(lyrics.synced);

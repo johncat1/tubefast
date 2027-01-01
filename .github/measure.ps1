@@ -1,6 +1,6 @@
 param([string]$Exe, [string]$Label, [ValidateSet("open", "covered", "minimized")][string]$State = "open", [int]$Settle = 20, [int]$Seconds = 30, [switch]$Picture)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint how, System.UIntPtr extra); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
+Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, System.IntPtr process); [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint mine, uint theirs, bool together); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId(); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
 [Native.Window]::SetProcessDPIAware() | Out-Null
 New-Item -ItemType Directory -Force shots | Out-Null
 Remove-Item "$env:APPDATA/tubefast" -Recurse -Force -ErrorAction SilentlyContinue
@@ -17,11 +17,14 @@ if ($State -eq "covered") {
   $cover.WindowState = "Maximized"
   $cover.TopMost = $true
   $cover.Show()
-  [Native.Window]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  $front = [Native.Window]::GetWindowThreadProcessId([Native.Window]::GetForegroundWindow(), [IntPtr]::Zero)
+  $mine = [Native.Window]::GetCurrentThreadId()
+  "FRONT before is Drift: $([Native.Window]::GetForegroundWindow() -eq $window)"
+  [Native.Window]::AttachThreadInput($mine, $front, $true) | Out-Null
   [Native.Window]::SetForegroundWindow($cover.Handle) | Out-Null
-  [Native.Window]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [Native.Window]::AttachThreadInput($mine, $front, $false) | Out-Null
   [System.Windows.Forms.Application]::DoEvents()
-  "COVER in front: $([Native.Window]::GetForegroundWindow() -eq $cover.Handle), $($cover.Bounds)"
+  "FRONT is the cover: $([Native.Window]::GetForegroundWindow() -eq $cover.Handle), $($cover.Bounds)"
 }
 if ($State -ne "open") { Start-Sleep 20 }
 $app.Refresh()
