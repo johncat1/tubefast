@@ -61,3 +61,18 @@ jobs:
         with:
           name: pictures
           path: shots
+
+  windows:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          ./.github/largest-screen.ps1
+          $under = Start-Process notepad -PassThru
+          Start-Sleep 4
+          ./.github/windows-list.ps1
+          "WIN ---- with a cover"
+          $cover = Start-Process pwsh -ArgumentList "-NoProfile", "-File", ".github/cover.ps1" -PassThru -NoNewWindow
+          Start-Sleep 10
+          ./.github/windows-list.ps1
