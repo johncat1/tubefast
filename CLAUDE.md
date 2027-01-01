@@ -2,7 +2,7 @@
 
 Nightboat was called Drift until January 2027 and started from Tubefast. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `nightboat-arm64.exe` is the main program. The same file is also published as `drift-arm64.exe`, which older installs look for. The `DriftRemote` window class and the `DRIFTS01` mark in saved songs stay too: Abyss and existing song files depend on them.
 
-YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/tubefast`, moving to `johncat1/nightboat`; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
+YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/nightboat`, which was `johncat1/tubefast` until January 2027; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
 
 ## Commands
 
