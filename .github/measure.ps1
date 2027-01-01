@@ -1,6 +1,6 @@
 param([string]$Exe, [string]$Label, [ValidateSet("open", "covered", "minimized")][string]$State = "open", [int]$Settle = 20, [int]$Seconds = 30, [switch]$Picture)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, System.IntPtr process); [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint mine, uint theirs, bool together); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId(); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
+Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr window, System.IntPtr canvas, uint how); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, ref uint process); [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(long point); [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr window, int[] area);'
 [Native.Window]::SetProcessDPIAware() | Out-Null
 New-Item -ItemType Directory -Force shots | Out-Null
 Remove-Item "$env:APPDATA/tubefast" -Recurse -Force -ErrorAction SilentlyContinue
@@ -12,19 +12,12 @@ $cover = $null
 $window = $app.MainWindowHandle
 if ($State -eq "minimized") { [Native.Window]::ShowWindow($window, 6) | Out-Null }
 if ($State -eq "covered") {
-  $cover = New-Object System.Windows.Forms.Form
-  $cover.FormBorderStyle = "None"
-  $cover.WindowState = "Maximized"
-  $cover.TopMost = $true
-  $cover.Show()
-  $front = [Native.Window]::GetWindowThreadProcessId([Native.Window]::GetForegroundWindow(), [IntPtr]::Zero)
-  $mine = [Native.Window]::GetCurrentThreadId()
-  "FRONT before is Drift: $([Native.Window]::GetForegroundWindow() -eq $window)"
-  [Native.Window]::AttachThreadInput($mine, $front, $true) | Out-Null
-  [Native.Window]::SetForegroundWindow($cover.Handle) | Out-Null
-  [Native.Window]::AttachThreadInput($mine, $front, $false) | Out-Null
-  [System.Windows.Forms.Application]::DoEvents()
-  "FRONT is the cover: $([Native.Window]::GetForegroundWindow() -eq $cover.Handle), $($cover.Bounds)"
+  $cover = Start-Process pwsh -ArgumentList "-NoProfile", "-File", "$PSScriptRoot/cover.ps1" -PassThru -NoNewWindow
+  Start-Sleep 8
+  $there = [Native.Window]::WindowFromPoint(900 + ([int64]500 -shl 32))
+  $owner = [uint32]0
+  [Native.Window]::GetWindowThreadProcessId($there, [ref]$owner) | Out-Null
+  "COVER on top: $($owner -eq $cover.Id), Drift is in front: $([Native.Window]::GetForegroundWindow() -eq $window)"
 }
 if ($State -ne "open") { Start-Sleep 20 }
 $app.Refresh()
@@ -62,7 +55,7 @@ function Shoot([string]$Name) {
 if ($Picture -and $State -eq "open") { Shoot $Label }
 if ($State -eq "covered") { Shoot "$Label-while-covered" }
 if ($State -ne "open") {
-  if ($cover) { $cover.Close(); [System.Windows.Forms.Application]::DoEvents() }
+  if ($cover) { Stop-Process $cover -Force }
   [Native.Window]::ShowWindow($window, 9) | Out-Null
   Start-Sleep -Milliseconds 700
   Shoot "$Label-back-from-$State"

@@ -3515,6 +3515,9 @@ mod tests {
         if let Some((next, _)) = songs.get(1) {
             player.plan_next(Some((next, 1)));
             listener.prepared();
+            until("the next song can start", || {
+                player.shared.transition.lock().unwrap().opening_loaded()
+            });
         } else {
             listener.decoded();
         }
