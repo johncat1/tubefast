@@ -48,6 +48,7 @@ component Body inherits Rectangle {
         if Shell.page == "stats": StatsPage { }
     }
     if Shell.queue-open: QueuePanel {
+        solid: !root.beside;
         x: root.width - self.width - Size.edge;
         y: Size.edge;
         width: Shell.queue-width;

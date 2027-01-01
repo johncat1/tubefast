@@ -561,7 +561,8 @@ export component Bars inherits Rectangle {
 
 export component Sheet inherits Rectangle {
     border-radius: Size.radius;
-    background: Ink.glass;
+    in property <bool> solid;
+    background: root.solid ? Ink.sheet : Ink.glass;
     border-width: 1px;
     border-color: Ink.rim;
 }

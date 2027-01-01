@@ -160,6 +160,8 @@ pub struct Sky {
     held: [Option<usize>; 2],
     rows: [[Vec<u16>; 3]; 2],
     row_shine: Vec<f32>,
+    veil_row: Vec<f32>,
+    veiled: Option<usize>,
     grain: Vec<[Vec<u16>; 2]>,
     mixed: [Vec<u16>; 3],
 }
@@ -246,6 +248,8 @@ impl Sky {
             held: [None; 2],
             rows: [empty(), empty()],
             row_shine: vec![0.0; half[0]],
+            veil_row: vec![0.0; half[0]],
+            veiled: None,
             grain: DITHER
                 .iter()
                 .map(|row| [0, 1].map(|odd| (0..half[0]).map(|x| row[(x * 2 + odd) % 8] * 4).collect()))
@@ -282,6 +286,7 @@ impl Sky {
 
     pub fn advance(&mut self, time: f32) {
         self.time = time;
+        self.veiled = None;
         self.held = [None; 2];
         let width = self.half[0];
         for (y, lit) in self.lit.iter_mut().enumerate() {
@@ -618,12 +623,15 @@ impl Sky {
             for (sum, shine) in shine.iter_mut().zip(&self.shine[y * width + from..y * width + to]) {
                 *sum = f32::from(*shine) / FULL;
             }
-            for veil in self.veils.iter().filter(|veil| at > veil.rows[0] && at < veil.rows[1]) {
-                let edges = veil.high.iter().zip(&veil.low);
-                for (((sum, (high, low)), soft), power) in shine.iter_mut().zip(edges).zip(&veil.soft).zip(&veil.shine) {
-                    let outside = (high - at).max(at - low).max(0.0) * soft;
-                    let near = (1.0 - outside).max(0.0);
-                    *sum += near * near * power;
+            if veiled {
+                if self.veiled.replace(y / 2) != Some(y / 2) {
+                    self.veil_row.fill(0.0);
+                    for veil in &self.veils {
+                        veil.light((y / 2) as f32 * 2.0 + 0.5, &mut self.veil_row);
+                    }
+                }
+                for (sum, veil) in shine.iter_mut().zip(&self.veil_row) {
+                    *sum += veil;
                 }
             }
             if let Some(glow) = glow {
@@ -652,6 +660,20 @@ impl Sky {
             for drop in &self.drops {
                 drop.lay(plate, self.half, y, row);
             }
+        }
+    }
+}
+
+impl Veil {
+    fn light(&self, at: f32, sums: &mut [f32]) {
+        if at < self.rows[0] - 1.0 || at > self.rows[1] + 1.0 {
+            return;
+        }
+        let edges = self.high.iter().zip(&self.low);
+        for (((sum, (high, low)), soft), power) in sums.iter_mut().zip(edges).zip(&self.soft).zip(&self.shine) {
+            let outside = (high - at).max(at - low).max(0.0) * soft;
+            let near = (1.0 - outside).max(0.0);
+            *sum += near * near * power;
         }
     }
 }

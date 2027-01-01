@@ -65,15 +65,21 @@ libc = "0.2"
 demo = []
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.release.package."*"]
+opt-level = "s"
 
 [profile.release.package.sky]
 opt-level = 3
 
 [profile.release.package.softbuffer]
+opt-level = 3
+
+[profile.release.package.i-slint-renderer-software]
 opt-level = 3
 
 [profile.release.package.opus-decoder]
