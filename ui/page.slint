@@ -1,0 +1,786 @@
+import { Ink, Motion, Size, Covers, Press } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Bars, Scroller, Field } from "parts.slint";
+import { Line, LineKind, Cell, Pages, Books } from "data.slint";
+
+component Cue inherits Rectangle {
+    in property <bool> playing;
+    in property <bool> lit;
+    in property <length> disc: 44px;
+    background: #000000.with-alpha(root.lit || root.playing ? 0.38 : 0);
+    animate background { duration: Motion.quick; }
+    if root.lit || root.playing: Rectangle {
+        width: root.disc;
+        height: root.disc;
+        border-radius: self.width / 2;
+        background: Ink.accent;
+        Glyph {
+            text: root.playing && !Pages.paused ? Icon.pause : Icon.play;
+            filled: true;
+            font-size: root.disc * 0.42;
+            color: Ink.on-accent;
+        }
+    }
+}
+
+component Link inherits Text {
+    in property <bool> linked;
+    in property <string> hint;
+    callback chosen(length, length);
+    overflow: elide;
+    vertical-alignment: center;
+    font-size: 13.5px;
+    color: over.has-hover && root.linked ? Ink.text : Ink.soft;
+    animate color { duration: Motion.quick; }
+    over := TouchArea {
+        width: min(root.width, root.preferred-width);
+        x: 0;
+        enabled: root.linked;
+        mouse-cursor: root.linked ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.chosen(self.absolute-position.x, self.absolute-position.y + self.height); }
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> line;
+    in property <int> at;
+    touch := Touch {
+        name: root.cell.title + ", " + root.cell.detail;
+        ring-radius: 12px;
+        chosen => { Pages.open(root.line, root.at); }
+        context(x, y) => { Pages.menu(root.line, root.at, x, y); }
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.width;
+        Cover {
+            width: root.width;
+            height: root.width;
+            url: root.cell.cover;
+            round: root.cell.round;
+            corner: 10px;
+            if root.cell.song: Cue {
+                lit: touch.lit;
+                playing: root.cell.playing;
+            }
+            if !root.cell.song: Rectangle { background: #ffffff.with-alpha(touch.lit ? 0.07 : 0); }
+        }
+    }
+    Words {
+        x: 2px;
+        y: root.width + 10px;
+        width: root.width - 4px;
+        height: 22px;
+        text: root.cell.title;
+        font-size: 15px;
+        font-weight: 500;
+        horizontal-alignment: root.cell.round ? center : left;
+        color: root.cell.playing ? Ink.accent : Ink.text;
+    }
+    Link {
+        x: 2px;
+        y: root.width + 32px;
+        width: root.width - 4px;
+        height: 20px;
+        text: root.cell.detail;
+        linked: root.cell.linked;
+        horizontal-alignment: root.cell.round ? center : left;
+        chosen(x, y) => { Pages.credit(root.line, root.at, x, y); }
+    }
+}
+
+component Compact inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> line;
+    in property <int> at;
+    property <length> side: root.height - 16px;
+    border-radius: 12px;
+    background: root.cell.playing ? Ink.accent.with-alpha(0.1) : touch.lit ? Ink.wash : Ink.none;
+    animate background { duration: Motion.quick; }
+    touch := Touch {
+        name: root.cell.title + ", " + root.cell.detail;
+        ring-radius: 12px;
+        chosen => { Pages.open(root.line, root.at); }
+        context(x, y) => { Pages.menu(root.line, root.at, x, y); }
+    }
+    Cover {
+        x: 8px;
+        width: root.side;
+        height: root.side;
+        url: root.cell.cover;
+        round: root.cell.round;
+        corner: 8px;
+        if root.cell.song: Cue {
+            disc: 30px;
+            lit: touch.lit;
+            playing: root.cell.playing;
+        }
+    }
+    Words {
+        x: root.side + 22px;
+        y: root.height / 2 - 21px;
+        width: root.width - self.x - 14px;
+        height: 21px;
+        text: root.cell.title;
+        font-weight: 500;
+        color: root.cell.playing ? Ink.accent : Ink.text;
+    }
+    Link {
+        x: root.side + 22px;
+        y: root.height / 2 + 1px;
+        width: root.width - self.x - 14px;
+        height: 19px;
+        text: root.cell.detail;
+        linked: root.cell.linked;
+        chosen(x, y) => { Pages.credit(root.line, root.at, x, y); }
+    }
+}
+
+component Track inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> line;
+    property <bool> numbered: root.cell.number > 0;
+    property <length> lead: root.numbered ? 52px : 66px;
+    property <bool> wide: root.width > 720px;
+    property <length> column: root.wide ? root.width * 0.27 : 0px;
+    property <length> tail: root.cell.song ? 138px : 44px;
+    property <bool> lit: touch.lit || more.lit || heart.lit;
+    border-radius: 10px;
+    background: root.cell.playing ? Ink.accent.with-alpha(0.1) : root.lit ? Ink.wash : Ink.none;
+    animate background { duration: Motion.quick; }
+    touch := Touch {
+        name: root.cell.title + ", " + root.cell.detail;
+        ring-radius: 10px;
+        chosen => { Pages.open(root.line, 0); }
+        context(x, y) => { Pages.menu(root.line, 0, x, y); }
+    }
+    if root.numbered: Rectangle {
+        x: 8px;
+        width: 36px;
+        if root.cell.playing: Bars { moving: !Pages.paused; }
+        if !root.cell.playing && !(root.lit && root.cell.song): Words {
+            text: root.cell.number;
+            font-size: 15px;
+            color: Ink.faint;
+            horizontal-alignment: center;
+        }
+        if !root.cell.playing && root.lit && root.cell.song: Glyph {
+            text: Icon.play;
+            filled: true;
+            font-size: 15px;
+        }
+    }
+    if !root.numbered: Cover {
+        x: 10px;
+        width: 42px;
+        height: 42px;
+        url: root.cell.cover;
+        round: root.cell.round;
+        corner: 6px;
+        if root.cell.song: Cue {
+            disc: 26px;
+            lit: root.lit;
+            playing: root.cell.playing;
+        }
+    }
+    Words {
+        x: root.lead;
+        y: root.height / 2 - 21px;
+        width: root.width - root.lead - root.column - root.tail - 16px;
+        height: 21px;
+        text: root.cell.title;
+        font-weight: 500;
+        color: root.cell.playing ? Ink.accent : Ink.text;
+    }
+    Link {
+        x: root.lead;
+        y: root.height / 2 + 1px;
+        width: root.width - root.lead - root.column - root.tail - 16px;
+        height: 19px;
+        text: root.cell.detail;
+        linked: root.cell.linked;
+        chosen(x, y) => { Pages.credit(root.line, 0, x, y); }
+    }
+    if root.wide: Link {
+        x: root.width - root.tail - root.column;
+        width: root.column - 12px;
+        height: 100%;
+        text: root.cell.extra;
+        linked: root.cell.album;
+        chosen => { Pages.album(root.line, 0); }
+    }
+    if root.cell.song: Words {
+        x: root.width - 46px - self.width;
+        width: 52px;
+        text: root.cell.duration;
+        font-size: 13.5px;
+        color: Ink.faint;
+        horizontal-alignment: right;
+    }
+    if root.cell.kept && root.cell.song: Glyph {
+        x: root.width - root.tail - 20px;
+        width: 16px;
+        text: Icon.check-circle;
+        filled: true;
+        font-size: 14px;
+        color: Ink.faint;
+    }
+    if !root.cell.song: Glyph {
+        x: root.width - 36px;
+        width: 20px;
+        text: Icon.caret-right;
+        font-size: 14px;
+        color: Ink.faint;
+    }
+    heart := Touch {
+        property <bool> shown: root.cell.song && (root.cell.liked || root.lit);
+        x: root.width - 134px;
+        width: 34px;
+        height: 34px;
+        enabled: root.cell.song;
+        steers: false;
+        hint: root.cell.liked ? "Remove from Liked songs" : "Add to Liked songs";
+        chosen => { Pages.like(root.line, 0); }
+        if heart.shown: Glyph {
+            text: Icon.heart;
+            filled: root.cell.liked;
+            font-size: 17px;
+            color: root.cell.liked ? Ink.accent : heart.has-hover ? Ink.text : Ink.soft;
+        }
+    }
+    more := Touch {
+        x: root.width - 42px;
+        width: 34px;
+        height: 34px;
+        enabled: root.cell.song;
+        steers: false;
+        hint: "More";
+        chosen => { Pages.menu(root.line, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
+        if root.lit && root.cell.song: Glyph {
+            text: Icon.dots-three;
+            font-size: 20px;
+            color: more.has-hover ? Ink.text : Ink.soft;
+        }
+    }
+}
+
+component HeroView inherits Rectangle {
+    in property <Line> line;
+    property <length> side: root.line.height - 8px;
+    Cover {
+        x: 0;
+        y: 0;
+        width: root.side;
+        height: root.side;
+        visible: root.line.hero.symbol == "";
+        url: root.line.hero.cover;
+        round: root.line.hero.round;
+        corner: 16px;
+    }
+    if root.line.hero.symbol != "": Rectangle {
+        x: 0;
+        y: 0;
+        width: root.side;
+        height: root.side;
+        border-radius: 16px;
+        background: @linear-gradient(145deg, Ink.accent, Ink.tide.darker(0.25));
+        Glyph {
+            text: root.line.hero.symbol;
+            filled: true;
+            font-size: 76px;
+            color: Ink.on-accent;
+        }
+    }
+    VerticalLayout {
+        x: root.side + 30px;
+        y: 0;
+        width: root.width - self.x;
+        height: root.side;
+        alignment: end;
+        spacing: 6px;
+        Text {
+            text: root.line.hero.title;
+            font-size: self.text.character-count > 34 ? 30px : self.text.character-count > 20 ? 40px : 50px;
+            font-weight: 600;
+            letter-spacing: -0.6px;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+            color: Ink.text;
+            accessible-role: text;
+        }
+        if root.line.hero.credit != "": Link {
+            text: root.line.hero.credit;
+            linked: root.line.hero.credit != "";
+            font-size: 15.5px;
+            font-weight: 500;
+            height: 22px;
+            chosen(x, y) => { Pages.credit(root.line.at, -1, x, y); }
+        }
+        if root.line.hero.detail != "": Words {
+            text: root.line.hero.detail;
+            font-size: 14px;
+            color: Ink.soft;
+            height: 20px;
+        }
+        Rectangle { height: 10px; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if root.line.hero.playable: Pill {
+                primary: true;
+                icon: Icon.play;
+                filled: true;
+                text: "Play";
+                clicked => { Pages.button(root.line.at, "play"); }
+            }
+            if root.line.hero.playable: Pill {
+                icon: Icon.shuffle;
+                text: "Shuffle";
+                clicked => { Pages.button(root.line.at, "shuffle"); }
+            }
+            if root.line.hero.keepable: Pill {
+                icon: root.line.hero.offline-part >= 1 ? Icon.check : Icon.cloud-arrow-down;
+                text: root.line.hero.offline;
+                hint: root.line.hero.offline-hint;
+                fraction: root.line.hero.offline-part;
+                clicked => { Pages.button(root.line.at, "offline"); }
+            }
+            if root.line.hero.shareable: IconButton {
+                icon: Icon.bookmark-simple;
+                filled: root.line.hero.saved;
+                ink: root.line.hero.saved ? Ink.accent : Ink.soft;
+                hint: root.line.hero.saved ? "Remove from library" : "Save to library";
+                clicked => { Pages.button(root.line.at, "save"); }
+            }
+            if root.line.hero.shareable: IconButton {
+                icon: Icon.push-pin;
+                filled: root.line.hero.pinned;
+                ink: root.line.hero.pinned ? Ink.accent : Ink.soft;
+                hint: root.line.hero.pinned ? "Remove from sidebar" : "Add to sidebar";
+                clicked => { Pages.button(root.line.at, "pin"); }
+            }
+            if root.line.hero.shareable: IconButton {
+                icon: Icon.share-network;
+                hint: "Copy link";
+                clicked => { Pages.button(root.line.at, "share"); }
+            }
+            if root.line.hero.clearable: Pill {
+                icon: Icon.trash;
+                text: "Clear history";
+                clicked => { Pages.button(root.line.at, "clear"); }
+            }
+        }
+    }
+}
+
+component Lead inherits Rectangle {
+    in property <Line> line;
+    property <Cell> cell: root.line.cells[0];
+    border-radius: 18px;
+    clip: true;
+    background: Ink.raised;
+    border-width: 1px;
+    border-color: Ink.hair;
+    Cover {
+        x: root.width - self.width;
+        y: 0;
+        width: root.height;
+        height: root.height;
+        corner: 0px;
+        url: root.cell.cover;
+    }
+    Rectangle {
+        x: root.width - root.height - 1px;
+        width: root.height * 0.6;
+        background: @linear-gradient(90deg, Ink.raised 0%, Ink.raised.with-alpha(0) 100%);
+    }
+    Rectangle { background: Ink.text.with-alpha(touch.lit ? 0.035 : 0); }
+    touch := Touch {
+        name: root.cell.title;
+        ring-radius: 18px;
+        chosen => { Pages.open(root.line.at, 0); }
+        context(x, y) => { Pages.menu(root.line.at, 0, x, y); }
+    }
+    VerticalLayout {
+        x: 28px;
+        y: 24px;
+        width: root.width - root.height * 0.82 - 28px;
+        height: root.height - 48px;
+        alignment: end;
+        spacing: 6px;
+        Text {
+            text: root.cell.title;
+            font-size: self.text.character-count > 30 ? 28px : self.text.character-count > 18 ? 36px : 46px;
+            font-weight: 600;
+            letter-spacing: -0.5px;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+            color: Ink.text;
+        }
+        Link {
+            text: root.cell.detail;
+            linked: root.cell.linked;
+            font-size: 15px;
+            height: 22px;
+            chosen(x, y) => { Pages.credit(root.line.at, 0, x, y); }
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Pill {
+                primary: root.cell.song;
+                filled: true;
+                icon: !root.cell.song ? Icon.caret-right : root.cell.playing && !Pages.paused ? Icon.pause : Icon.play;
+                text: !root.cell.song ? "Open" : root.cell.playing && !Pages.paused ? "Pause" : "Play";
+                clicked => { Pages.open(root.line.at, 0); }
+            }
+            if root.cell.song: more := IconButton {
+                width: 40px;
+                height: 40px;
+                icon: Icon.dots-three;
+                symbol: 22px;
+                hint: "More";
+                clicked => { Pages.menu(root.line.at, 0, self.absolute-position.x, self.absolute-position.y + 44px); }
+            }
+        }
+    }
+}
+
+component FolderTile inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> line;
+    in property <int> at;
+    border-radius: 13px;
+    background: touch.lit ? Ink.lift : Ink.wash;
+    animate background { duration: Motion.quick; }
+    Glyph {
+        x: 18px;
+        width: 28px;
+        text: root.cell.symbol;
+        filled: true;
+        font-size: 25px;
+        color: root.cell.tone;
+    }
+    Words {
+        x: 60px;
+        y: root.height / 2 - 21px;
+        width: root.width - 74px;
+        height: 21px;
+        text: root.cell.title;
+        font-weight: 500;
+    }
+    Words {
+        x: 60px;
+        y: root.height / 2 + 1px;
+        width: root.width - 74px;
+        height: 18px;
+        text: root.cell.detail;
+        font-size: 13px;
+        color: Ink.faint;
+    }
+    touch := Touch {
+        name: root.cell.title;
+        ring-radius: 13px;
+        chosen => { Pages.open(root.line, root.at); }
+        context(x, y) => { Pages.menu(root.line, root.at, x, y); }
+    }
+}
+
+component ShelfHead inherits Rectangle {
+    VerticalLayout {
+        alignment: start;
+        spacing: 14px;
+        Rectangle {
+            height: 52px;
+            if Books.folder == "": Words {
+                x: 0;
+                y: 0;
+                height: 36px;
+                width: 300px;
+                text: "Library";
+                font-size: 30px;
+                font-weight: 600;
+                letter-spacing: -0.4px;
+            }
+            if Books.folder == "": Words {
+                x: 0;
+                y: 35px;
+                height: 18px;
+                width: parent.width - 400px;
+                text: Books.summary;
+                font-size: 13px;
+                color: Ink.faint;
+            }
+            if Books.folder != "": HorizontalLayout {
+                x: 0;
+                spacing: 12px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icon.arrow-left;
+                        hint: "All folders";
+                        clicked => { Press.act("folders", ""); }
+                    }
+                }
+                Glyph { text: Icon.folder-open; filled: true; font-size: 26px; color: Books.folder-tone; }
+                Words { text: Books.folder; font-size: 26px; font-weight: 600; max-width: 380px; }
+                VerticalLayout {
+                    alignment: center;
+                    add := Pill {
+                        height: 34px;
+                        icon: Icon.plus;
+                        text: "Add item";
+                        clicked => { Books.add-menu(add.absolute-position.x, add.absolute-position.y + 36px); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: Icon.pencil-simple; hint: "Rename"; symbol: 17px; clicked => { Press.act("edit-folder", ""); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: Icon.trash; hint: "Delete folder"; symbol: 17px; clicked => { Press.act("delete-folder", ""); } }
+                }
+            }
+            HorizontalLayout {
+                x: parent.width - self.preferred-width;
+                width: self.preferred-width;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    order := Pill {
+                        height: 34px;
+                        quiet: true;
+                        icon: Icon.arrows-down-up;
+                        text: Books.order;
+                        clicked => { Books.order-menu(order.absolute-position.x, order.absolute-position.y + 36px); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        height: 34px;
+                        quiet: true;
+                        icon: Icon.folder-simple-plus;
+                        text: "New folder";
+                        clicked => { Press.act("new-folder", ""); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Books.grid ? Icon.list-bullets : Icon.squares-four;
+                        hint: Books.grid ? "Show as a list" : "Show as a grid";
+                        clicked => { Press.flag("grid", !Books.grid); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 38px;
+            spacing: 6px;
+            for name[at] in Books.tabs: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Chip {
+                    text: name;
+                    active: Books.tab == at;
+                    clicked => { Press.pick("tab", at); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Field {
+                max-width: 260px;
+                min-width: 130px;
+                horizontal-stretch: 1;
+                icon: Icon.magnifying-glass;
+                placeholder: "Filter library";
+                text <=> Books.filter;
+                edited(text) => { Press.act("library-filter", text); }
+            }
+        }
+        if Books.tags.length > 0: HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+            alignment: start;
+            for tag[at] in Books.tags: Chip {
+                tight: true;
+                text: at == 0 ? tag : "#" + tag;
+                active: Books.tag == at;
+                clicked => { Press.pick("tag", at); }
+            }
+        }
+    }
+}
+
+component Message inherits VerticalLayout {
+    in property <Line> line;
+    alignment: start;
+    spacing: 10px;
+    padding-top: 40px;
+    Glyph {
+        text: root.line.symbol;
+        font-size: 44px;
+        color: Ink.faint;
+    }
+    Words {
+        text: root.line.title;
+        font-size: 24px;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    Words {
+        text: root.line.detail;
+        font-size: 14.5px;
+        color: Ink.soft;
+        horizontal-alignment: center;
+    }
+    if root.line.action != "": HorizontalLayout {
+        alignment: center;
+        padding-top: 10px;
+        Pill {
+            text: root.line.action;
+            icon: Icon.arrow-clockwise;
+            clicked => { Pages.button(root.line.at, "retry"); }
+        }
+    }
+}
+
+component LineView inherits Rectangle {
+    in property <Line> line;
+    property <length> each: (root.width - (max(root.line.columns, 1) - 1) * root.line.gap) / max(root.line.columns, 1);
+    if root.line.kind == LineKind.heading: HorizontalLayout {
+        Words {
+            text: root.line.title;
+            font-size: root.line.large ? 30px : 21px;
+            font-weight: 600;
+            letter-spacing: root.line.large ? -0.4px : -0.1px;
+            horizontal-stretch: 1;
+        }
+        if root.line.busy: Words {
+            text: "Loading";
+            font-size: 13px;
+            color: Ink.faint;
+            horizontal-stretch: 0;
+        }
+        if root.line.action != "" && !root.line.busy: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Pill {
+                height: 32px;
+                quiet: true;
+                text: root.line.action;
+                clicked => { Pages.button(root.line.at, "fold"); }
+            }
+        }
+    }
+    if root.line.kind == LineKind.tiles: Rectangle {
+        for cell[at] in root.line.cells: Tile {
+            x: at * (root.each + root.line.gap);
+            y: 0;
+            width: root.each;
+            height: root.each + 54px;
+            cell: cell;
+            line: root.line.at;
+            at: at;
+        }
+    }
+    if root.line.kind == LineKind.chips: Rectangle {
+        for cell[at] in root.line.cells: Compact {
+            x: at * (root.each + root.line.gap);
+            width: root.each;
+            cell: cell;
+            line: root.line.at;
+            at: at;
+        }
+    }
+    if root.line.kind == LineKind.row: Rectangle {
+        for cell in root.line.cells: Track {
+            cell: cell;
+            line: root.line.at;
+        }
+    }
+    if root.line.kind == LineKind.shelf: ShelfHead { width: root.width; height: root.height; }
+    if root.line.kind == LineKind.folders: Rectangle {
+        for cell[at] in root.line.cells: FolderTile {
+            x: at * (root.each + root.line.gap);
+            y: 0;
+            width: root.each;
+            height: root.height - root.line.gap;
+            cell: cell;
+            line: root.line.at;
+            at: at;
+        }
+    }
+    if root.line.kind == LineKind.hero: HeroView { line: root.line; }
+    if root.line.kind == LineKind.lead: Rectangle {
+        for cell in root.line.cells: Lead { line: root.line; }
+    }
+    if root.line.kind == LineKind.message: Message { line: root.line; }
+    if root.line.kind == LineKind.ghost-tiles: Rectangle {
+        for at in root.line.columns: Rectangle {
+            x: at * (root.each + root.line.gap);
+            y: 0;
+            width: root.each;
+            Rectangle {
+                y: 0;
+                height: root.each;
+                border-radius: 10px;
+                background: Ink.hollow;
+            }
+            Rectangle {
+                x: 0;
+                y: root.each + 14px;
+                width: root.each * 0.7;
+                height: 12px;
+                border-radius: 4px;
+                background: Ink.hollow;
+            }
+        }
+    }
+    if root.line.kind == LineKind.ghost-rows: Rectangle {
+        Rectangle {
+            x: 10px;
+            width: 42px;
+            height: 42px;
+            border-radius: 6px;
+            background: Ink.hollow;
+        }
+        Rectangle {
+            x: 66px;
+            width: root.width * 0.3;
+            height: 12px;
+            border-radius: 4px;
+            background: Ink.hollow;
+        }
+    }
+    @children
+}
+
+export component Page inherits Scroller {
+    in property <length> side: Size.margin;
+    content: Pages.total;
+    property <int> turn: Pages.turn;
+    changed turn => { self.offset = -Pages.wanted; }
+    scrolled => { Pages.seen(-self.offset, self.height, self.width - 2 * root.side); }
+    changed width => { Pages.seen(-self.offset, self.height, self.width - 2 * root.side); }
+    changed height => { Pages.seen(-self.offset, self.height, self.width - 2 * root.side); }
+    init => {
+        self.offset = -Pages.wanted;
+        Pages.seen(-self.offset, self.height, self.width - 2 * root.side);
+    }
+    for line in Pages.lines: LineView {
+        x: root.side;
+        y: line.y;
+        width: root.width - 2 * root.side;
+        height: line.height;
+        line: line;
+    }
+}

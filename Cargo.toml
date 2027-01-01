@@ -2,17 +2,16 @@
 name = "tubefast"
 version = "0.28.2"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT"
 description = "YouTube Music, native and fast. A lightweight desktop client with no browser engine."
 repository = "https://github.com/johncat1/tubefast"
-keywords = ["youtube-music", "music", "player", "egui", "desktop"]
+keywords = ["youtube-music", "music", "player", "slint", "desktop"]
 categories = ["multimedia::audio"]
 
 [dependencies]
 base64 = "0.22"
-eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"] }
-egui-phosphor = { version = "0.11", default-features = false, features = ["regular", "fill"] }
+egui = { version = "0.33", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 flate2 = "1"
 memmap2 = "0.9"
@@ -21,26 +20,30 @@ ring = "0.17"
 raw-window-handle = "0.6"
 rodio = { version = "0.21", default-features = false, features = ["playback"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ron = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
+softbuffer = { version = "0.4.8", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mkv"] }
 ureq = { version = "2", features = ["json"] }
 webpki-roots = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Foundation", "Media", "Networking_Connectivity", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_Graphics_Dwm", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 global-hotkey = "0.9"
+
+[build-dependencies]
+slint-build = "=1.19.1"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-eframe = { version = "0.33", default-features = false, features = ["wgpu"] }
-egui-wgpu = { version = "0.33", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
@@ -54,17 +57,11 @@ async-channel = "2"
 futures-lite = "2"
 mpris-server = "0.10"
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
-winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
-glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
 libc = "0.2"
-smithay-client-toolkit = { version = "0.20", default-features = false }
 
 [features]
-capture = []
+demo = []
 
 [profile.release]
 opt-level = "s"
@@ -86,3 +83,4 @@ opt-level = 2
 
 [patch.crates-io]
 opus-decoder = { path = "vendor/opus-decoder" }
+softbuffer = { path = "vendor/softbuffer" }

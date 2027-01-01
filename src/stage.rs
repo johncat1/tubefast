@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, ColorImage};
+use egui::{Color32, ColorImage};
 use std::rc::Rc;
 
 pub const TEXT_SIZE: f32 = 25.0;

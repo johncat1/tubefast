@@ -1,0 +1,206 @@
+import { Ink, Motion, Size, Press, Hint, Keys } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Field, Scroller, Switch } from "parts.slint";
+
+export struct MenuRow {
+    kind: int,
+    icon: string,
+    text: string,
+    detail: string,
+    cover: string,
+    tone: color,
+    toned: bool,
+    filled: bool,
+    round: bool,
+    on: bool,
+}
+
+export global Menu {
+    in property <[MenuRow]> rows;
+    in property <bool> open;
+    in property <length> x;
+    in property <length> y;
+    in property <length> tall;
+    in property <[color]> swatches;
+    callback pick(int, int);
+    callback close();
+}
+
+export global Notice {
+    in property <string> text;
+    in property <string> action;
+    in property <[string]> news;
+    in property <string> version;
+    callback act();
+}
+
+export component MenuLayer inherits Rectangle {
+    if Menu.open: TouchArea {
+        clicked => { Menu.close(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) { Menu.close(); }
+        }
+        scroll-event(event) => { accept }
+    }
+    if Menu.open: card := Rectangle {
+        property <length> tall: min(Menu.tall + 12px, root.height - 24px);
+        property <float> shown: 0;
+        init => { self.shown = 1; }
+        animate shown { duration: Motion.quick; easing: ease-out; }
+        x: clamp(Menu.x, 8px, root.width - self.width - 12px);
+        y: Menu.y + self.tall > root.height - 12px ? max(12px, min(Menu.y - 8px, root.height - 12px) - self.tall) + (1 - self.shown) * 6px : Menu.y + 6px - (1 - self.shown) * 6px;
+        width: 268px;
+        height: self.tall;
+        border-radius: 14px;
+        background: Ink.raised;
+        border-width: 1px;
+        border-color: Ink.hair;
+        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000080;
+        opacity: self.shown;
+        TouchArea { }
+        rows := Scroller {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            content: Menu.tall;
+            VerticalLayout {
+                alignment: start;
+                for row[at] in Menu.rows: Rectangle {
+                    height: row.kind == 1 ? 11px : row.kind == 2 ? 58px : row.kind == 4 ? 40px : 38px;
+                    border-radius: 9px;
+                    background: (row.kind == 0 || row.kind == 3) && touch.lit ? Ink.lift : Ink.none;
+                    if row.kind == 1: Rectangle { height: 1px; x: 10px; width: parent.width - 20px; background: Ink.hair; }
+                    if row.kind == 2: Rectangle {
+                        Cover { x: 8px; width: 42px; height: 42px; url: row.cover; round: row.round; corner: 6px; }
+                        Words { x: 62px; y: 9px; height: 20px; width: parent.width - 70px; text: row.text; font-size: 14px; font-weight: 600; }
+                        Words { x: 62px; y: 29px; height: 18px; width: parent.width - 70px; text: row.detail; font-size: 12.5px; color: Ink.faint; }
+                    }
+                    if row.kind == 0 || row.kind == 3: Glyph {
+                        x: 10px;
+                        width: 22px;
+                        text: row.icon;
+                        filled: row.filled;
+                        font-size: 17px;
+                        color: row.toned ? row.tone : Ink.soft;
+                    }
+                    if row.kind == 0 || row.kind == 3: Words {
+                        x: 42px;
+                        width: parent.width - 42px - (row.kind == 3 ? 58px : 10px);
+                        text: row.text;
+                        font-size: 14px;
+                    }
+                    if row.kind == 3: Switch { x: parent.width - 52px; on: row.on; }
+                    touch := Touch {
+                        enabled: row.kind == 0 || row.kind == 3;
+                        name: row.text;
+                        ring-radius: 9px;
+                        chosen => { Menu.pick(at, 0); }
+                    }
+                    if row.kind == 4: HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        for swatch[index] in Menu.swatches: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: swatch;
+                                border-width: 2px;
+                                border-color: pot.has-hover ? Ink.text : Ink.none;
+                                pot := TouchArea { mouse-cursor: pointer; clicked => { Menu.pick(at, index); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HintLayer inherits Rectangle {
+    property <bool> due: false;
+    Timer {
+        interval: 550ms;
+        running: Hint.text != "" && !root.due;
+        triggered => { root.due = true; }
+    }
+    property <string> text: Hint.text;
+    changed text => { if (self.text == "") { root.due = false; } }
+    if root.due && Hint.text != "" && !Menu.open: Rectangle {
+        x: clamp(Hint.x - self.width / 2, 8px, root.width - self.width - 8px);
+        y: Hint.above ? Hint.y - self.height - 8px : Hint.y + self.height + 8px > root.height ? Hint.y - self.height - 48px : Hint.y + 8px;
+        width: words.preferred-width + 22px;
+        height: 30px;
+        border-radius: 8px;
+        background: Ink.raised;
+        border-width: 1px;
+        border-color: Ink.hair;
+        words := Words { text: Hint.text; font-size: 13px; horizontal-alignment: center; overflow: clip; }
+    }
+}
+
+export component NoticeLayer inherits Rectangle {
+    in property <length> foot;
+    if Notice.text != "": Rectangle {
+        property <float> shown: 0;
+        init => { self.shown = 1; }
+        animate shown { duration: Motion.settle; easing: ease-out; }
+        x: (root.width - self.width) / 2;
+        y: root.height - root.foot - self.height - 18px + (1 - self.shown) * 10px;
+        width: min(row.preferred-width, root.width - 80px);
+        height: 46px;
+        border-radius: 23px;
+        background: Ink.raised.brighter(12%);
+        border-width: 1px;
+        border-color: Ink.lift;
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000070;
+        opacity: self.shown;
+        row := HorizontalLayout {
+            padding-left: 22px;
+            padding-right: Notice.action == "" ? 22px : 8px;
+            spacing: 14px;
+            Words { text: Notice.text; font-size: 14.5px; }
+            if Notice.action != "": VerticalLayout {
+                alignment: center;
+                Pill {
+                    height: 32px;
+                    primary: true;
+                    text: Notice.action;
+                    clicked => { Notice.act(); }
+                }
+            }
+        }
+    }
+    if Notice.news.length > 0: Rectangle {
+        x: 20px;
+        y: root.height - root.foot - self.height - 20px;
+        width: 340px;
+        height: lines.preferred-height;
+        border-radius: 16px;
+        background: Ink.raised;
+        border-width: 1px;
+        border-color: Ink.hair;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000080;
+        lines := VerticalLayout {
+            padding: 18px;
+            spacing: 9px;
+            HorizontalLayout {
+                Words { text: "New in " + Notice.version; font-size: 16px; font-weight: 600; }
+                IconButton { width: 28px; height: 28px; symbol: 14px; icon: Icon.x; hint: "Close"; clicked => { Press.act("close-notes", ""); } }
+            }
+            for line in Notice.news: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout { padding-top: 7px; horizontal-stretch: 0; alignment: start; Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: Ink.accent; } }
+                Text { text: line; wrap: word-wrap; font-size: 13.5px; color: Ink.soft; }
+            }
+        }
+    }
+}

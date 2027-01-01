@@ -1,0 +1,116 @@
+import { Ink, Motion, Size, Covers, Press, Keys, Hint } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Words, Sheet, Glyph } from "parts.slint";
+import { LineKind, Cell, Hero, Line, Pages, Books } from "data.slint";
+import { Page } from "page.slint";
+import { SideRow, Side, Shell, QueueRow, Queue, Now, Sidebar, TopBar, QueuePanel, PlayerBar } from "shell.slint";
+import { MenuRow, Menu, Notice, MenuLayer, HintLayer, NoticeLayer } from "overlays.slint";
+import { LyricLine, Lyrics, Stage, StageView } from "stage.slint";
+import { EntryKind, Entry, StyleTile, Prefs, PrefsPage } from "prefs.slint";
+import { Stats, StatsPage } from "stats.slint";
+import { Dialog, DialogLayer } from "dialogs.slint";
+
+export { Ink, Motion, Covers, Press, Keys, Hint, Pages, Books, Side, Shell, Queue, Now, Menu, Notice, Lyrics, Stage, Prefs, Stats, Dialog }
+
+export struct MovingSpot {
+    x: length,
+    y: length,
+    shown: float,
+}
+
+export global Backdrop {
+    in property <image> picture;
+    in property <image> sprite;
+    in property <[MovingSpot]> spots;
+    in property <length> sprite-width;
+    in property <length> sprite-height;
+    in property <color> ground;
+}
+
+component Body inherits Rectangle {
+    property <bool> strip: Shell.page != "settings" && Shell.page != "plugins" && Shell.page != "stats";
+    sidebar := Sidebar {
+        x: 0;
+        y: 0;
+        width: Side.collapsed ? 72px : Side.width;
+        height: root.height - Size.bar;
+    }
+    property <length> left: sidebar.width + 2px;
+    property <bool> beside: Shell.queue-open && root.width - root.left > 560px + Shell.queue-width;
+    property <length> room: root.width - root.left - 10px - (root.beside ? Shell.queue-width + 10px : 0px);
+    TopBar {
+        x: root.left;
+        y: 0;
+        width: root.width - root.left;
+    }
+    Sheet {
+        x: root.left;
+        y: Size.top;
+        width: root.room;
+        height: root.height - Size.top - Size.bar - 2px;
+        clip: true;
+        if root.strip: Page { }
+        if Shell.page == "settings" || Shell.page == "plugins": PrefsPage { }
+        if Shell.page == "stats": StatsPage { }
+    }
+    if Shell.queue-open: QueuePanel {
+        x: root.width - self.width - 10px;
+        y: Size.top;
+        width: Shell.queue-width;
+        height: root.height - Size.top - Size.bar - 2px;
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Drift";
+    icon: @image-url("../assets/icon.png");
+    min-width: 940px;
+    min-height: 600px;
+    preferred-width: 1360px;
+    preferred-height: 860px;
+    background: Ink.base;
+    default-font-family: "Gabarito";
+    default-font-size: 15px;
+    in property <bool> awake: true;
+    callback release-keys();
+    release-keys => { rest.focus(); }
+    public function copy-text(words: string) {
+        clip.text = words;
+        clip.select-all();
+        clip.copy();
+    }
+    public function pasted() -> string {
+        clip.text = "";
+        clip.paste();
+        return clip.text;
+    }
+    rest := FocusScope { width: 0px; height: 0px; focus-on-tab-navigation: false; }
+    clip := TextInput { single-line: false; visible: false; width: 0px; height: 0px; }
+    Rectangle { background: Backdrop.ground; }
+    if root.awake && Backdrop.picture.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: Backdrop.picture;
+        image-fit: fill;
+    }
+    if root.awake: Rectangle {
+        for spot in Backdrop.spots: Image {
+            x: spot.x;
+            y: spot.y;
+            width: Backdrop.sprite-width;
+            height: Backdrop.sprite-height;
+            opacity: spot.shown;
+            source: Backdrop.sprite;
+            image-fit: fill;
+        }
+    }
+    if root.awake: Body { visible: !Shell.expanded; }
+    if root.awake && Shell.expanded: StageView { foot: Size.bar; }
+    if root.awake: PlayerBar {
+        y: root.height - self.height;
+    }
+    NoticeLayer { foot: Size.bar; }
+    DialogLayer { }
+    MenuLayer { }
+    HintLayer { }
+}

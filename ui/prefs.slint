@@ -1,0 +1,376 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Ink, Motion, Size, Covers } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller, Switch, Slider, Keycap } from "parts.slint";
+
+export enum EntryKind {
+    title,
+    switch,
+    slider,
+    choice,
+    note,
+    field,
+    keys,
+    styles,
+    bands,
+    corner,
+    hue,
+    foot,
+    gap,
+    made-with,
+}
+
+export struct Entry {
+    kind: EntryKind,
+    id: string,
+    icon: string,
+    title: string,
+    detail: string,
+    shown: string,
+    action: string,
+    options: [string],
+    colors: [color],
+    value: float,
+    at: int,
+    most: int,
+    on: bool,
+    off: bool,
+    warm: bool,
+    inner: bool,
+    first: bool,
+    last: bool,
+}
+
+export struct StyleTile {
+    name: string,
+    picture: image,
+    base: color,
+    panel: color,
+    accent: color,
+    index: int,
+}
+
+export global Prefs {
+    in property <string> title;
+    in property <string> reset;
+    in property <[Entry]> left;
+    in property <[Entry]> right;
+    in property <[StyleTile]> styles;
+    in property <int> style;
+    in property <[float]> bands;
+    in property <[string]> band-names;
+    in property <float> band-range: 12;
+    in property <length> wanted;
+    in property <int> turn;
+    callback flag(string, bool);
+    callback slide(string, float);
+    callback pick(string, int);
+    callback press(string, length, length);
+    callback typed(string, string);
+    callback left-field(string, string);
+    callback band(int, float);
+    callback width(length);
+    callback moved(length);
+}
+
+component Band inherits Rectangle {
+    in property <float> gain;
+    in property <string> name;
+    in property <int> at;
+    property <length> top: 26px;
+    property <length> reach: (root.height - 56px) / 2;
+    property <length> middle: root.top + root.reach;
+    Words {
+        y: 0;
+        height: 20px;
+        text: root.gain == 0 ? "0" : (root.gain > 0 ? "+" : "") + root.gain;
+        font-size: 12px;
+        horizontal-alignment: center;
+        color: root.gain == 0 ? Ink.faint : Ink.text;
+    }
+    Rectangle { y: root.top; width: 4px; height: 2 * root.reach; border-radius: 2px; background: Ink.text.with-alpha(0.12); }
+    Rectangle {
+        property <length> tall: abs(root.gain / Prefs.band-range) * root.reach;
+        y: root.gain > 0 ? root.middle - self.tall : root.middle;
+        width: 4px;
+        height: self.tall;
+        border-radius: 2px;
+        background: Ink.accent;
+    }
+    Rectangle {
+        y: root.middle - root.gain / Prefs.band-range * root.reach - 7px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: touch.has-hover || touch.pressed ? Ink.text : Ink.accent;
+    }
+    Words { y: root.height - 22px; height: 20px; text: root.name; font-size: 12px; color: Ink.faint; horizontal-alignment: center; }
+    touch := TouchArea {
+        mouse-cursor: ns-resize;
+        function aim() { Prefs.band(root.at, clamp((root.middle - self.mouse-y) / root.reach, -1, 1) * Prefs.band-range); }
+        pointer-event(event) => { if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { self.aim(); } }
+        moved => { self.aim(); }
+        double-clicked => { Prefs.band(root.at, 0); }
+    }
+}
+
+component EntryView inherits Rectangle {
+    in property <Entry> entry;
+    property <length> text-x: root.entry.inner ? 56px : 54px;
+    property <bool> solid: root.entry.kind != EntryKind.title && root.entry.kind != EntryKind.foot && root.entry.kind != EntryKind.gap;
+    vertical-stretch: 0;
+    opacity: root.entry.off ? 0.42 : 1;
+    if root.solid: Rectangle {
+        background: Ink.text.with-alpha(0.045);
+        border-top-left-radius: root.entry.first ? 14px : 0px;
+        border-top-right-radius: root.entry.first ? 14px : 0px;
+        border-bottom-left-radius: root.entry.last ? 14px : 0px;
+        border-bottom-right-radius: root.entry.last ? 14px : 0px;
+        if !root.entry.first && !root.entry.inner: Rectangle { y: 0; x: 54px; width: parent.width - 70px; height: 1px; background: Ink.text.with-alpha(0.05); }
+    }
+    if root.solid && root.entry.icon != "": Glyph {
+        x: 16px;
+        width: 24px;
+        height: root.entry.kind == EntryKind.bands || root.entry.kind == EntryKind.styles ? 0px : root.height;
+        text: root.entry.icon;
+        font-size: root.entry.inner ? 16px : 19px;
+        color: root.entry.on && root.entry.kind == EntryKind.switch && !root.entry.inner ? Ink.accent : Ink.soft;
+    }
+    if root.entry.kind == EntryKind.title: HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 2px;
+        height: 40px;
+        Words { text: root.entry.title; font-size: 18px; font-weight: 600; horizontal-stretch: 1; }
+        if root.entry.action != "": VerticalLayout { alignment: center; horizontal-stretch: 0; Pill { height: 30px; quiet: true; text: root.entry.action; clicked => { Prefs.press(root.entry.id, 0px, 0px); } } }
+    }
+    if root.entry.kind == EntryKind.foot: Text {
+        x: 6px;
+        y: 8px;
+        width: root.width - 12px;
+        text: root.entry.title;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Ink.faint;
+    }
+    if root.entry.kind == EntryKind.switch || root.entry.kind == EntryKind.note: VerticalLayout {
+        x: root.text-x;
+        width: root.width - root.text-x - (root.entry.kind == EntryKind.switch ? 74px : root.entry.action == "" ? 16px : 130px);
+        height: root.height;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.entry.title;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+            font-size: 14.5px;
+            font-weight: root.entry.inner || root.entry.kind == EntryKind.note ? 400 : 500;
+            color: root.entry.warm ? Ink.accent : Ink.text;
+        }
+        if root.entry.detail != "": Text { text: root.entry.detail; wrap: word-wrap; max-lines: 2; overflow: elide; font-size: 13px; color: Ink.faint; }
+    }
+    if root.entry.kind == EntryKind.switch: Switch { x: root.width - self.width - 16px; on: root.entry.on; }
+    if root.entry.kind == EntryKind.switch: Touch {
+        enabled: !root.entry.off;
+        name: root.entry.title;
+        ring-radius: 12px;
+        choice: true;
+        selected: root.entry.on;
+        chosen => { Prefs.flag(root.entry.id, !root.entry.on); }
+    }
+    if root.entry.kind == EntryKind.note && root.entry.action != "": ask := Pill {
+        x: root.width - self.width - 12px;
+        y: (root.height - self.height) / 2;
+        height: 34px;
+        text: root.entry.action;
+        enabled: !root.entry.off;
+        clicked => { Prefs.press(root.entry.id, ask.absolute-position.x, ask.absolute-position.y + 36px); }
+    }
+    if root.entry.kind == EntryKind.slider: HorizontalLayout {
+        x: root.text-x;
+        width: root.width - root.text-x - 18px;
+        height: root.height;
+        spacing: 14px;
+        Words { text: root.entry.title; font-size: 14.5px; horizontal-stretch: 1; }
+        Words { text: root.entry.shown; font-size: 13px; color: Ink.faint; horizontal-alignment: right; horizontal-stretch: 0; overflow: clip; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Slider {
+                width: min(190px, root.width * 0.4);
+                enabled: !root.entry.off;
+                value: root.entry.value;
+                name: root.entry.title;
+                shown: root.entry.shown;
+                moved(value) => { Prefs.slide(root.entry.id, value); }
+            }
+        }
+    }
+    if root.entry.kind == EntryKind.hue: HorizontalLayout {
+        x: root.text-x;
+        width: root.width - root.text-x - 18px;
+        height: root.height;
+        spacing: 14px;
+        Words { text: root.entry.title; font-size: 14.5px; horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            strip := Rectangle {
+                width: min(300px, root.width * 0.56);
+                height: 18px;
+                border-radius: 9px;
+                clip: true;
+                for tone[at] in root.entry.colors: Rectangle {
+                    x: round(strip.width * at / root.entry.colors.length / 1px) * 1px;
+                    width: ceil(strip.width / root.entry.colors.length / 1px) * 1px;
+                    background: tone;
+                }
+                Rectangle {
+                    x: clamp(strip.width * root.entry.value - 9px, 0px, strip.width - 18px);
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    border-width: 3px;
+                    border-color: white;
+                }
+                grab := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(event) => { if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { Prefs.slide(root.entry.id, clamp(self.mouse-x / strip.width, 0, 1)); } }
+                    moved => { Prefs.slide(root.entry.id, clamp(self.mouse-x / strip.width, 0, 1)); }
+                }
+            }
+        }
+    }
+    if root.entry.kind == EntryKind.choice: HorizontalLayout {
+        x: root.text-x;
+        width: root.width - root.text-x - 12px;
+        height: root.height;
+        spacing: 5px;
+        Words { text: root.entry.title; font-size: 14.5px; horizontal-stretch: 1; }
+        for option[at] in root.entry.options: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Chip {
+                tight: true;
+                text: option;
+                active: root.entry.at == at;
+                opacity: root.entry.most > 0 && at >= root.entry.most ? 0.35 : 1;
+                clicked => { if (!root.entry.off && (root.entry.most == 0 || at < root.entry.most)) { Prefs.pick(root.entry.id, at); } }
+            }
+        }
+    }
+    if root.entry.kind == EntryKind.field: Rectangle {
+        x: root.text-x;
+        width: root.width - root.text-x - 12px;
+        height: root.height;
+        Field {
+            y: 7px;
+            height: root.height - 14px;
+            placeholder: root.entry.title;
+            secret: root.entry.on;
+            text: root.entry.shown;
+            edited(text) => { Prefs.typed(root.entry.id, text); }
+            left => { Prefs.left-field(root.entry.id, self.text); }
+        }
+    }
+    if root.entry.kind == EntryKind.keys: Rectangle {
+        Words { x: root.text-x; y: root.entry.detail == "" ? 0px : 9px; height: root.entry.detail == "" ? root.height : 20px; width: root.width - 260px; text: root.entry.title; font-size: 14.5px; }
+        if root.entry.detail != "": Words { x: root.text-x; y: 29px; height: 18px; width: root.width - root.text-x - 190px; text: root.entry.detail; font-size: 12.5px; color: root.entry.warm ? Ink.accent : Ink.faint; }
+        HorizontalLayout {
+            x: root.width - self.preferred-width - 14px;
+            width: self.preferred-width;
+            height: root.height;
+            spacing: 5px;
+            for cap in root.entry.options: Keycap { text: cap; bright: true; }
+            if root.entry.shown != "": Words { text: root.entry.shown; font-size: 13px; color: Ink.faint; }
+        }
+        Touch { enabled: !root.entry.off; name: root.entry.title; ring-radius: 12px; chosen => { Prefs.press(root.entry.id, 0px, 0px); } }
+    }
+    if root.entry.kind == EntryKind.styles: HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        for tile in Prefs.styles: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 11px;
+            background: pick.lit ? Ink.wash : Ink.none;
+            border-width: (Prefs.style == tile.index) ? 2px : 0px;
+            border-color: Ink.accent;
+            Rectangle {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 38px;
+                border-radius: 8px;
+                clip: true;
+                background: tile.base;
+                if tile.picture.width > 0: Image { width: 100%; height: 100%; source: tile.picture; image-fit: cover; image-rendering: smooth; }
+                if tile.picture.width == 0: Rectangle { x: 8px; y: 8px; width: parent.width * 0.3; height: parent.height - 16px; border-radius: 4px; background: tile.panel; }
+                if tile.picture.width == 0: Rectangle { x: parent.width * 0.3 + 14px; y: 8px; width: parent.width * 0.7 - 22px; height: parent.height - 16px; border-radius: 4px; background: tile.panel; }
+                Rectangle { x: parent.width - 26px; y: parent.height - 16px; width: 18px; height: 8px; border-radius: 4px; background: tile.accent; }
+            }
+            Words { y: parent.height - 28px; height: 22px; text: tile.name; font-size: 13px; font-weight: (Prefs.style == tile.index) ? 600 : 500; horizontal-alignment: center; color: (Prefs.style == tile.index) ? Ink.text : Ink.soft; }
+            pick := Touch { name: tile.name; ring-radius: 11px; choice: true; selected: (Prefs.style == tile.index); chosen => { Prefs.pick("style", tile.index); } }
+        }
+    }
+    if root.entry.kind == EntryKind.bands: Rectangle {
+        x: 12px;
+        width: root.width - 24px;
+        height: root.height;
+        for gain[at] in Prefs.bands: Band {
+            x: at * parent.width / Prefs.bands.length;
+            y: 6px;
+            width: parent.width / Prefs.bands.length;
+            height: root.height - 12px;
+            gain: gain;
+            name: Prefs.band-names[at];
+            at: at;
+        }
+    }
+    if root.entry.kind == EntryKind.corner: Rectangle {
+        Words { x: root.text-x; width: 160px; text: root.entry.title; font-size: 14.5px; }
+        Pill { x: root.width - 160px; y: (root.height - 34px) / 2; height: 34px; text: "Try it"; clicked => { Prefs.press("try-popup", 0px, 0px); } }
+        Rectangle {
+            x: root.width - 72px;
+            width: 56px;
+            height: 36px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Ink.text.with-alpha(0.25);
+            for name[at] in ["Top left", "Top right", "Bottom left", "Bottom right"]: Rectangle {
+                x: mod(at, 2) * 28px;
+                y: floor(at / 2) * 18px;
+                width: 28px;
+                height: 18px;
+                Rectangle { width: 16px; height: 7px; border-radius: 3px; background: root.entry.at == at ? Ink.accent : spot.has-hover ? Ink.text.with-alpha(0.35) : Ink.text.with-alpha(0.13); }
+                spot := Touch { name: name; chosen => { Prefs.pick("popup-corner", at); } }
+            }
+        }
+    }
+    if root.entry.kind == EntryKind.made-with: HorizontalLayout { alignment: center; AboutSlint { width: 240px; height: root.height; } }
+}
+
+component Column inherits VerticalLayout {
+    in property <[Entry]> entries;
+    alignment: start;
+    for entry in root.entries: EntryView {
+        entry: entry;
+        height: entry.kind == EntryKind.title ? 44px : entry.kind == EntryKind.foot ? (entry.title.character-count > 90 ? 46px : 30px) : entry.kind == EntryKind.gap ? 22px : entry.kind == EntryKind.styles ? 136px : entry.kind == EntryKind.bands ? 190px : entry.kind == EntryKind.made-with ? 96px : entry.inner ? 44px : entry.detail != "" || entry.kind == EntryKind.keys ? 60px : 50px;
+    }
+}
+
+export component PrefsPage inherits Scroller {
+    property <length> room: min(root.width - 2 * Size.margin, 1240px);
+    property <bool> wide: root.room > 940px;
+    property <length> each: root.wide ? (root.room - 28px) / 2 : min(root.room, 720px);
+    property <length> edge: (root.width - (root.wide ? root.room : root.each)) / 2;
+    property <int> turn: Prefs.turn;
+    changed turn => { self.offset = -Prefs.wanted; }
+    content: max(one.preferred-height, two.preferred-height) + 130px;
+    scrolled => { Prefs.moved(-self.offset); }
+    init => { self.offset = -Prefs.wanted; Prefs.width(self.room); }
+    changed room => { Prefs.width(self.room); }
+    Words { x: root.edge; y: 26px; height: 42px; text: Prefs.title; font-size: 30px; font-weight: 600; letter-spacing: -0.4px; }
+    if Prefs.reset != "": Pill { x: root.edge + (root.wide ? root.room : root.each) - self.width; y: 30px; height: 34px; quiet: true; text: Prefs.reset; clicked => { Prefs.press("reset", 0px, 0px); } }
+    one := Column { x: root.edge; y: 84px; width: root.each; height: self.preferred-height; entries: Prefs.left; }
+    two := Column { x: root.edge + root.each + 28px; y: 84px; width: root.each; height: self.preferred-height; entries: Prefs.right; }
+}

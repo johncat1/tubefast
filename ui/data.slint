@@ -1,0 +1,97 @@
+export enum LineKind {
+    blank,
+    heading,
+    tiles,
+    chips,
+    row,
+    hero,
+    lead,
+    message,
+    ghost-tiles,
+    ghost-rows,
+    shelf,
+    folders,
+}
+
+export struct Cell {
+    title: string,
+    detail: string,
+    extra: string,
+    duration: string,
+    cover: string,
+    symbol: string,
+    tone: color,
+    number: int,
+    round: bool,
+    song: bool,
+    playing: bool,
+    liked: bool,
+    kept: bool,
+    linked: bool,
+    album: bool,
+}
+
+export struct Hero {
+    title: string,
+    detail: string,
+    credit: string,
+    cover: string,
+    symbol: string,
+    round: bool,
+    playable: bool,
+    keepable: bool,
+    saved: bool,
+    pinned: bool,
+    shareable: bool,
+    clearable: bool,
+    offline: string,
+    offline-hint: string,
+    offline-part: float,
+}
+
+export struct Line {
+    kind: LineKind,
+    at: int,
+    y: length,
+    height: length,
+    columns: int,
+    gap: length,
+    title: string,
+    detail: string,
+    action: string,
+    symbol: string,
+    busy: bool,
+    large: bool,
+    hero: Hero,
+    cells: [Cell],
+}
+
+export global Pages {
+    in property <[Line]> lines;
+    in property <length> total;
+    in property <bool> paused;
+    in property <length> wanted;
+    in property <int> turn;
+    callback open(int, int);
+    callback like(int, int);
+    callback menu(int, int, length, length);
+    callback credit(int, int, length, length);
+    callback album(int, int);
+    callback button(int, string);
+    callback seen(length, length, length);
+}
+
+export global Books {
+    in property <string> summary;
+    in property <string> folder;
+    in property <color> folder-tone;
+    in property <string> order;
+    in property <bool> grid: true;
+    in property <[string]> tabs;
+    in property <int> tab;
+    in property <[string]> tags;
+    in property <int> tag;
+    in-out property <string> filter;
+    callback order-menu(length, length);
+    callback add-menu(length, length);
+}

@@ -129,8 +129,6 @@ struct Shared {
     rests: AtomicUsize,
     #[cfg(test)]
     before_publish: Mutex<Option<Hook>>,
-    #[cfg(feature = "capture")]
-    play_pressed: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -1579,49 +1577,6 @@ fn prepare_loop(jobs: Receiver<Job>, shared: Arc<Shared>, streams: Arc<dyn Strea
     }
 }
 
-#[cfg(feature = "capture")]
-#[derive(Default)]
-struct Meter {
-    generation: u64,
-    silence: u64,
-    quiet_end: u64,
-    quiet_start: Option<u64>,
-    promoted: bool,
-}
-
-#[cfg(feature = "capture")]
-impl Meter {
-    const QUIET: f32 = 1.0 / 10_000.0;
-
-    fn heard(&mut self, generation: u64, chunk: &Chunk) {
-        let quiet = |sample: &&f32| sample.abs() < Self::QUIET;
-        let ms = |samples: u64| samples as f64 * 1000.0 / (chunk.rate.max(1) as u64 * chunk.channels.max(1) as u64) as f64;
-        if self.generation != 0 && self.generation != generation {
-            eprintln!(
-                "handoff: inserted_silent_samples={} ({:.1} ms) prepared={} quiet_end_of_first={:.1} ms rate={}",
-                self.silence,
-                ms(self.silence),
-                if self.promoted { "yes" } else { "no" },
-                ms(self.quiet_end),
-                chunk.rate,
-            );
-            (self.quiet_start, self.quiet_end) = (Some(0), 0);
-        }
-        if let Some(before) = self.quiet_start {
-            let leading = chunk.samples.iter().take_while(quiet).count();
-            let total = before + leading as u64;
-            self.quiet_start = Some(total);
-            if leading < chunk.samples.len() {
-                eprintln!("handoff: quiet_start_of_second={:.1} ms", ms(total));
-                self.quiet_start = None;
-            }
-        }
-        let trailing = chunk.samples.iter().rev().take_while(quiet).count();
-        self.quiet_end = trailing as u64 + if trailing == chunk.samples.len() { self.quiet_end } else { 0 };
-        (self.generation, self.silence, self.promoted) = (generation, 0, false);
-    }
-}
-
 #[derive(Default)]
 struct Seam {
     last: Vec<f32>,
@@ -1669,8 +1624,6 @@ impl Seam {
 struct PcmSource {
     chunks: Chunks,
     ahead: VecDeque<Chunk>,
-    #[cfg(feature = "capture")]
-    meter: Meter,
     samples: Vec<f32>,
     at: usize,
     rate: u32,
@@ -1699,8 +1652,6 @@ impl PcmSource {
         let mut source = Self {
             chunks,
             ahead: VecDeque::new(),
-            #[cfg(feature = "capture")]
-            meter: Meter::default(),
             samples: vec![0.0; SILENCE_SAMPLES],
             at: 0,
             rate: 44_100,
@@ -1774,10 +1725,6 @@ impl PcmSource {
             let (epoch, revision) = (self.shared.epoch.load(Relaxed), self.shared.revision.load(Relaxed));
             Blend::new(tail, even, epoch, revision)
         });
-        #[cfg(feature = "capture")]
-        {
-            self.meter.promoted = true;
-        }
         self.shared.ring_waiting();
         (self.wake)();
         true
@@ -1882,15 +1829,6 @@ impl PcmSource {
             self.shared.position_ms.store(chunk.start_ms, Relaxed);
             self.chunk_ms = chunk.start_ms as f64;
             self.shared.beat.mark(chunk.epoch, self.chunk_ms, true);
-            #[cfg(feature = "capture")]
-            if let Some(pressed) = self.shared.play_pressed.lock().unwrap().take() {
-                crate::phase(&format!(
-                    "play to first sample took {:.0} ms",
-                    pressed.elapsed().as_secs_f32() * 1000.0
-                ));
-            }
-            #[cfg(feature = "capture")]
-            self.meter.heard(self.shared.generation.load(Relaxed), &chunk);
             self.epoch = chunk.epoch;
             self.rate = chunk.rate;
             self.channels = chunk.channels;
@@ -1904,10 +1842,6 @@ impl PcmSource {
         self.shared.beat.mark(self.epoch, self.chunk_ms, false);
         self.samples.clear();
         self.samples.resize(SILENCE_SAMPLES, 0.0);
-        #[cfg(feature = "capture")]
-        {
-            self.meter.silence += SILENCE_SAMPLES as u64;
-        }
         let since = *self.starved.get_or_insert_with(Instant::now);
         if since.elapsed() >= STALL_AFTER && !self.shared.paused.load(Relaxed) && !self.shared.buffering.swap(true, Relaxed) {
             (self.wake)();
@@ -2677,6 +2611,16 @@ impl Status {
         self.0.set_paused(paused);
     }
 
+    #[cfg(feature = "demo")]
+    pub fn pretend(&self, position_ms: u64, duration_ms: u64) {
+        self.0.position_ms.store(position_ms, Relaxed);
+        self.0.duration_ms.store(duration_ms, Relaxed);
+        self.0.buffered.store(640, Relaxed);
+        self.0.paused.store(false, Relaxed);
+        self.0.loading.store(false, Relaxed);
+        self.0.failed.store(false, Relaxed);
+    }
+
     pub fn stop_waiting(&self) {
         self.0.ring_waiting();
     }
@@ -2765,7 +2709,7 @@ impl Player {
             sink: None,
             chunks: Arc::new(Mutex::new(chunks)),
             wake,
-            volume: if cfg!(feature = "capture") { 0.0 } else { 1.0 },
+            volume: 1.0,
             wanted_paused: AtomicBool::new(true),
             output: None,
             no_output: true,
@@ -2909,10 +2853,6 @@ impl Player {
 
     pub fn set_paused(&self, paused: bool) {
         self.wanted_paused.store(paused, Relaxed);
-        #[cfg(feature = "capture")]
-        if !paused && self.shared.paused.load(Relaxed) {
-            self.shared.play_pressed.lock().unwrap().get_or_insert_with(Instant::now);
-        }
         self.shared.set_paused(paused || self.no_output);
         if let Some(output) = &self.output {
             let _ = output.orders.send(if paused { Order::Pause } else { Order::Play });
@@ -2931,11 +2871,6 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, volume: f32) {
-        #[cfg(feature = "capture")]
-        let volume = {
-            let _ = volume;
-            0.0
-        };
         self.volume = volume;
         if let Some(sink) = &self.sink {
             sink.set_volume(volume * volume);

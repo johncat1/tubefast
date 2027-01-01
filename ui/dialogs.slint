@@ -1,0 +1,228 @@
+import { Ink, Motion, Size, Press, Keys } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller } from "parts.slint";
+import { Menu } from "overlays.slint";
+
+export enum DialogKind {
+    none,
+    question,
+    sign-in,
+    browsers,
+    folder,
+    tags,
+}
+
+export struct Browser {
+    name: string,
+    logo: image,
+    last: bool,
+}
+
+export global Dialog {
+    in property <DialogKind> kind;
+    in property <string> title;
+    in property <string> words;
+    in property <string> icon;
+    in property <string> yes;
+    in property <string> also;
+    in property <string> name;
+    in property <int> color;
+    in property <bool> busy;
+    in property <string> status;
+    in property <string> promise;
+    in property <[Browser]> browsers;
+    in property <[string]> tags;
+    in property <[string]> known-tags;
+    callback close();
+    callback agree();
+    callback other();
+    callback browser();
+    callback cookie(string);
+    callback pick-browser(int);
+    callback save-folder(string, int);
+    callback add-tag(string);
+    callback remove-tag(string);
+}
+
+component Head inherits HorizontalLayout {
+    height: 34px;
+    spacing: 12px;
+    Words { text: Dialog.title; font-size: 21px; font-weight: 600; letter-spacing: -0.2px; horizontal-stretch: 1; }
+    IconButton { width: 32px; height: 32px; symbol: 15px; icon: Icon.x; hint: "Close"; clicked => { Dialog.close(); } }
+}
+
+component Question inherits VerticalLayout {
+    spacing: 12px;
+    Text { text: Dialog.title; wrap: word-wrap; font-size: 21px; font-weight: 600; letter-spacing: -0.2px; }
+    Text { text: Dialog.words; wrap: word-wrap; font-size: 14.5px; color: Ink.soft; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+        alignment: start;
+        Pill { primary: true; text: "Cancel"; clicked => { Dialog.close(); } }
+        Pill { icon: Dialog.icon; text: Dialog.yes; danger: true; clicked => { Dialog.agree(); } }
+        if Dialog.also != "": Pill { quiet: true; text: Dialog.also; clicked => { Dialog.other(); } }
+    }
+}
+
+component SignIn inherits VerticalLayout {
+    spacing: 12px;
+    Head { }
+    Text { text: "Your own home feed and playlists from YouTube Music."; wrap: word-wrap; font-size: 14.5px; color: Ink.soft; }
+    HorizontalLayout { alignment: start; padding-top: 6px; Pill { primary: true; icon: Icon.globe; text: "Continue in browser"; enabled: !Dialog.busy; clicked => { Dialog.browser(); } } }
+    Text { text: "Opens a separate Chrome, Edge, Brave, Firefox or a similar browser window. Sign in to Google there and it closes by itself."; wrap: word-wrap; font-size: 13px; color: Ink.faint; }
+    if Dialog.status != "": Rectangle {
+        border-radius: 10px;
+        background: Ink.wash;
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 10px;
+            if Dialog.busy: VerticalLayout { alignment: center; horizontal-stretch: 0; Glyph { text: Icon.timer; font-size: 16px; color: Ink.accent; } }
+            Text { text: Dialog.status; wrap: word-wrap; font-size: 13.5px; }
+        }
+    }
+    Words { height: 30px; text: "Or paste your cookie (harder)"; font-size: 13.5px; font-weight: 600; color: Ink.soft; vertical-alignment: bottom; }
+    for step in [
+        "1.  Open a private window, go to music.youtube.com and sign in.",
+        "2.  Press F12, open Network and click a request to music.youtube.com.",
+        "3.  Copy the whole cookie value under Request Headers, paste it here, then close that window without signing out.",
+    ]: Text { text: step; wrap: word-wrap; font-size: 13px; color: Ink.faint; }
+    HorizontalLayout {
+        spacing: 8px;
+        cookie := Field { horizontal-stretch: 1; secret: true; placeholder: "SID=...; SAPISID=...; LOGIN_INFO=..."; accepted(text) => { Dialog.cookie(text); } }
+        VerticalLayout { alignment: center; horizontal-stretch: 0; Pill { height: 38px; text: "Use this"; enabled: !Dialog.busy && cookie.text != ""; clicked => { Dialog.cookie(cookie.text); } } }
+    }
+    Text { text: Dialog.promise; wrap: word-wrap; font-size: 12.5px; color: Ink.faint; }
+}
+
+component Browsers inherits VerticalLayout {
+    spacing: 8px;
+    Head { }
+    for browser[at] in Dialog.browsers: Rectangle {
+        height: 54px;
+        border-radius: 12px;
+        background: pick.lit ? Ink.lift : Ink.wash;
+        if browser.logo.width > 0: Image { x: 16px; width: 26px; height: 26px; source: browser.logo; colorize: Ink.text; image-rendering: smooth; }
+        if browser.logo.width == 0: Glyph { x: 16px; width: 26px; text: Icon.globe; font-size: 24px; color: Ink.soft; }
+        Words { x: 58px; width: parent.width - 150px; text: browser.name; font-size: 15px; font-weight: 500; }
+        if browser.last: Words { x: parent.width - 96px; width: 80px; text: "Last used"; font-size: 12.5px; color: Ink.faint; horizontal-alignment: right; }
+        pick := Touch { name: browser.name; ring-radius: 12px; chosen => { Dialog.pick-browser(at); } }
+    }
+}
+
+component FolderForm inherits VerticalLayout {
+    property <int> color: Dialog.color;
+    spacing: 16px;
+    Head { }
+    name := Field {
+        roomy: true;
+        placeholder: "Folder name, like Chill or Workout";
+        init => {
+            self.text = Dialog.name;
+            self.focus();
+            self.pick-all();
+        }
+        accepted(text) => { Dialog.save-folder(text, root.color); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 12px;
+        height: 32px;
+        for swatch[at] in Menu.swatches: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                border-width: 2px;
+                border-color: root.color == at ? Ink.text : Ink.none;
+                Rectangle { width: 20px; height: 20px; border-radius: 10px; background: swatch; }
+                Touch { name: "Colour " + (at + 1); ring-radius: 15px; choice: true; selected: root.color == at; chosen => { root.color = at; } }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Pill { primary: true; icon: Icon.check; text: "Save"; clicked => { Dialog.save-folder(name.text, root.color); } }
+        Pill { text: "Cancel"; clicked => { Dialog.close(); } }
+    }
+}
+
+component TagForm inherits VerticalLayout {
+    spacing: 12px;
+    Head { }
+    Words { text: Dialog.words; font-size: 14px; color: Ink.soft; }
+    HorizontalLayout {
+        spacing: 8px;
+        tag := Field {
+            horizontal-stretch: 1;
+            placeholder: "Add a tag, like focus or chill";
+            init => { self.focus(); }
+            accepted(text) => {
+                Dialog.add-tag(text);
+                self.text = "";
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Pill {
+                height: 38px;
+                primary: true;
+                text: "Add";
+                clicked => {
+                    Dialog.add-tag(tag.text);
+                    tag.text = "";
+                }
+            }
+        }
+    }
+    if Dialog.tags.length > 0: Words { text: "On this one"; font-size: 13px; color: Ink.faint; }
+    for name in Dialog.tags: HorizontalLayout { alignment: start; Chip { icon: Icon.x; active: true; text: name; clicked => { Dialog.remove-tag(name); } } }
+    if Dialog.known-tags.length > 0: Words { text: "Tags you already use"; font-size: 13px; color: Ink.faint; }
+    for name in Dialog.known-tags: HorizontalLayout { alignment: start; Chip { icon: Icon.plus; text: name; clicked => { Dialog.add-tag(name); } } }
+}
+
+export component DialogLayer inherits Rectangle {
+    if Dialog.kind != DialogKind.none: Rectangle {
+        background: #0000008c;
+        TouchArea {
+            clicked => { Dialog.close(); }
+            scroll-event(event) => { accept }
+        }
+        card := Rectangle {
+            property <float> shown: 0;
+            init => { self.shown = 1; }
+            animate shown { duration: Motion.settle; easing: ease-out; }
+            property <length> tall: inside.preferred-height;
+            width: Dialog.kind == DialogKind.sign-in ? 500px : Dialog.kind == DialogKind.question ? 480px : 400px;
+            height: min(self.tall, root.height - 40px);
+            y: (root.height - self.height) / 2 + (1 - self.shown) * 10px;
+            opacity: self.shown;
+            border-radius: 20px;
+            background: Ink.raised;
+            border-width: 1px;
+            border-color: Ink.hair;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 14px;
+            drop-shadow-color: #00000090;
+            TouchArea { }
+            Scroller {
+                width: parent.width;
+                height: parent.height;
+                content: parent.tall;
+                inside := VerticalLayout {
+                    width: parent.width;
+                    padding: 28px;
+                    alignment: start;
+                    if Dialog.kind == DialogKind.question: Question { }
+                    if Dialog.kind == DialogKind.sign-in: SignIn { }
+                    if Dialog.kind == DialogKind.browsers: Browsers { }
+                    if Dialog.kind == DialogKind.folder: FolderForm { }
+                    if Dialog.kind == DialogKind.tags: TagForm { }
+                }
+            }
+        }
+    }
+}

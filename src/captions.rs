@@ -2,7 +2,7 @@ use crate::player::Status;
 use crate::popup;
 use crate::stage::{Cloth, Print, ROWS, TEXT_SIZE, Tone};
 use crate::ytm::{Lyrics, PAUSE};
-use eframe::egui::{self, Color32};
+use egui::{self, Color32};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -135,7 +135,7 @@ fn nudged(lines: &[(u64, String)], by_ms: i32) -> Vec<(u64, String)> {
 }
 
 fn readable(ctx: &egui::Context, line: &str) -> String {
-    let font = crate::ui::caption_font(TEXT_SIZE);
+    let font = crate::lettering::caption_font(TEXT_SIZE);
     let joins = |letter: char| matches!(letter, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
     let kept: String = ctx.fonts_mut(|fonts| {
         line.chars()
@@ -360,7 +360,7 @@ impl Drop for Captions {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn print_line(ctx: &egui::Context, line: &str, cloth: Cloth, widest: f32, scale: f32) -> Print {
-    let font = crate::ui::caption_font(TEXT_SIZE);
+    let font = crate::lettering::caption_font(TEXT_SIZE);
     let line = readable(ctx, line);
     let line = if cloth.loud() { line.to_uppercase() } else { line };
     Print::of(&popup::lettering(ctx, &line, font, scale, widest, ROWS), scale)
@@ -510,7 +510,6 @@ mod native {
                 |sign| Face::Neon(Box::new(sign)),
             );
             let window = Window::blank(face.size())?;
-            window.keep_out_of_captures();
             window.let_be_moved(wear.moving);
             Some(Self {
                 window,
@@ -829,9 +828,7 @@ mod native {
 
         #[test]
         fn lines_float_over_a_window_without_taking_clicks_or_focus_and_then_leave() {
-            let ctx = egui::Context::default();
-            crate::ui::install(&ctx);
-            let _ = ctx.run(egui::RawInput::default(), |_| {});
+            let ctx = crate::lettering::page();
             let desktop = unsafe { GetDesktopWindow() } as isize;
             let cues: Cues = Arc::new(cues(&[(0, "sing along".to_owned()), (2_000, "and again".to_owned())]));
             for look in 0..STYLES.len() as u8 {
@@ -1016,9 +1013,7 @@ mod tests {
 
     #[test]
     fn emoji_and_other_scripts_never_become_boxes() {
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let ctx = crate::lettering::page();
         assert_eq!(readable(&ctx, "  hold\u{200d} on\tnow\u{fe0f} "), "hold on now");
         assert_eq!(readable(&ctx, "\u{10ffff}\u{200d}"), PAUSE);
         for line in [
@@ -1041,9 +1036,7 @@ mod tests {
         use crate::stage::{Canvas, Stage, WIDEST};
         use std::rc::Rc;
         let folder = std::env::var("SIGN_OUT").unwrap();
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let ctx = crate::lettering::page();
         let scale = 1.5;
         let songs: [(&str, Color32, bool, Vec<&str>); 6] = [
             (

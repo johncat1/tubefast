@@ -63,45 +63,6 @@ pub enum Signal {
     Radio(String, Vec<Item>),
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Snapshot {
-    queue: Vec<Item>,
-    #[serde(default)]
-    unshuffled: Vec<Item>,
-    current: Option<usize>,
-    position_ms: u64,
-    shuffle: bool,
-    repeat: Repeat,
-    volume: f32,
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Snapshot {
-    #[cfg(test)]
-    pub fn for_test(queue: Vec<Item>, current: Option<usize>, position_ms: u64) -> Self {
-        Self {
-            queue,
-            unshuffled: Vec::new(),
-            current,
-            position_ms,
-            shuffle: false,
-            repeat: Repeat::Off,
-            volume: 0.5,
-        }
-    }
-
-    pub fn apply_to(self, saved: &mut Saved) {
-        saved.current = self.current.filter(|current| *current < self.queue.len());
-        saved.queue = self.queue;
-        saved.unshuffled = self.unshuffled;
-        saved.position_ms = self.position_ms;
-        saved.shuffle = self.shuffle;
-        saved.repeat = self.repeat;
-        saved.volume = self.volume;
-    }
-}
-
 pub type Replaced = (Vec<Item>, Option<usize>, u64, Vec<Item>);
 
 pub struct Playback {
@@ -274,19 +235,6 @@ impl Playback {
         self.settle();
         self.stop_fade();
         self.play_index(index);
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            queue: self.queue.clone(),
-            unshuffled: self.unshuffled.clone(),
-            current: self.current,
-            position_ms: self.position_ms(),
-            shuffle: self.shuffle,
-            repeat: self.repeat,
-            volume: self.player.volume(),
-        }
     }
 
     pub fn version(&self) -> u64 {

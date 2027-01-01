@@ -5,7 +5,7 @@ use crate::icons as icon;
 use crate::player::Status;
 use crate::popup::{Paper, inside, lettering, stretched};
 use crate::stage::Spring;
-use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Vec2, pos2, vec2};
+use egui::{self, Color32, ColorImage, Pos2, Rect, Vec2, pos2, vec2};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -87,7 +87,7 @@ struct Icons {
 
 impl Icons {
     fn draw(ctx: &egui::Context, scale: f32) -> Self {
-        let [solid, thin] = crate::ui::icon_fonts();
+        let [solid, thin] = crate::lettering::icon_fonts();
         let draw = |symbol: &str, size: f32, font: &egui::FontFamily| {
             lettering(ctx, symbol, egui::FontId::new(size, font.clone()), scale, 40.0, 1)
         };
@@ -180,7 +180,7 @@ impl Bar {
     }
 
     fn write(&self, ctx: &egui::Context) -> Words {
-        let [title, credit] = crate::ui::mini_fonts();
+        let [title, credit] = crate::lettering::mini_fonts();
         let name = if self.view.song.is_empty() {
             "Nothing playing"
         } else {
@@ -1137,10 +1137,7 @@ mod tests {
     use super::*;
 
     pub fn context() -> egui::Context {
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
-        ctx
+        crate::lettering::page()
     }
 
     pub fn view() -> View {

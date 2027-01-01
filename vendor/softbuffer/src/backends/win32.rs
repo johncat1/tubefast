@@ -147,6 +147,10 @@ impl<D: ?Sized, W> Drop for Win32Impl<D, W> {
 }
 
 impl<D: HasDisplayHandle, W: HasWindowHandle> Win32Impl<D, W> {
+    fn asked_for_by_windows(&self) -> bool {
+        unsafe { Gdi::GetUpdateRect(self.window.0, ptr::null_mut(), 0) != 0 }
+    }
+
     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
         let buffer = self.buffer.as_mut().unwrap();
         if HELD.load(Ordering::Relaxed) {
@@ -305,7 +309,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> BufferInterface for BufferImpl<'_,
 
     fn age(&self) -> u8 {
         match self.0.buffer.as_ref() {
-            Some(buffer) if buffer.presented => 1,
+            Some(buffer) if buffer.presented && !self.0.asked_for_by_windows() => 1,
             _ => 0,
         }
     }

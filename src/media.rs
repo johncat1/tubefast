@@ -18,8 +18,7 @@ pub struct Media {
 
 #[cfg(windows)]
 impl Media {
-    pub fn new(cc: &eframe::CreationContext<'_>, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    pub fn new(window: isize, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
         use windows::Foundation::TypedEventHandler;
         use windows::Media::{
             PlaybackPositionChangeRequestedEventArgs as Moved, SystemMediaTransportControls, SystemMediaTransportControlsButton as Button,
@@ -29,11 +28,8 @@ impl Media {
         use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop as Interop;
         use windows::core::{Ref, factory};
 
-        let RawWindowHandle::Win32(window) = cc.window_handle().ok()?.as_raw() else {
-            return None;
-        };
         let interop = factory::<SystemMediaTransportControls, Interop>().ok()?;
-        let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(HWND(window.hwnd.get() as *mut _)) }.ok()?;
+        let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(HWND(window as *mut _)) }.ok()?;
         controls.SetIsEnabled(true).ok()?;
         controls.SetIsPlayEnabled(true).ok()?;
         controls.SetIsPauseEnabled(true).ok()?;
@@ -169,7 +165,7 @@ fn stream_of(bytes: &[u8]) -> windows::core::Result<windows::Storage::Streams::R
 const TICKS_IN_A_MS: u64 = 10_000;
 
 #[cfg(any(windows, test))]
-fn bitmap(picture: &eframe::egui::ColorImage) -> Vec<u8> {
+fn bitmap(picture: &egui::ColorImage) -> Vec<u8> {
     const HEAD: usize = 54;
     let [width, height] = picture.size;
     let row = (width * 3).next_multiple_of(4);
@@ -196,7 +192,6 @@ type Cover = std::sync::Arc<std::sync::Mutex<(String, Option<Vec<u8>>)>>;
 
 #[cfg(target_os = "macos")]
 pub struct Media {
-    ctx: eframe::egui::Context,
     cover: Cover,
     shown: (String, bool, u64, bool),
     at: (std::time::Instant, u64),
@@ -204,7 +199,7 @@ pub struct Media {
 
 #[cfg(target_os = "macos")]
 impl Media {
-    pub fn new(cc: &eframe::CreationContext<'_>, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
+    pub fn new(_: isize, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
         use block2::RcBlock;
         use objc2_media_player::{
             MPChangePlaybackPositionCommandEvent as Scrubbed, MPRemoteCommand, MPRemoteCommandCenter, MPRemoteCommandEvent,
@@ -233,7 +228,6 @@ impl Media {
             });
         }
         Some(Self {
-            ctx: cc.egui_ctx.clone(),
             cover: Cover::default(),
             shown: Default::default(),
             at: (std::time::Instant::now(), 0),
@@ -261,7 +255,7 @@ impl Media {
         if url.is_empty() {
             return;
         }
-        let (cover, ctx) = (self.cover.clone(), self.ctx.clone());
+        let cover = self.cover.clone();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let Ok(response) = crate::meter::agent().build().get(&url).call() else {
@@ -273,7 +267,7 @@ impl Media {
             let mut cover = cover.lock().unwrap();
             if cover.0 == url {
                 cover.1 = Some(bytes);
-                ctx.request_repaint();
+                crate::wake::wake();
             }
         });
     }
@@ -355,7 +349,7 @@ pub struct Media {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 impl Media {
-    pub fn new(_cc: &eframe::CreationContext<'_>, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
+    pub fn new(_: isize, press: impl Fn(Action) + Send + 'static) -> Option<Self> {
         let (updates, received) = async_channel::unbounded();
         std::thread::Builder::new()
             .name("mpris".to_owned())
@@ -491,7 +485,7 @@ pub struct Media;
 
 #[cfg(not(any(windows, unix)))]
 impl Media {
-    pub fn new(_cc: &eframe::CreationContext<'_>, _press: impl Fn(Action) + Send + 'static) -> Option<Self> {
+    pub fn new(_: isize, _press: impl Fn(Action) + Send + 'static) -> Option<Self> {
         None
     }
 
@@ -501,7 +495,7 @@ impl Media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Color32, ColorImage};
+    use egui::{Color32, ColorImage};
 
     #[test]
     fn the_cover_handed_to_windows_opens_as_the_same_picture() {

@@ -129,7 +129,6 @@ mod native {
     const MOST_WINDOWS: usize = 2000;
     const SEE_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
 
-    static WAKE: OnceLock<eframe::egui::Context> = OnceLock::new();
     static THREAD: OnceLock<u32> = OnceLock::new();
 
     struct Watcher {
@@ -139,12 +138,6 @@ mod native {
 
     thread_local! {
         static WATCHER: RefCell<Watcher> = const { RefCell::new(Watcher { window: null_mut(), timer: 0 }) };
-    }
-
-    fn wake() {
-        if let Some(ctx) = WAKE.get() {
-            ctx.request_repaint();
-        }
     }
 
     fn area_of(rect: RECT) -> Area {
@@ -217,7 +210,7 @@ mod native {
             }
             let covered = elsewhere && covered(window);
             if COVERED.swap(covered, Relaxed) && !covered {
-                wake();
+                crate::wake::wake();
             }
         });
     }
@@ -236,14 +229,14 @@ mod native {
         if kind == PBT_POWERSETTINGCHANGE && !setting.is_null() {
             let off = unsafe { (*setting.cast::<POWERBROADCAST_SETTING>()).Data[0] } == 0;
             if SCREEN_OFF.swap(off, Relaxed) && !off {
-                wake();
+                crate::wake::wake();
             }
         }
         0
     }
 
-    pub fn watch(window: isize, ctx: eframe::egui::Context) {
-        if window == 0 || WAKE.set(ctx).is_err() {
+    pub fn watch(window: isize) {
+        if window == 0 || THREAD.get().is_some() {
             return;
         }
         let _ = std::thread::Builder::new().name("sight".into()).spawn(move || unsafe {

@@ -1,0 +1,64 @@
+import "../assets/fonts/gabarito-400.ttf";
+import "../assets/fonts/gabarito-500.ttf";
+import "../assets/fonts/gabarito-600.ttf";
+import "../assets/fonts/phosphor-used.ttf";
+import "../assets/fonts/phosphor-fill-used.ttf";
+
+export global Ink {
+    in property <color> base: #14151b;
+    in property <color> sheet: #1b1a1e;
+    in property <color> raised: #2c2826;
+    in property <color> text: #f3e9db;
+    in property <color> accent: #edcb96;
+    in property <color> tide: #e6be86;
+    in property <color> on-accent: #2a2018;
+    in property <bool> painted: true;
+    out property <color> soft: root.text.with-alpha(0.7);
+    out property <color> faint: root.text.with-alpha(0.48);
+    out property <color> hair: root.text.with-alpha(0.08);
+    out property <color> wash: root.text.with-alpha(0.055);
+    out property <color> lift: root.text.with-alpha(0.1);
+    out property <color> hollow: root.text.with-alpha(0.06);
+    out property <color> none: root.text.with-alpha(0);
+    out property <color> danger: #f0958a;
+}
+
+export global Motion {
+    in property <bool> still: false;
+    out property <duration> quick: root.still ? 0ms : 120ms;
+    out property <duration> settle: root.still ? 0ms : 170ms;
+}
+
+export global Size {
+    out property <length> margin: 28px;
+    out property <length> gap: 20px;
+    out property <length> radius: 14px;
+    out property <length> row: 56px;
+    out property <length> bar: 92px;
+    out property <length> top: 64px;
+}
+
+export global Covers {
+    in property <int> turn;
+    pure callback picture(string, length, int) -> image;
+}
+
+export global Press {
+    callback act(string, string);
+    callback number(string, float);
+    callback flag(string, bool);
+    callback pick(string, int);
+}
+
+export global Keys {
+    in-out property <int> typing;
+    in-out property <int> steering;
+    callback release();
+}
+
+export global Hint {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> above;
+}

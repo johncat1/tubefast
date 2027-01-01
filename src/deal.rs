@@ -42,6 +42,10 @@ impl Heard {
     }
 }
 
+pub fn anywhere(count: usize) -> usize {
+    (Dice::fresh().roll() % count.max(1) as u64) as usize
+}
+
 pub fn plain(items: &mut [Item], dice: &mut Dice) {
     for index in (1..items.len()).rev() {
         items.swap(index, (dice.roll() % (index as u64 + 1)) as usize);

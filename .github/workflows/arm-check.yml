@@ -4,35 +4,58 @@ on:
   push:
     branches: [slint-ui]
 
+permissions:
+  contents: read
+
 concurrency:
   group: arm-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  measure:
+  drift:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Install Rust
+        run: |
           rustup toolchain install 1.95 --profile minimal
           rustup default 1.95
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: spike
-      - run: cargo build --release
-        working-directory: spike
-      - shell: pwsh
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "$_" }
-          Add-Type -AssemblyName System.Windows.Forms
-          [System.Windows.Forms.SystemInformation]::VirtualScreen
-          $env:SLINT_SCALE_FACTOR = "1.5"
-          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label idle
-          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label busy -Arguments "--busy"
-          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label handedback -Arguments "--back"
-          $env:SLINT_SCALE_FACTOR = "0.5"
-          ./spike/measure.ps1 -Exe spike/target/release/spike.exe -Label small
+          New-Item -ItemType Directory -Path dist/licenses | Out-Null
+          Copy-Item target/release/tubefast.exe dist/drift-arm64.exe
+          Copy-Item README.md, LICENSE dist/
+          Copy-Item assets/fonts/OFL-*.txt, assets/fonts/MIT-*.txt dist/licenses/
+          $hash = (Get-FileHash dist/drift-arm64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  drift-arm64.exe" | Tee-Object dist/SHA256SUMS.txt
+          "SIZE {0:N1} MB" -f ((Get-Item dist/drift-arm64.exe).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
-          name: arm-check
+          name: drift-slint-windows-arm64
+          path: dist
+      - run: cargo build --release --locked --features demo --target-dir target/demo
+      - name: Measure
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "$_" }
+          $env:DRIFT_SIZE = "2304x1536"
+          $env:DRIFT_SCALE = "1.5"
+          $demo = "target/demo/release/tubefast.exe"
+          $env:DRIFT_STYLE = "0"
+          foreach ($page in "home", "list", "lyrics", "settings") {
+            $env:DRIFT_PAGE = $page
+            ./.github/measure.ps1 -Exe $demo -Label $page -Picture
+          }
+          $env:DRIFT_PAGE = "home"
+          ./.github/measure.ps1 -Exe $demo -Label home -State covered
+          ./.github/measure.ps1 -Exe $demo -Label home -State minimized
+          ./.github/measure.ps1 -Exe target/release/tubefast.exe -Label fresh -Picture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
           path: shots

@@ -1,6 +1,7 @@
 use crate::cache::Store;
 use crate::ytm;
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions};
+use egui::{Color32, ColorImage};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -12,117 +13,73 @@ use std::time::{Duration, Instant};
 const WORKERS: usize = 4;
 const MAX_QUEUED_JOBS: usize = 32;
 const MAX_FAILED: usize = 128;
-const BUDGET_BYTES: usize = 16 * 1024 * 1024;
-const ALWAYS_KEPT_BYTES: usize = 5 * 1024 * 1024;
-const UNSEEN_FOR: Duration = Duration::from_secs(8);
-const SWEEP_EVERY: Duration = Duration::from_secs(2);
+const TINTS_KEPT: usize = 128;
+const LARGEST: u32 = 1024;
+const WORKER_STACK: usize = 512 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
-const FADE: f32 = 0.16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 const LARGER_WAIT: Duration = Duration::from_secs(3);
-// ponytail: the 8 px size is the blur, stretched with linear filtering
 pub const FRUGAL_SIZE: u32 = 256;
-const BLUR_SIZE: u32 = 8;
-const SIZES: [u32; 5] = [BLUR_SIZE, 64, 128, 256, 512];
+const SIZES: [u32; 5] = [64, 128, 256, 512, 720];
 
 type Sized = (String, u32);
 type Job = (Sized, u64);
 type Jobs = Arc<(Mutex<VecDeque<Job>>, Condvar)>;
-type Decoded = Option<(ColorImage, Color32)>;
-type Loaded = (Sized, Option<Decoded>);
-
-#[derive(Clone, Copy)]
-pub struct Picture {
-    pub id: TextureId,
-    pub tint: Color32,
-    pub shown: f32,
-    pub under: Option<TextureId>,
-}
+type Decoded = Option<(image::RgbaImage, Color32)>;
+type Pixels = SharedPixelBuffer<Rgb8Pixel>;
+type Loaded = (Sized, Option<Option<(Pixels, Color32)>>);
 
 enum Slot {
     Loading,
     Failed(Instant),
-    Ready {
-        texture: TextureHandle,
-        tint: Color32,
-        used: u64,
-        seen: Instant,
-        bytes: usize,
-        since: Instant,
-    },
+    Ready { pixels: Pixels, round: u64 },
 }
 
 #[derive(Default)]
 struct Cache {
-    swept: Option<Instant>,
     slots: HashMap<Sized, Slot>,
-    frame: u64,
-    bytes: usize,
+    tints: VecDeque<(String, Color32)>,
+    round: u64,
     frugal: bool,
+    resting: bool,
+}
+
+fn bytes_of(pixels: &Pixels) -> usize {
+    pixels.width() as usize * pixels.height() as usize * size_of::<Rgb8Pixel>()
 }
 
 impl Cache {
-    fn another_size(&mut self, url: &str, px: u32) -> Option<Picture> {
-        let frame = self.frame;
-        let others = SIZES.into_iter().rev().filter(|size| *size != px && *size > BLUR_SIZE);
-        others
-            .into_iter()
-            .find_map(|size| match self.slots.get_mut(&(ytm::sized(url, size), size)) {
-                Some(Slot::Ready {
-                    texture, tint, used, seen, ..
-                }) => {
-                    *used = frame;
-                    *seen = Instant::now();
-                    Some(Picture {
-                        id: texture.id(),
-                        tint: *tint,
-                        shown: 1.0,
-                        under: None,
-                    })
-                }
-                _ => None,
-            })
+    fn bytes(&self) -> usize {
+        let held = |slot: &Slot| match slot {
+            Slot::Ready { pixels, .. } => bytes_of(pixels),
+            _ => 0,
+        };
+        self.slots.values().map(held).sum()
     }
 
-    fn sweep(&mut self, now: Instant) -> Option<Duration> {
-        let since_last = self.swept.map_or(SWEEP_EVERY, |at| now.saturating_duration_since(at));
-        if since_last < SWEEP_EVERY {
-            return None;
-        }
-        self.swept = Some(now);
-        let mut unseen: Vec<(Instant, usize, Sized)> = Vec::new();
-        for (key, slot) in &self.slots {
-            if let Slot::Ready { used, seen, bytes, .. } = slot
-                && used + 1 < self.frame
-            {
-                unseen.push((*seen, *bytes, key.clone()));
-            }
-        }
-        unseen.sort_unstable();
-        for (seen, bytes, key) in unseen {
-            if self.bytes <= ALWAYS_KEPT_BYTES {
-                return None;
-            }
-            let away = now.saturating_duration_since(seen);
-            if away < UNSEEN_FOR {
-                return Some(UNSEEN_FOR - away + SWEEP_EVERY);
-            }
-            self.slots.remove(&key);
-            self.bytes -= bytes;
-        }
-        None
+    fn another_size(&mut self, url: &str, px: u32) -> Option<slint::Image> {
+        let round = self.round;
+        let others = self.slots.iter_mut().filter(|((other, size), _)| other == url && *size != px);
+        let ready = others.filter_map(|((_, size), slot)| match slot {
+            Slot::Ready { pixels, round: seen } => Some((*size, pixels, seen)),
+            _ => None,
+        });
+        ready.max_by_key(|(size, ..)| *size).map(|(_, pixels, seen)| {
+            *seen = round;
+            slint::Image::from_rgb8(pixels.clone())
+        })
+    }
+
+    fn remember_tint(&mut self, url: &str, tint: Color32) {
+        self.tints.retain(|(known, _)| known != url);
+        self.tints.push_front((url.to_owned(), tint));
+        self.tints.truncate(TINTS_KEPT);
     }
 
     fn follow_saver(&mut self, frugal: bool) {
         if std::mem::replace(&mut self.frugal, frugal) && !frugal {
-            let bytes = &mut self.bytes;
-            self.slots.retain(|(_, px), slot| match slot {
-                Slot::Ready { bytes: held, .. } if *px > FRUGAL_SIZE => {
-                    *bytes -= *held;
-                    false
-                }
-                _ => true,
-            });
+            self.slots
+                .retain(|(_, px), slot| !matches!(slot, Slot::Ready { .. } if *px > FRUGAL_SIZE));
         }
     }
 }
@@ -142,7 +99,7 @@ impl Art {
         Self::start(Some((Arc::new(wake), agent, disk)))
     }
 
-    #[cfg(any(test, all(unix, not(target_os = "macos"))))]
+    #[cfg(test)]
     pub fn idle() -> Self {
         Self::start(None)
     }
@@ -159,7 +116,10 @@ impl Art {
             for _ in 0..WORKERS {
                 let (wake, agent, jobs, sender, closed) = (wake.clone(), agent.clone(), jobs.clone(), sender.clone(), closed.clone());
                 let disk = disk.clone();
-                std::thread::spawn(move || work(wake, agent, disk, jobs, sender, closed));
+                let _ = std::thread::Builder::new()
+                    .name("covers".into())
+                    .stack_size(WORKER_STACK)
+                    .spawn(move || work(wake, agent, disk, jobs, sender, closed));
             }
         }
         Self {
@@ -171,108 +131,89 @@ impl Art {
         }
     }
 
-    #[cfg(feature = "capture")]
-    pub fn loading(&self) -> bool {
+    pub fn collect(&self) -> bool {
+        let mut cache = self.cache.borrow_mut();
+        cache.follow_saver(crate::plugins::frugal());
+        let round = cache.round;
+        let (mut arrived, mut failed) = (false, false);
+        while let Ok((key, result)) = self.loaded.try_recv() {
+            let asked = matches!(cache.slots.get(&key), Some(Slot::Loading));
+            match result {
+                None if asked => drop(cache.slots.remove(&key)),
+                None => {}
+                Some(None) => {
+                    failed = true;
+                    cache.slots.insert(key, Slot::Failed(Instant::now()));
+                }
+                Some(Some((pixels, tint))) => {
+                    arrived = true;
+                    cache.remember_tint(&key.0, tint);
+                    if cache.resting {
+                        cache.slots.remove(&key);
+                    } else {
+                        cache.slots.insert(key, Slot::Ready { pixels, round });
+                    }
+                }
+            }
+        }
+        if failed {
+            prune_failed(&mut cache);
+        }
+        arrived
+    }
+
+    pub fn waiting(&self) -> bool {
         self.cache.borrow().slots.values().any(|slot| matches!(slot, Slot::Loading))
     }
 
-    pub fn begin_frame(&self, ctx: &egui::Context, resting: bool) {
-        let budget = if resting { 0 } else { BUDGET_BYTES };
+    pub fn next_round(&self) -> i32 {
         let mut cache = self.cache.borrow_mut();
-        cache.follow_saver(crate::plugins::frugal());
-        cache.frame += 1;
-        let frame = cache.frame;
-        let mut failed_loaded = false;
-        while let Ok((key, result)) = self.loaded.try_recv() {
-            let Some(result) = result else {
-                if matches!(cache.slots.get(&key), Some(Slot::Loading)) {
-                    cache.slots.remove(&key);
-                }
-                continue;
-            };
-            let slot = match result {
-                Some((image, tint)) => {
-                    let bytes = image.width() * image.height() * 4;
-                    cache.bytes += bytes;
-                    Slot::Ready {
-                        texture: ctx.load_texture(&key.0, image, TextureOptions::LINEAR),
-                        tint,
-                        used: frame,
-                        seen: Instant::now(),
-                        bytes,
-                        since: Instant::now(),
-                    }
-                }
-                None => {
-                    failed_loaded = true;
-                    Slot::Failed(Instant::now())
-                }
-            };
-            if let Some(Slot::Ready { bytes: replaced, .. }) = cache.slots.insert(key, slot) {
-                cache.bytes -= replaced;
-            }
-        }
-        if failed_loaded {
-            prune_failed(&mut cache);
-        }
-        if cache.bytes > ALWAYS_KEPT_BYTES
-            && let Some(wait) = cache.sweep(Instant::now())
-        {
-            ctx.request_repaint_after(wait);
-        }
-        if cache.bytes > budget {
-            let mut idle: Vec<(u64, usize, Sized)> = cache
-                .slots
-                .iter()
-                .filter_map(|(key, slot)| match slot {
-                    Slot::Ready { used, bytes, .. } if used + 1 < frame => Some((*used, *bytes, key.clone())),
-                    _ => None,
-                })
-                .collect();
-            idle.sort_unstable();
-            for (_, bytes, key) in idle {
-                if cache.bytes <= budget * 3 / 4 {
-                    break;
-                }
-                cache.slots.remove(&key);
-                cache.bytes -= bytes;
-            }
+        cache.round += 1;
+        cache.round as i32
+    }
+
+    pub fn drop_unseen(&self) {
+        let mut cache = self.cache.borrow_mut();
+        let now = cache.round;
+        cache
+            .slots
+            .retain(|_, slot| !matches!(slot, Slot::Ready { round, .. } if *round != now));
+    }
+
+    pub fn rest(&self, resting: bool) {
+        let mut cache = self.cache.borrow_mut();
+        cache.resting = resting;
+        if resting {
+            cache.slots.retain(|_, slot| !matches!(slot, Slot::Ready { .. }));
         }
     }
 
-    pub fn get(&self, ctx: &egui::Context, url: &str, points: f32) -> Option<Picture> {
-        if url.is_empty() {
+    pub fn held(&self) -> (usize, usize) {
+        let cache = self.cache.borrow();
+        let ready = cache.slots.values().filter(|slot| matches!(slot, Slot::Ready { .. })).count();
+        (ready, cache.bytes())
+    }
+
+    pub fn tint(&self, url: &str) -> Option<Color32> {
+        let base = ytm::sized(url, 0);
+        let cache = self.cache.borrow();
+        cache.tints.iter().find(|(known, _)| *known == base).map(|(_, tint)| *tint)
+    }
+
+    pub fn get(&self, url: &str, px: u32) -> Option<slint::Image> {
+        let mut cache = self.cache.borrow_mut();
+        if url.is_empty() || px == 0 || cache.resting {
             return None;
         }
-        let wanted = (points * ctx.pixels_per_point()).ceil() as u32;
-        let px = SIZES.into_iter().find(|size| *size >= wanted).unwrap_or(SIZES[SIZES.len() - 1]);
-        let key = (ytm::sized(url, px), px);
-        let mut cache = self.cache.borrow_mut();
-        let frame = cache.frame;
+        let px = px.min(LARGEST);
+        let key = (ytm::sized(url, 0), px);
+        let round = cache.round;
         match cache.slots.get_mut(&key) {
-            Some(Slot::Ready {
-                texture,
-                tint,
-                used,
-                seen,
-                since,
-                ..
-            }) => {
-                *used = frame;
-                *seen = Instant::now();
-                let picture = Picture {
-                    id: texture.id(),
-                    tint: *tint,
-                    shown: (since.elapsed().as_secs_f32() / FADE).min(1.0),
-                    under: None,
-                };
-                if picture.shown == 1.0 {
-                    return Some(picture);
-                }
-                let under = cache.another_size(url, px).map(|other| other.id);
-                return Some(Picture { under, ..picture });
+            Some(Slot::Ready { pixels, round: seen }) => {
+                *seen = round;
+                return Some(slint::Image::from_rgb8(pixels.clone()));
             }
-            Some(Slot::Loading) => return cache.another_size(url, px),
+            Some(Slot::Loading) => return cache.another_size(&key.0, px),
             Some(Slot::Failed(at)) if at.elapsed() < RETRY_AFTER => return None,
             _ => {}
         }
@@ -280,7 +221,7 @@ impl Art {
         let epoch = self.disk.as_ref().map_or(0, |disk| disk.epoch());
         let dropped = {
             let mut queue = self.jobs.0.lock().unwrap();
-            let dropped = enqueue(&mut queue, (key, epoch));
+            let dropped = enqueue(&mut queue, (key.clone(), epoch));
             self.jobs.1.notify_one();
             dropped
         };
@@ -289,7 +230,7 @@ impl Art {
         {
             cache.slots.remove(&dropped);
         }
-        if px == BLUR_SIZE { None } else { cache.another_size(url, px) }
+        cache.another_size(&key.0, px)
     }
 }
 
@@ -391,11 +332,36 @@ fn from_network(
     Some(decoded)
 }
 
-fn serve(disk: Option<&Arc<Store>>, download: &dyn Fn(&str) -> Option<Vec<u8>>, key: &Sized, epoch: u64) -> Option<Decoded> {
+fn size_class(px: u32) -> u32 {
+    SIZES.into_iter().find(|size| *size >= px).unwrap_or(SIZES[SIZES.len() - 1])
+}
+
+fn exactly(picture: image::RgbaImage, px: u32) -> Pixels {
+    let fitted = if picture.width() == px {
+        picture
+    } else {
+        image::imageops::resize(&picture, px, px, image::imageops::FilterType::Triangle)
+    };
+    let mut pixels = Pixels::new(px, px);
+    for (out, ink) in pixels.make_mut_slice().iter_mut().zip(fitted.pixels()) {
+        let over = |side: u8| (u16::from(side) * u16::from(ink[3]) / 255) as u8;
+        *out = Rgb8Pixel::new(over(ink[0]), over(ink[1]), over(ink[2]));
+    }
+    pixels
+}
+
+fn serve(
+    disk: Option<&Arc<Store>>,
+    download: &dyn Fn(&str) -> Option<Vec<u8>>,
+    (url, px): &Sized,
+    epoch: u64,
+) -> Option<Option<(Pixels, Color32)>> {
     if disk.is_some_and(|disk| disk.epoch() != epoch) {
         return None;
     }
-    Some(load(disk, epoch, download, &key.0, key.1, crate::plugins::frugal()))
+    let class = size_class(*px);
+    let found = load(disk, epoch, download, &ytm::sized(url, class), class, crate::plugins::frugal());
+    Some(found.map(|(picture, tint)| (exactly(picture, *px), tint)))
 }
 
 static DOWNLOADING: LazyLock<(Mutex<Vec<Sized>>, Condvar)> = LazyLock::new(Default::default);
@@ -432,16 +398,25 @@ fn versions(url: &str, px: u32) -> Vec<String> {
 }
 
 fn saved(disk: &Store, url: &str, px: u32) -> Option<image::DynamicImage> {
+    find_saved(disk, url, SIZES.into_iter().filter(|size| *size >= px))
+}
+
+fn saved_smaller(disk: &Store, url: &str, px: u32) -> Option<image::DynamicImage> {
+    find_saved(disk, url, SIZES.into_iter().rev().filter(|size| *size < px))
+}
+
+fn find_saved(disk: &Store, url: &str, sizes: impl Iterator<Item = u32>) -> Option<image::DynamicImage> {
     let mut tried = Vec::new();
-    let larger = SIZES.into_iter().filter(|size| *size >= px);
-    larger.flat_map(|size| versions(url, size)).find_map(|version| {
+    for version in sizes.flat_map(|size| versions(url, size)) {
         if tried.contains(&version) {
-            return None;
+            continue;
         }
-        let found = from_disk(disk, &version);
+        if let Some(found) = from_disk(disk, &version) {
+            return Some(found);
+        }
         tried.push(version);
-        found
-    })
+    }
+    None
 }
 
 fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option<Vec<u8>>, url: &str, px: u32, frugal: bool) -> Decoded {
@@ -454,21 +429,24 @@ fn load(disk: Option<&Arc<Store>>, epoch: u64, download: &dyn Fn(&str) -> Option
             let versions = versions(url, asked);
             versions.iter().find_map(|version| from_network(disk, epoch, download, version))
         })
-    })?;
+    });
+    let decoded = decoded.or_else(|| disk.and_then(|disk| saved_smaller(disk, url, px)))?;
     let side = decoded.width().min(decoded.height());
     let square = decoded.crop_imm((decoded.width() - side) / 2, (decoded.height() - side) / 2, side, side);
     let fitted = if side > px { square.thumbnail_exact(px, px) } else { square };
     let rgba = fitted.to_rgba8();
     let tint = dominant_vivid(&rgba);
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    Some((ColorImage::from_rgba_unmultiplied(size, &rgba), tint))
+    Some((rgba, tint))
 }
 
 pub fn fetch(agent: &ureq::Agent, disk: Option<&Arc<Store>>, url: &str, px: u32) -> Option<ColorImage> {
     let epoch = disk.map_or(0, |disk| disk.epoch());
     let url = Some(url).filter(|url| !url.is_empty())?;
     let frugal = crate::plugins::frugal();
-    load(disk, epoch, &|url| download(agent, url), &ytm::sized(url, px), px, frugal).map(|(image, _)| image)
+    load(disk, epoch, &|url| download(agent, url), &ytm::sized(url, px), px, frugal).map(|(picture, _)| {
+        let size = [picture.width() as usize, picture.height() as usize];
+        ColorImage::from_rgba_unmultiplied(size, &picture)
+    })
 }
 
 const HUE_BINS: usize = 24;
@@ -551,58 +529,78 @@ mod tests {
         assert!(!cache.slots.contains_key(&("expired".to_owned(), 64)));
     }
 
+    fn place(art: &Art, url: &str, px: u32) {
+        let mut cache = art.cache.borrow_mut();
+        let slot = Slot::Ready {
+            pixels: Pixels::new(px, px),
+            round: cache.round,
+        };
+        cache.slots.insert((ytm::sized(url, 0), px), slot);
+    }
+
     #[test]
     fn turning_the_saver_off_loads_the_large_covers_again() {
-        let ctx = egui::Context::default();
-        let mut cache = Cache::default();
+        let art = Art::idle();
         for px in [64, 256, 512] {
-            let slot = Slot::Ready {
-                seen: Instant::now(),
-                texture: ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR),
-                tint: NEUTRAL_TINT,
-                used: 0,
-                bytes: 100,
-                since: Instant::now(),
-            };
-            cache.slots.insert(("cover".to_owned(), px), slot);
-            cache.bytes += 100;
+            place(&art, SONG, px);
         }
         for (frugal, left) in [(false, 3), (true, 3), (true, 3), (false, 2)] {
-            cache.follow_saver(frugal);
-            assert_eq!((cache.slots.len(), cache.bytes), (left, left * 100));
+            art.cache.borrow_mut().follow_saver(frugal);
+            assert_eq!(art.held().0, left);
         }
-        assert!(!cache.slots.contains_key(&("cover".to_owned(), 512)));
+        assert!(art.cache.borrow().slots.keys().all(|(_, px)| *px != 512));
     }
 
     #[test]
     fn a_cover_already_shown_at_another_size_stands_in_until_the_new_one_arrives() {
-        let ctx = egui::Context::default();
         let art = Art::idle();
-        let url = "https://lh3.googleusercontent.com/cover=w120-h120";
-        let place = |px: u32, since: Instant| {
-            let texture = ctx.load_texture("cover", ColorImage::filled([1, 1], NEUTRAL_TINT), TextureOptions::LINEAR);
-            let id = texture.id();
-            let slot = Slot::Ready {
-                seen: Instant::now(),
-                texture,
-                tint: NEUTRAL_TINT,
-                used: 0,
-                bytes: 4,
-                since,
-            };
-            art.cache.borrow_mut().slots.insert((ytm::sized(url, px), px), slot);
-            id
-        };
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
-        assert!(art.get(&ctx, url, 64.0).is_none());
-        place(BLUR_SIZE, long_ago);
-        assert!(art.get(&ctx, url, 64.0).is_none());
-        let small = place(64, long_ago);
-        let standing_in = art.get(&ctx, url, 256.0).unwrap();
-        assert_eq!((standing_in.id, standing_in.shown), (small, 1.0));
-        let large = place(256, Instant::now());
-        let arriving = art.get(&ctx, url, 256.0).unwrap();
-        assert!(arriving.id == large && arriving.under == Some(small) && arriving.shown < 1.0);
+        assert!(art.get(SONG, 96).is_none());
+        place(&art, SONG, 64);
+        assert_eq!(art.get(SONG, 270).unwrap().size().width, 64);
+        place(&art, SONG, 270);
+        assert_eq!(art.get(SONG, 270).unwrap().size().width, 270);
+    }
+
+    #[test]
+    fn a_cover_is_held_at_exactly_the_size_it_is_drawn() {
+        let disk = disk("exact");
+        for (wanted, side) in [(270, 512), (64, 64), (84, 64), (630, 512)] {
+            let served = serve(Some(&disk), &|_| Some(picture(side)), &(ytm::sized(SONG, 0), wanted), disk.epoch());
+            let (pixels, _) = served.unwrap().unwrap();
+            assert_eq!((pixels.width(), bytes_of(&pixels)), (wanted, (wanted * wanted * 3) as usize));
+            assert!(pixels.as_slice()[0].r > 200 && pixels.as_slice()[wanted as usize - 1].r < 40);
+        }
+    }
+
+    #[test]
+    fn a_small_saved_cover_stands_in_when_the_large_one_cannot_be_reached() {
+        let disk = disk("offline");
+        disk.write_art(disk.epoch(), &ytm::sized(SONG, 256), &picture(256));
+        let served = serve(Some(&disk), &|_| None, &(ytm::sized(SONG, 0), 630), disk.epoch());
+        assert_eq!(served.unwrap().unwrap().0.width(), 630);
+    }
+
+    #[test]
+    fn covers_out_of_view_are_let_go_and_resting_lets_go_of_all() {
+        let art = Art::idle();
+        let urls: Vec<String> = (0..12)
+            .map(|at| format!("https://lh3.googleusercontent.com/{at}=w64-h64"))
+            .collect();
+        for url in &urls {
+            place(&art, url, 270);
+        }
+        assert_eq!(art.held(), (12, 12 * 270 * 270 * 3));
+        art.next_round();
+        for url in &urls[..3] {
+            assert!(art.get(url, 270).is_some());
+        }
+        art.drop_unseen();
+        assert_eq!(art.held().0, 3);
+        art.rest(true);
+        assert_eq!(art.held(), (0, 0));
+        assert!(art.get(&urls[0], 270).is_none());
+        art.rest(false);
+        assert!(!art.waiting() && art.get(&urls[0], 270).is_none() && art.waiting());
     }
 
     fn image_of(pixels: &[([u8; 3], usize)]) -> image::RgbaImage {
@@ -733,8 +731,8 @@ mod tests {
         };
         let (image, _) = load(Some(disk), disk.epoch(), &download, &ytm::sized(url, px), px, frugal).unwrap();
         assert_eq!(image.width(), image.height());
-        assert!(image[(0, 0)].r() > 200 && image[(image.width() - 1, 0)].r() < 40);
-        image.width()
+        assert!(image[(0, 0)][0] > 200 && image[(image.width() - 1, 0)][0] < 40);
+        image.width() as usize
     }
 
     #[test]
@@ -815,33 +813,5 @@ mod tests {
         assert_eq!(cover_from(&disk, SONG, 64, false, &asked), 64);
         assert_eq!(*asked.lock().unwrap(), [SONG]);
         assert!(disk.read_art(&ytm::sized(SONG, 512)).is_none());
-    }
-
-    #[test]
-    fn covers_scrolled_away_are_let_go_after_a_few_seconds_and_a_few_always_stay() {
-        let ctx = egui::Context::default();
-        let now = Instant::now();
-        let mut cache = Cache {
-            frame: 100,
-            ..Cache::default()
-        };
-        let bytes = 1024 * 1024;
-        for at in 0..12_u32 {
-            let slot = Slot::Ready {
-                seen: now,
-                texture: ctx.load_texture("cover", ColorImage::filled([1, 1], Color32::RED), TextureOptions::LINEAR),
-                tint: Color32::RED,
-                used: if at < 2 { 100 } else { 50 },
-                bytes,
-                since: now,
-            };
-            cache.slots.insert((format!("{at}"), at), slot);
-            cache.bytes += bytes;
-        }
-        assert!(cache.sweep(now + Duration::from_secs(3)).is_some());
-        assert_eq!((cache.slots.len(), cache.sweep(now + Duration::from_secs(4))), (12, None));
-        assert_eq!(cache.sweep(now + Duration::from_secs(20)), None);
-        assert_eq!((cache.slots.len(), cache.bytes), (5, ALWAYS_KEPT_BYTES));
-        assert!((0..2_u32).all(|at| cache.slots.contains_key(&(format!("{at}"), at))));
     }
 }

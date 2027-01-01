@@ -1,16 +1,6 @@
-- Data Saver turns on by itself on a hotspot and off again on Wi-Fi, and you can mark any network as a hotspot under Plugins
-- Updates try again by themselves when a download is interrupted
-- Pin a playlist or your liked songs offline: they save slowly on Wi-Fi and then play without data
-- Signing out now asks first
-- A new mini-player floats over your other windows with bars that move to the music: turn it on in Settings, drag it anywhere and it remembers its spot
-- DJ mode was rebuilt: mixes last about 10 seconds (6 to 14, your choice), land on whole bars and hand the bass over gently
-- Your 25 most replayed songs are kept offline by themselves, saved slowly on Wi-Fi like your pins
-- A new stats page shows your most played songs and artists, hours listened, and the data Drift used and saved on hotspots, all kept on your computer
-- A ten-band equalizer with Bass Boost, Vocal Clarity and Late Night presets, remembered for each speaker or headphone
-- Buttons and highlights can take their colour from the album cover, or pick your own under Settings
-- The Plugins page is grouped and shorter, and extra controls open only when something is on
-- Auto sound no longer cuts the music for a moment when you turn it on, and reverb, rain and waves fade in and out
-- Jumping around in a song no longer makes a tiny tick
-- Liking a song you had disliked stops Drift skipping it, and deleting a folder or resetting the sidebar can be undone
-- The Windows volume pop-up and lock screen show the album cover and a bar you can drag to move through the song
-- Library filters ignore accents and punctuation, so "beyonce" finds Beyoncé
+- A completely new window: calmer, sharper and much lighter on memory, with no OpenGL
+- Drift lets go of almost everything while it is minimized or behind a game, and comes back without a flash
+- Signed-out playback keeps the songs you play apart from your Google account. It is on by default under Settings
+- The mini-player no longer shows up in recordings and screen shares, and Settings can hide the main window too
+- Clear saved audio asks first, and it is also there when you sign out
+- Settings shows how much memory and processor time Drift uses

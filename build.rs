@@ -1,4 +1,6 @@
 fn main() {
+    let drawing = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    slint_build::compile_with_config("ui/main.slint", drawing).expect("the interface should compile");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=TUBEFAST_BETA_NUMBER");
     println!("cargo:rerun-if-env-changed=TUBEFAST_MOONLIGHT_NUMBER");

@@ -1,0 +1,564 @@
+import { Ink, Motion, Covers, Keys, Hint, Size } from "theme.slint";
+import { Icon } from "icons.slint";
+
+export component Glyph inherits Text {
+    in property <bool> filled;
+    font-family: root.filled ? "Phosphor-Fill" : "Phosphor";
+    font-size: 18px;
+    color: Ink.text;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+export component Words inherits Text {
+    overflow: elide;
+    wrap: no-wrap;
+    color: Ink.text;
+    font-size: 15px;
+    vertical-alignment: center;
+}
+
+export component Cover inherits Rectangle {
+    in property <string> url;
+    in property <bool> round;
+    in property <length> corner: 7px;
+    in property <string> symbol: Icon.music-note;
+    border-radius: root.round ? root.width / 2 : root.corner;
+    background: picture.source.width > 0 ? Ink.none : Ink.hollow;
+    clip: true;
+    if picture.source.width == 0: Glyph {
+        text: root.symbol;
+        color: Ink.faint;
+        font-size: clamp(root.width * 0.34, 14px, 56px);
+    }
+    picture := Image {
+        width: 100%;
+        height: 100%;
+        image-fit: fill;
+        source: Covers.picture(root.url, root.width, Covers.turn);
+        opacity: self.source.width > 0 ? 1 : 0;
+        animate opacity { duration: Motion.settle; easing: ease-out; }
+    }
+}
+
+export component Touch inherits TouchArea {
+    in property <string> hint;
+    in property <bool> hint-above;
+    in property <bool> steers: true;
+    in property <string> name: root.hint;
+    in property <bool> choice;
+    in property <bool> selected;
+    in property <length> ring-radius: 8px;
+    out property <bool> steered: scope.has-focus;
+    out property <bool> lit: self.has-hover || scope.has-focus;
+    callback chosen();
+    callback context(length, length);
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-checkable: root.choice;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    clicked => {
+        Hint.text = "";
+        root.chosen();
+    }
+    pointer-event(event) => {
+        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+            root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+    changed has-hover => {
+        if (root.hint != "") {
+            if (self.has-hover) {
+                Hint.x = self.absolute-position.x + self.width / 2;
+                Hint.y = self.absolute-position.y + (root.hint-above ? 0px : self.height);
+                Hint.above = root.hint-above;
+                Hint.text = root.hint;
+            } else if (Hint.text == root.hint) {
+                Hint.text = "";
+            }
+        }
+    }
+    scope := FocusScope {
+        enabled: root.steers && root.enabled;
+        focus-on-click: false;
+        changed has-focus => { Keys.steering += self.has-focus ? 1 : -1; }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.chosen();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                self.clear-focus();
+                return accept;
+            }
+            if (event.text == Key.Menu) {
+                root.context(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if scope.has-focus: Rectangle {
+        border-radius: root.ring-radius;
+        border-width: 2px;
+        border-color: Ink.accent;
+    }
+    @children
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled;
+    in property <bool> active;
+    in property <bool> above;
+    in property <bool> plain;
+    in property <bool> enabled: true;
+    in property <length> symbol: 19px;
+    in property <string> hint;
+    in property <color> ink: root.active ? Ink.accent : Ink.soft;
+    callback clicked();
+    callback context(length, length);
+    width: 38px;
+    height: 38px;
+    border-radius: self.height / 2;
+    background: touch.pressed ? Ink.lift : touch.lit && !root.plain ? Ink.wash : Ink.none;
+    animate background { duration: Motion.quick; }
+    Glyph {
+        text: root.icon;
+        filled: root.filled;
+        font-size: root.symbol;
+        color: touch.lit && !root.active ? Ink.text : root.ink;
+        opacity: root.enabled ? 1 : 0.35;
+        animate color { duration: Motion.quick; }
+    }
+    if root.active && !root.plain: Rectangle {
+        y: root.height - 7px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Ink.accent;
+    }
+    touch := Touch {
+        enabled: root.enabled;
+        hint: root.hint;
+        hint-above: root.above;
+        ring-radius: root.height / 2;
+        chosen => { root.clicked(); }
+        context(x, y) => { root.context(x, y); }
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> filled;
+    in property <bool> primary;
+    in property <bool> quiet;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <string> hint;
+    in property <float> fraction: -1;
+    callback clicked();
+    height: 40px;
+    width: row.preferred-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: self.height / 2;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary ? (touch.lit ? Ink.accent.brighter(8%) : Ink.accent) : touch.pressed ? Ink.lift : touch.lit ? Ink.lift : root.quiet ? Ink.none : Ink.wash;
+    animate background { duration: Motion.quick; }
+    clip: root.fraction >= 0;
+    if root.fraction >= 0: Rectangle {
+        x: 0;
+        width: root.width * clamp(root.fraction, 0, 1);
+        background: Ink.accent.with-alpha(0.16);
+    }
+    row := HorizontalLayout {
+        padding-left: root.icon == "" ? 18px : 15px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": Glyph {
+            text: root.icon;
+            filled: root.filled;
+            font-size: 17px;
+            color: root.primary ? Ink.on-accent : root.danger ? Ink.danger : Ink.text;
+        }
+        Words {
+            text: root.text;
+            font-size: 14px;
+            font-weight: 500;
+            overflow: clip;
+            color: root.primary ? Ink.on-accent : root.danger ? Ink.danger : Ink.text;
+        }
+    }
+    touch := Touch {
+        enabled: root.enabled;
+        name: root.text;
+        hint: root.hint;
+        ring-radius: root.height / 2;
+        chosen => { root.clicked(); }
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> tight;
+    callback clicked();
+    callback context(length, length);
+    height: root.tight ? 28px : 32px;
+    min-width: row.preferred-width;
+    preferred-width: row.preferred-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: self.height / 2;
+    background: root.active ? Ink.text : touch.lit ? Ink.lift : Ink.wash;
+    animate background { duration: Motion.quick; }
+    row := HorizontalLayout {
+        padding-left: root.tight ? 11px : 14px;
+        padding-right: self.padding-left;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": Glyph {
+            text: root.icon;
+            font-size: 14px;
+            color: root.active ? Ink.base : Ink.soft;
+        }
+        Words {
+            text: root.text;
+            font-size: root.tight ? 12.5px : 13.5px;
+            font-weight: 500;
+            overflow: clip;
+            color: root.active ? Ink.base : Ink.soft;
+        }
+    }
+    touch := Touch {
+        name: root.text;
+        ring-radius: root.height / 2;
+        choice: true;
+        selected: root.active;
+        chosen => { root.clicked(); }
+        context(x, y) => { root.context(x, y); }
+    }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.on ? Ink.accent : Ink.text.with-alpha(0.16);
+    animate background { duration: Motion.settle; }
+    Rectangle {
+        x: root.on ? root.width - self.width - 3px : 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.on ? Ink.on-accent : Ink.text.with-alpha(0.8);
+        animate x { duration: Motion.settle; easing: cubic-bezier(0.3, 0.9, 0.3, 1); }
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <float> step: 0.05;
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <string> shown;
+    in property <bool> centered;
+    in property <bool> wheel;
+    callback turned(float);
+    callback moved(float);
+    callback settled();
+    private property <float> held: -1;
+    private property <float> now: root.held >= 0 ? root.held : clamp(root.value, 0, 1);
+    min-width: 90px;
+    height: 24px;
+    opacity: root.enabled ? 1 : 0.4;
+    function aim(at: length) {
+        root.held = clamp((at - 7px) / (root.width - 14px), 0, 1);
+        root.moved(root.held);
+    }
+    Rectangle {
+        x: 0;
+        height: 4px;
+        border-radius: 2px;
+        background: Ink.text.with-alpha(0.14);
+    }
+    Rectangle {
+        x: root.centered ? min(root.width / 2, knob.x + 7px) : 0px;
+        width: root.centered ? abs((knob.x + 7px - root.width / 2) / 1px) * 1px : knob.x + 7px;
+        height: 4px;
+        border-radius: 2px;
+        background: Ink.accent;
+    }
+    knob := Rectangle {
+        x: root.now * (root.width - 14px);
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Ink.text;
+        drop-shadow-blur: touch.has-hover || touch.pressed ? 8px : 0px;
+        drop-shadow-color: #00000080;
+        if scope.has-focus: Rectangle {
+            x: -4px;
+            y: -4px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            border-width: 2px;
+            border-color: Ink.accent;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.aim(self.mouse-x);
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.held = -1;
+                root.settled();
+            }
+        }
+        moved => { root.aim(self.mouse-x); }
+        scroll-event(event) => {
+            if (root.wheel) {
+                root.turned(event.delta-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: slider;
+        accessible-label: root.name;
+        accessible-value: root.shown;
+        changed has-focus => { Keys.steering += self.has-focus ? 1 : -1; }
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.moved(clamp(root.value + root.step, 0, 1));
+                root.settled();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.moved(clamp(root.value - root.step, 0, 1));
+                root.settled();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                self.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Keycap inherits Rectangle {
+    in property <string> text;
+    in property <bool> bright;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                border-radius: 6px;
+                background: Ink.wash;
+                border-width: 1px;
+                border-color: Ink.hair;
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+                    Words {
+                        text: root.text;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        overflow: clip;
+                        color: root.bright ? Ink.text : Ink.faint;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> icon;
+    in property <string> placeholder;
+    in property <string> keys;
+    in property <bool> secret;
+    in property <bool> roomy;
+    in-out property <string> text <=> input.text;
+    out property <bool> typing: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback left();
+    callback up();
+    callback down();
+    forward-focus: input;
+    public function pick-all() { input.select-all(); }
+    height: root.roomy ? 44px : 38px;
+    border-radius: self.height / 2;
+    background: input.has-focus ? Ink.lift : touch.has-hover ? Ink.lift : Ink.wash;
+    border-width: 1px;
+    border-color: input.has-focus ? Ink.accent.with-alpha(0.55) : Ink.none;
+    animate background, border-color { duration: Motion.quick; }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    HorizontalLayout {
+        padding-left: 15px;
+        padding-right: 12px;
+        spacing: 10px;
+        if root.icon != "": Glyph {
+            text: root.icon;
+            font-size: 17px;
+            color: Ink.faint;
+            horizontal-stretch: 0;
+        }
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            if input.text == "" && input.preedit-text == "": Words {
+                x: 0;
+                width: 100%;
+                text: root.placeholder;
+                font-size: 14.5px;
+                color: Ink.faint;
+            }
+            input := TextInput {
+                x: min(0px, parent.width - self.preferred-width - 2px);
+                width: max(parent.width, self.preferred-width);
+                height: 100%;
+                vertical-alignment: center;
+                font-size: 14.5px;
+                color: Ink.text;
+                input-type: root.secret ? InputType.password : InputType.text;
+                selection-background-color: Ink.accent.with-alpha(0.4);
+                selection-foreground-color: Ink.text;
+                text-cursor-width: 1.5px;
+                accessible-role: text-input;
+                accessible-label: root.placeholder;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+                changed has-focus => {
+                    Keys.typing += self.has-focus ? 1 : -1;
+                    if (!self.has-focus) { root.left(); }
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        self.clear-focus();
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.up();
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.down();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+        if input.text != "": Glyph {
+            text: Icon.x;
+            font-size: 14px;
+            color: wipe.has-hover ? Ink.text : Ink.faint;
+            horizontal-stretch: 0;
+            wipe := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    input.text = "";
+                    root.edited("");
+                    input.focus();
+                }
+            }
+        }
+        if input.text == "" && root.keys != "": Keycap { text: root.keys; }
+    }
+}
+
+export component Scroller inherits Rectangle {
+    in property <length> content;
+    in-out property <length> offset <=> flick.content-y;
+    in property <bool> panning: true;
+    in property <bool> glide;
+    callback turned();
+    out property <length> shown: self.height;
+    callback scrolled();
+    clip: true;
+    flick := Flickable {
+        content-height: max(root.content, root.height);
+        content-width: self.width;
+        mouse-drag-pan-enabled: false;
+        interactive: root.panning;
+        changed content-y => { root.scrolled(); }
+        flicked => { root.turned(); }
+        @children
+    }
+    if root.content > root.height + 1px: Rectangle {
+        property <length> room: root.height - 12px;
+        property <length> tall: max(36px, self.room * (root.height / root.content));
+        property <bool> lit: over.has-hover || grip.pressed || grip.has-hover;
+        x: root.width - 12px;
+        y: 6px;
+        width: 12px;
+        height: self.room;
+        over := TouchArea { }
+        Rectangle {
+            property <length> travel: parent.room - self.height;
+            property <length> taken;
+            x: parent.lit ? 3px : 5px;
+            y: clamp(-flick.content-y / (root.content - root.height), 0, 1) * self.travel;
+            width: parent.lit ? 7px : 4px;
+            height: parent.tall;
+            border-radius: self.width / 2;
+            background: Ink.text.with-alpha(parent.lit ? 0.34 : 0.14);
+            animate background, x, width { duration: Motion.quick; }
+            grip := TouchArea {
+                moved => {
+                    if (self.pressed) {
+                        root.turned();
+                        flick.content-y = -clamp((parent.y + self.mouse-y - self.pressed-y) / parent.travel, 0, 1) * (root.content - root.height);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Bars inherits Rectangle {
+    in property <bool> moving;
+    in property <color> ink: Ink.accent;
+    width: 16px;
+    height: 14px;
+    for tall[at] in [0.55, 1.0, 0.7]: Rectangle {
+        x: at * 6px;
+        y: root.height - self.height;
+        width: 3px;
+        height: root.moving ? root.height * tall : 4px;
+        animate height { duration: Motion.settle; easing: ease-out; }
+        border-radius: 1.5px;
+        background: root.ink;
+    }
+}
+
+export component Sheet inherits Rectangle {
+    border-radius: Size.radius;
+    background: Ink.painted ? Ink.sheet.with-alpha(0.8) : Ink.sheet;
+}

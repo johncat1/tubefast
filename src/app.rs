@@ -10,11 +10,14 @@ use crate::finder;
 use crate::game::{Watch, Wishes};
 use crate::guard::{self, Part};
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
+use crate::keep::{APP_KEY, Shelf};
+use crate::lettering;
 use crate::library::{
     self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
     usable_sidebar_width,
 };
 use crate::links::{self, Link};
+use crate::look;
 use crate::media::Media;
 use crate::meter::Kind;
 use crate::mini::{Listening, Mini, Pictures, Press};
@@ -27,12 +30,10 @@ use crate::plugins::{DISLIKES_KEPT, DataUsed, Plugins};
 use crate::popup;
 use crate::remote::Remote;
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
-use crate::scene::Scenery;
 use crate::songs::Songs;
 use crate::tapping::Tapping;
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
-use crate::ui;
 use crate::update::{self, Found, LATEST_RELEASE, Plan};
 use crate::wake;
 use crate::ytm::{
@@ -40,11 +41,12 @@ use crate::ytm::{
     VIDEO_FRAME_HOST,
 };
 use crate::{APP_NAME, VERSION};
-use eframe::egui::{self, Key, Modifiers, PointerButton};
+use egui::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -69,12 +71,11 @@ const CHECK_ON_RETURN: Duration = Duration::from_secs(3 * 60);
 const CHECK_EVERY: Duration = Duration::from_secs(45 * 60);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
-const PROGRESS_TICK: Duration = Duration::from_millis(250);
+const LINE_SLACK: Duration = Duration::from_millis(12);
+const AFTER_THE_SECOND_MS: u64 = 15;
 const LONGEST_PASTE: usize = 30_000;
 const UNSEEN_TICK: Duration = Duration::from_secs(5);
-const COVERED_TICK: Duration = Duration::from_secs(30);
 const REST_AFTER: Duration = Duration::from_secs(5);
-const GAMING_TICK: Duration = Duration::from_secs(1);
 const HOME_SEEDS: usize = 5;
 const FRUGAL_HOME_SEEDS: usize = 2;
 const LISTEN_AGAIN: usize = 13;
@@ -84,8 +85,6 @@ const QUEUED_COVERS: usize = 30;
 const REMEMBERED_COVERS: usize = 1500;
 pub const OVERLAY_OPACITY_MIN: f32 = 0.3;
 const OVERLAY_OPACITY_DEFAULT: f32 = 0.9;
-const WINDOW_KEY: &str = "window";
-pub const WINDOW_SIZE: [f32; 2] = [1360.0, 860.0];
 pub const QUEUE_WIDTH_DEFAULT: f32 = 336.0;
 pub const QUEUE_WIDTH_MIN: f32 = 280.0;
 pub const QUEUE_WIDTH_MAX: f32 = 480.0;
@@ -154,6 +153,9 @@ pub struct Saved {
     pub pinned: Vec<Item>,
     pub sidebar: SidebarLayout,
     pub visitor: String,
+    pub guest_visitor: bool,
+    pub signed_out_playback: bool,
+    pub hide_from_capture: bool,
     pub queue_open: bool,
     pub queue_width: f32,
     pub shuffle: bool,
@@ -257,13 +259,11 @@ pub struct FolderEditor {
     pub id: Option<String>,
     pub name: String,
     pub color: u8,
-    pub focus: bool,
 }
 
 pub struct TagEditor {
     pub item: Item,
     pub draft: String,
-    pub focus: bool,
 }
 
 impl Default for Saved {
@@ -276,6 +276,9 @@ impl Default for Saved {
             pinned: Vec::new(),
             sidebar: SidebarLayout::default(),
             visitor: String::new(),
+            guest_visitor: false,
+            signed_out_playback: true,
+            hide_from_capture: false,
             queue_open: true,
             queue_width: QUEUE_WIDTH_DEFAULT,
             shuffle: false,
@@ -368,6 +371,7 @@ fn share_link(item: &Item) -> String {
 pub enum Question {
     SignOut,
     ResetStats,
+    ClearSongs,
 }
 
 #[derive(Clone)]
@@ -378,6 +382,7 @@ pub enum Action {
     Reload,
     ShowAll(usize),
     Play(Vec<Item>, usize),
+    PlayShuffled(Vec<Item>),
     Jump(usize),
     PlayNext(Item),
     Enqueue(Item),
@@ -406,7 +411,6 @@ pub enum Action {
     RestoreSidebar(Box<SidebarLayout>),
     ToggleFolder(String),
     OpenFolderEditor(Option<String>),
-    CloseFolderEditor,
     SaveFolder {
         id: Option<String>,
         name: String,
@@ -417,7 +421,6 @@ pub enum Action {
     AddToFolder(String, Item),
     RemoveFromFolder(String, String),
     OpenTagEditor(Item),
-    CloseTagEditor,
     AddTag(String, String),
     RemoveTag(String, String),
     LibraryTab(LibraryTab),
@@ -430,11 +433,9 @@ pub enum Action {
     ToggleShuffle,
     CycleRepeat,
     OpenSignIn,
-    CloseSignIn,
     BrowserSignIn,
     CookieSignIn,
     PickBrowser(usize),
-    ClosePicker,
     Ask(Option<Question>),
     SignOut,
     KeepOffline(Item),
@@ -500,12 +501,10 @@ pub enum Action {
     OverlayEnabled(bool),
     MiniBars(bool),
     OverlayOpacity(f32),
-    OverlayMoved([f32; 2]),
     OverlayResetPosition,
-    OverlaySnapped,
-    OverlayControls(bool),
-    OverlayNextUp(bool),
     EvenVolume(bool),
+    SignedOutPlayback(bool),
+    HideFromCapture(bool),
     Sleep(SleepChoice),
 }
 
@@ -535,20 +534,11 @@ enum Event {
     Pressed(Action),
 }
 
-#[cfg(feature = "capture")]
-#[path = "capture.rs"]
-mod capture;
-
 pub struct App {
-    #[cfg(feature = "capture")]
-    capture: Option<capture::Capture>,
-    #[cfg(feature = "capture")]
-    first_update_seen: bool,
-    #[cfg(feature = "capture")]
-    first_update_ended: bool,
-    #[cfg(feature = "capture")]
-    home_phase_seen: bool,
-    ctx: egui::Context,
+    sooner: Option<Duration>,
+    pub changed: u64,
+    pub native_scale: f32,
+    pub monitor: Option<[f32; 2]>,
     yt: Arc<Client>,
     events: Receiver<Event>,
     sender: Sender<Event>,
@@ -568,7 +558,6 @@ pub struct App {
     moment: Moment,
     unseen_since: Option<Instant>,
     resting: bool,
-    trimmed: bool,
     public_home_epoch: Option<u64>,
     disk: Option<Arc<Store>>,
     pub songs: Option<Arc<Songs>>,
@@ -576,7 +565,6 @@ pub struct App {
     searches: SearchGate<Route>,
     pub stale_results: Option<Route>,
     saver: auth::Saver,
-    geometry: Option<String>,
     cancel_sign_in: Arc<AtomicBool>,
     restoring_account: bool,
     cover_queue: Vec<String>,
@@ -584,6 +572,7 @@ pub struct App {
     pub fetching_all: HashSet<(Route, usize)>,
     cover_lookups: usize,
     media: Option<Media>,
+    signals: Sender<Signal>,
     discord: Option<Discord>,
     hotkeys: Option<Hotkeys>,
     tray: Option<Tray>,
@@ -594,12 +583,6 @@ pub struct App {
     pub effects: Arc<Controls>,
     pub network: Option<Network>,
     window: isize,
-    fitted: Option<egui::Vec2>,
-    native_pixels: Option<f32>,
-    zoom_pending: Option<(f32, Instant)>,
-    zoom_immediate: bool,
-    sized_for_zoom: f32,
-    monitor_fit: Option<f32>,
     replaced: Option<Replaced>,
     growing: Option<(Route, usize, usize)>,
     playback: Arc<Mutex<Playback>>,
@@ -617,7 +600,6 @@ pub struct App {
     pub tag_editor: Option<TagEditor>,
     pub sidebar_filter: String,
     pub sidebar_search_open: bool,
-    pub sidebar_search_focus: bool,
     pub sidebar_kind: Option<ItemKind>,
     pub library_tab: LibraryTab,
     pub library_filter: String,
@@ -628,8 +610,7 @@ pub struct App {
     pub library: Vec<Item>,
     pub accounts: Vec<Account>,
     pub player: Status,
-    pub art: Art,
-    pub scenery: Scenery,
+    pub art: Rc<Art>,
     pub history: Vec<Route>,
     pub at: usize,
     pub pages: HashMap<Route, Load>,
@@ -649,7 +630,6 @@ pub struct App {
     pub translation_key: String,
     pub translation_draft: String,
     translations: HashMap<(String, String), Vec<Option<String>>>,
-    pub title_bar: ui::TitleBar,
     pub saved: Saved,
     pub notice: Option<Notice>,
     pub update: Option<String>,
@@ -667,37 +647,23 @@ pub struct App {
     pub hotkey_taken: Vec<Command>,
     pub recording: Option<Command>,
     mini: Option<Mini>,
-    pub overlay_open: bool,
-    pub overlay_origin: Option<[f32; 2]>,
-    pub overlay_snapping: bool,
     pub queue_forced: bool,
-    #[cfg(all(unix, not(target_os = "macos")))]
-    pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
     restart: Option<PathBuf>,
-    #[cfg(all(unix, not(target_os = "macos")))]
-    parking: bool,
-    #[cfg(all(unix, not(target_os = "macos")))]
-    fresh_window: bool,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, query: Option<String>, autoplay: bool, updated: bool) -> Self {
-        #[cfg(feature = "capture")]
-        crate::phase("creation callback");
-        ui::install(&cc.egui_ctx);
-        #[cfg(target_os = "macos")]
-        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(false));
-        #[cfg(feature = "capture")]
-        crate::phase("ui::install done");
-        cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
-        wake::point_at_window(cc.egui_ctx.clone());
-        let mut saved = starting_state(cc);
+    pub fn new(start: Start) -> Self {
+        let Start {
+            shelf,
+            query,
+            autoplay,
+            updated,
+        } = start;
+        let mut saved = stored_state(&shelf.borrow());
         if let Some(moment) = moment::file().and_then(|file| Moment::read(&file)) {
             moment.restore(&mut saved);
         }
-        #[cfg(feature = "capture")]
-        crate::phase("starting_state done");
         let translation_key = auth::load_translation_key().unwrap_or_default();
         let returning_user = saved.account.is_some() || !saved.pinned.is_empty() || !saved.recent.is_empty() || !saved.liked.is_empty();
         saved.sidebar.migrate(&saved.pinned, returning_user);
@@ -710,10 +676,10 @@ impl App {
         if saved.data_used.since == 0 {
             saved.data_used = DataUsed::fresh();
         }
+        keep_playback_apart(&mut saved);
         let yt = Arc::new(Client::new(saved.visitor.clone()));
+        yt.play_as_guest(saved.signed_out_playback);
         yt.set_session(auth::load());
-        #[cfg(feature = "capture")]
-        crate::phase("auth::load done");
         let signed_in = yt.signed_in();
         if !signed_in {
             saved.leave_account();
@@ -724,7 +690,6 @@ impl App {
         saved.current = saved.current.filter(|current| *current < saved.queue.len());
         let fresh_version = saved.notes_seen != VERSION && (updated || !saved.notes_seen.is_empty());
         saved.notes_seen = VERSION.to_owned();
-        let ctx = cc.egui_ctx.clone();
         let (signals, signaled) = mpsc::channel();
         crate::plugins::save_data(saved.plugins.saving());
         let pins = Pins::open();
@@ -745,33 +710,15 @@ impl App {
         let effects = player.effects.clone();
         let playback = Playback::new(player, yt.clone(), signals.clone(), &saved);
         let playback = playback::run(playback, signaled);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        tray::save_before_forced_exit({
-            let playback = playback.clone();
-            move || crate::parked::write_playback_of(&playback)
-        });
         let (sender, events) = mpsc::channel();
-        let media = Media::new(cc, move |action| {
-            let _ = signals.send(Signal::Pressed(Box::new(action)));
-        });
-        #[cfg(feature = "capture")]
-        crate::phase("media done");
         let discord = saved.discord.then(|| link_discord(&sender));
         let disk = Store::open();
-        #[cfg(windows)]
-        let media = media.map(|media| media.with_covers(yt.agent.clone(), disk.clone()));
         let mut app = Self {
-            #[cfg(feature = "capture")]
-            capture: capture::Capture::from_environment(),
-            #[cfg(feature = "capture")]
-            first_update_seen: false,
-            #[cfg(feature = "capture")]
-            first_update_ended: false,
-            #[cfg(feature = "capture")]
-            home_phase_seen: false,
-            art: Art::new(wake::wake, yt.agent.clone(), disk.clone()),
-            scenery: Scenery::default(),
-            ctx,
+            art: Rc::new(Art::new(wake::wake, yt.agent.clone(), disk.clone())),
+            sooner: None,
+            changed: 0,
+            native_scale: 1.0,
+            monitor: None,
             yt,
             events,
             sender,
@@ -791,7 +738,6 @@ impl App {
             moment: Moment::default(),
             unseen_since: None,
             resting: false,
-            trimmed: false,
             public_home_epoch: None,
             disk,
             songs,
@@ -799,14 +745,14 @@ impl App {
             searches: SearchGate::new(),
             stale_results: None,
             saver: auth::Saver::new(),
-            geometry: cc.storage.and_then(|storage| storage.get_string(WINDOW_KEY)),
             cancel_sign_in: Arc::default(),
             restoring_account: false,
             cover_queue: Vec::new(),
             cover_tried: HashSet::new(),
             fetching_all: HashSet::new(),
             cover_lookups: 0,
-            media,
+            media: None,
+            signals,
             discord,
             network: None,
             hotkeys: None,
@@ -816,13 +762,7 @@ impl App {
             captions: None,
             tapping: None,
             effects,
-            window: watched_window(cc),
-            fitted: None,
-            native_pixels: None,
-            zoom_pending: None,
-            zoom_immediate: true,
-            sized_for_zoom: 1.0,
-            monitor_fit: None,
+            window: 0,
             replaced: None,
             growing: None,
             playback,
@@ -840,7 +780,6 @@ impl App {
             tag_editor: None,
             sidebar_filter: String::new(),
             sidebar_search_open: false,
-            sidebar_search_focus: false,
             sidebar_kind: None,
             library_tab: LibraryTab::All,
             library_filter: String::new(),
@@ -870,7 +809,6 @@ impl App {
             translation_draft: translation_key.clone(),
             translation_key,
             translations: HashMap::new(),
-            title_bar: ui::TitleBar::new(cc),
             saved,
             notice: None,
             update: None,
@@ -888,18 +826,9 @@ impl App {
             hotkey_taken: Vec::new(),
             recording: None,
             mini: None,
-            overlay_open: false,
-            overlay_origin: None,
-            overlay_snapping: false,
             queue_forced: false,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
             restart: None,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            parking: false,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            fresh_window: false,
         };
         match query {
             Some(query) => {
@@ -908,20 +837,13 @@ impl App {
             }
             None => app.ensure(&Route::Home),
         }
-        #[cfg(feature = "capture")]
-        crate::phase("app built");
         app.restart_hotkeys();
-        #[cfg(feature = "capture")]
-        crate::phase("hotkeys done");
-        app.restart_tray();
         app.tune();
         let sender = app.sender.clone();
         network::watch(move |found| {
             let _ = sender.send(Event::Network(found));
             wake::wake();
         });
-        #[cfg(feature = "capture")]
-        crate::phase("tray done");
         app.load_library(false);
         auth::secure_session_storage();
         auth::remove_leftover_sign_in_profiles();
@@ -932,9 +854,51 @@ impl App {
         if crate::resuming() {
             app.playback.clone().lock().unwrap().press(Action::Toggle);
         }
-        #[cfg(feature = "capture")]
-        crate::phase("App::new end");
         app
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn load_demo(&mut self, home: Page, song: String, lyrics: Lyrics, lines: Vec<(Route, Page)>) {
+        for (route, page) in lines {
+            self.pages.insert(route, Load::Ready(Box::new(page)));
+        }
+        self.ledger.forget(&Route::Home);
+        self.pages.insert(Route::Home, Load::Ready(Box::new(home)));
+        self.lyrics = Some((song, Words::Ready(lyrics)));
+        self.rebuild_catalog();
+        self.changed += 1;
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn store_demo_cover(&self, url: &str, bytes: &[u8]) {
+        if let Some(disk) = &self.disk {
+            disk.write_art(disk.epoch(), url, bytes);
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn act_now(&mut self, action: Action) {
+        let playback = self.playback.clone();
+        self.apply(action, &mut playback.lock().unwrap());
+        self.changed += 1;
+    }
+
+    pub fn meet_window(&mut self, window: isize) {
+        self.window = window;
+        let signals = self.signals.clone();
+        let media = Media::new(window, move |action| {
+            let _ = signals.send(Signal::Pressed(Box::new(action)));
+        });
+        #[cfg(windows)]
+        let media = media.map(|media| media.with_covers(self.yt.agent.clone(), self.disk.clone()));
+        self.media = media;
+        #[cfg(windows)]
+        crate::sight::watch(window);
+        if self.saved.hide_from_capture {
+            popup::hide_from_capture(window, true);
+        }
+        self.restart_tray();
+        self.tune();
     }
 
     pub fn beta_choice(&self) -> bool {
@@ -994,7 +958,7 @@ impl App {
     fn restart_into(&mut self, program: PathBuf) {
         self.restart = Some(program);
         tray::begin_quit();
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        crate::window::close();
     }
 
     fn check_for_update(&mut self, refresh_clients: bool) {
@@ -1026,10 +990,10 @@ impl App {
         self.saved.data_used = self.saved.data_used.with(&crate::meter::collect());
     }
 
-    fn save_library(&mut self, storage: &mut dyn eframe::Storage, closing: bool) {
+    fn save_library(&mut self, shelf: &mut Shelf, closing: bool) {
         let mark = moment::library_mark(&mut self.saved);
         if closing || mark.is_none() || mark != self.library_mark {
-            eframe::set_value(storage, eframe::APP_KEY, &self.saved);
+            shelf.write(APP_KEY, &self.saved);
             (self.library_mark, self.saved_position_ms) = (mark, self.saved.position_ms);
         }
     }
@@ -1200,7 +1164,7 @@ impl App {
         if let Some(spot) = self.mini.as_ref().and_then(Mini::take_landed) {
             self.saved.mini_spot = Some(spot);
         }
-        let view = ui::mini_view(self);
+        let view = look::mini_view(self, self.inks());
         if let Some(mini) = self.mini.as_ref().filter(|mini| !mini.ended()) {
             mini.feed(view);
             return;
@@ -1230,7 +1194,7 @@ impl App {
                 wake::wake();
             }
         };
-        self.mini = Some(Mini::start(self.ctx.clone(), listening, view, pictures, press));
+        self.mini = Some(Mini::start(lettering::page(), listening, view, pictures, press));
     }
 
     fn feed_captions(&mut self) {
@@ -1244,8 +1208,8 @@ impl App {
         }
         let tint = self
             .now_playing()
-            .and_then(|song| self.art.get(&self.ctx, &song.thumb, 64.0))
-            .map_or(egui::Color32::from_gray(120), |cover| cover.tint);
+            .and_then(|song| self.art.tint(self.saved.covers.of(song)))
+            .unwrap_or(egui::Color32::from_gray(120));
         let playing = self
             .saved
             .current
@@ -1551,26 +1515,36 @@ impl App {
         &self.history[self.at]
     }
 
-    pub fn ui_scale(&self) -> Option<f32> {
-        let native = self.native_pixels?;
-        Some(crate::scale::compose(
-            self.desktop_scale(native),
-            self.saved.ui_scale,
-            self.monitor_fit_or_unknown(),
-        ))
+    pub fn absolute_scale(&self) -> f32 {
+        crate::scale::compose(self.desktop_scale(), self.saved.ui_scale, self.monitor_fit())
     }
 
     pub fn relative_fit(&self) -> f32 {
-        let absolute = crate::scale::largest_option_up_to(self.monitor_fit_or_unknown());
-        (absolute / self.desktop_scale(self.native_pixels.unwrap_or(1.0))).clamp(crate::scale::RELATIVE_MIN, crate::scale::RELATIVE_MAX)
+        let absolute = crate::scale::largest_option_up_to(self.monitor_fit());
+        (absolute / self.desktop_scale()).clamp(crate::scale::RELATIVE_MIN, crate::scale::RELATIVE_MAX)
     }
 
-    fn desktop_scale(&self, native: f32) -> f32 {
-        if native > 1.0 { native } else { crate::scale::detected() }
+    fn desktop_scale(&self) -> f32 {
+        if self.native_scale > 1.0 {
+            self.native_scale
+        } else {
+            crate::scale::detected()
+        }
     }
 
-    fn monitor_fit_or_unknown(&self) -> f32 {
-        self.monitor_fit.unwrap_or(crate::scale::UNKNOWN_FIT)
+    fn monitor_fit(&self) -> f32 {
+        self.monitor.map_or(crate::scale::UNKNOWN_FIT, |[width, height]| {
+            crate::scale::largest_fit((width, height))
+        })
+    }
+
+    pub fn inks(&self) -> [egui::Color32; 3] {
+        let cover = self.now_playing().and_then(|song| self.art.tint(self.saved.covers.of(song)));
+        look::inks(look::style(self.saved.style), &self.saved.accent, cover)
+    }
+
+    fn wake_in(&mut self, wait: Duration) {
+        self.sooner = Some(self.sooner.map_or(wait, |sooner| sooner.min(wait)));
     }
 
     fn step_scale(&mut self, direction: i8) {
@@ -1584,36 +1558,7 @@ impl App {
         };
         if let Some(scale) = next {
             self.saved.ui_scale = Some(scale);
-            self.zoom_immediate = true;
             self.notify(format!("Interface scale {}", crate::scale::label(scale)));
-        }
-    }
-
-    fn keep_window_on_screen(
-        &mut self,
-        ctx: &egui::Context,
-        size: egui::Vec2,
-        monitor: Option<egui::Vec2>,
-        minimized: bool,
-        resizable: bool,
-    ) {
-        let fit = |target: [f32; 2]| match monitor {
-            Some(monitor) => egui::vec2(target[0].min(monitor.x * 0.95), target[1].min(monitor.y * 0.9)),
-            None => egui::vec2(target[0], target[1]),
-        };
-        let (wanted, floor) = (fit(WINDOW_SIZE), fit(WINDOW_MIN));
-        let overflows = monitor.is_some_and(|monitor| size.x > monitor.x + 1.0 || size.y > monitor.y + 1.0);
-        if !overflows {
-            self.fitted = None;
-        }
-        if !minimized && resizable && overflows {
-            if self.fitted != Some(wanted) {
-                self.fitted = Some(wanted);
-                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(floor));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
-            }
-        } else if !minimized && (size.x < floor.x - 1.0 || size.y < floor.y - 1.0) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
         }
     }
 
@@ -1623,16 +1568,6 @@ impl App {
 
     pub fn now_playing(&self) -> Option<&Item> {
         self.saved.queue.get(self.saved.current?)
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    pub fn http_agent(&self) -> ureq::Agent {
-        self.yt.agent.clone()
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    pub fn art_store(&self) -> Option<Arc<Store>> {
-        self.disk.clone()
     }
 
     pub fn playing(&self) -> bool {
@@ -1782,39 +1717,42 @@ impl App {
         });
     }
 
-    fn note_unseen(&mut self, ctx: &egui::Context, unseen: bool) {
-        let watched = !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion) && ui::watched(ctx);
+    fn note_unseen(&mut self, unseen: bool) {
+        let watched = !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion);
         self.effects.watch(watched);
         crate::sight::moving(!unseen && self.playing());
         if !unseen {
             self.unseen_since = None;
             self.resting = false;
-            self.trimmed = false;
             return;
         }
         let since = *self.unseen_since.get_or_insert_with(Instant::now);
         let left = REST_AFTER.saturating_sub(since.elapsed());
-        if !left.is_zero() {
-            ctx.request_repaint_after(left);
-        } else if !self.resting {
+        if left.is_zero() {
             self.resting = true;
-            self.scenery.rest();
-            ctx.request_repaint();
-        } else if !std::mem::replace(&mut self.trimmed, true) {
-            tray::give_back_memory();
+        } else {
+            self.wake_in(left);
         }
     }
 
-    fn progress_tick(&self, unseen: bool, watched: bool) -> Duration {
-        let overlay = !cfg!(windows) && self.saved.overlay && self.overlay_open;
-        if self.gaming() && (overlay || !unseen && watched) {
-            GAMING_TICK
-        } else if overlay || !unseen && watched {
-            PROGRESS_TICK
-        } else if unseen {
-            UNSEEN_TICK
-        } else {
-            COVERED_TICK
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
+    pub fn unseen(&self) -> bool {
+        self.unseen_since.is_some()
+    }
+
+    fn progress_tick(&self) -> Duration {
+        if self.unseen() {
+            return UNSEEN_TICK;
+        }
+        let into_the_second = self.player.position_ms() % 1000;
+        let second = Duration::from_millis(1000 - into_the_second + AFTER_THE_SECOND_MS);
+        let singing = self.expanded && self.saved.lyrics_open && !self.gaming();
+        match crate::screen::singing::until_next_line(self).filter(|_| singing) {
+            Some(line) => second.min(line + LINE_SLACK),
+            None => second,
         }
     }
 
@@ -1895,7 +1833,8 @@ impl App {
 
     fn pop_up(&self, item: &Item, window: isize) {
         let scale = popup::scale_over(window);
-        let (paper, words) = ui::popup_words(&self.ctx, item, scale);
+        let paper = look::popup_paper(look::style(self.saved.style));
+        let words = lettering::popup_words(item, scale);
         let songs = popup::Songs {
             agent: self.yt.agent.clone(),
             disk: self.disk.clone(),
@@ -1914,6 +1853,7 @@ impl App {
         {
             self.pop_up(item, window);
         }
+        self.changed += u64::from(!started.is_empty());
         for item in started {
             self.saved.recent.retain(|recent| recent.video_id != item.video_id);
             self.saved.recent.insert(0, item);
@@ -1924,6 +1864,7 @@ impl App {
         }
         if playback.version() != self.synced {
             self.synced = playback.version();
+            self.changed += 1;
             self.saved.queue = playback.queue().to_vec();
             self.saved.unshuffled = playback.unshuffled().to_vec();
             self.saved.current = playback.current();
@@ -1934,6 +1875,7 @@ impl App {
 
     fn drain(&mut self, playback: &mut Playback) -> Option<Duration> {
         while let Ok(event) = self.events.try_recv() {
+            self.changed += 1;
             match event {
                 Event::Part(ticket, order, mut sections) if self.ledger.is_current(&Route::Home, ticket) => {
                     for section in &mut sections {
@@ -2211,6 +2153,7 @@ impl App {
         if let Some(notice) = &self.notice {
             let left = notice.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                self.changed += 1;
                 self.notice = None;
                 self.replaced = None;
             } else {
@@ -2304,7 +2247,7 @@ impl App {
         if !self.saved.hide_on_close {
             return;
         }
-        self.tray = Tray::start(self.window, self.ctx.clone());
+        self.tray = Tray::start(self.window);
     }
 
     fn pinned_page(&self, route: &Route) -> Option<Load> {
@@ -2449,7 +2392,7 @@ impl App {
         if plugins.game_lyrics {
             let captions = self
                 .captions
-                .get_or_insert_with(|| Captions::start(self.ctx.clone(), playback.player.status(), wear));
+                .get_or_insert_with(|| Captions::start(lettering::page(), playback.player.status(), wear));
             captions.wear(wear, self.window);
         } else {
             self.captions = None;
@@ -2489,6 +2432,33 @@ impl App {
         self.game.as_ref().is_some_and(Watch::in_front)
     }
 
+    pub fn close_dialog(&mut self) {
+        if self.sign_in.as_ref().is_some_and(|sign_in| sign_in.picking) {
+            if let Some(sign_in) = &mut self.sign_in {
+                sign_in.picking = false;
+            }
+            return;
+        }
+        if self.sign_in.take().is_some() {
+            self.cancel_sign_in.store(true, Relaxed);
+        }
+        self.asking = None;
+        self.folder_editor = None;
+        self.tag_editor = None;
+    }
+
+    pub fn is_liked(&self, item: &Item) -> bool {
+        item.is_song() && self.saved.liked.iter().any(|liked| liked.video_id == item.video_id)
+    }
+
+    pub fn kept_offline(&self, item: &Item) -> bool {
+        self.pin_total.0 > 0
+            && self
+                .songs
+                .as_ref()
+                .is_some_and(|songs| songs.pinned_kept().contains(&item.video_id))
+    }
+
     pub fn is_disliked(&self, item: &Item) -> bool {
         item.is_song() && self.saved.disliked.contains(&item.video_id)
     }
@@ -2510,122 +2480,70 @@ impl App {
         self.restart_hotkeys();
     }
 
-    fn record(&mut self, ctx: &egui::Context) -> bool {
-        if *self.route() != Route::Settings {
-            self.set_recording(None);
-        }
-        let Some(command) = self.recording else {
-            return false;
-        };
-        let pressed = ctx.input_mut(|input| {
-            let pressed = input.events.iter().find_map(|event| match event {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => Some((*key, *modifiers)),
-                _ => None,
-            });
-            input
-                .events
-                .retain(|event| !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)));
-            pressed
-        });
-        match pressed {
-            Some((Key::Escape, _)) => self.set_recording(None),
-            Some((Key::Backspace | Key::Delete, _)) => {
+    pub fn recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    pub fn record(&mut self, key: Key, modifiers: Modifiers) {
+        let Some(command) = self.recording else { return };
+        match key {
+            Key::Escape => self.set_recording(None),
+            Key::Backspace | Key::Delete => {
                 self.set_recording(None);
                 self.bind(command, None);
             }
-            Some((key, modifiers)) => {
+            _ => {
                 if let Some(combo) = Combo::from_input(key, modifiers) {
                     self.set_recording(None);
                     self.bind(command, Some(combo));
                 }
             }
-            None => {}
         }
-        true
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) -> Vec<Action> {
-        let mut out = Vec::new();
-        let ctx_wants_keyboard = ctx.wants_keyboard_input();
-        let free = !ctx_wants_keyboard && ctx.memory(|memory| memory.focused().is_none());
-        ctx.input_mut(|input| {
-            if self.tapping.is_some() && !ctx_wants_keyboard {
-                let taps = input.count_and_consume_key(Modifiers::NONE, Key::Space);
-                out.extend((0..taps).map(|_| Action::TapLine));
-                if input.consume_key(Modifiers::NONE, Key::Backspace) {
-                    out.push(Action::UntapLine);
-                }
-                if input.consume_key(Modifiers::NONE, Key::Escape) {
-                    out.push(Action::StopTapping);
-                }
+    pub fn shortcut(&mut self, key: Key, held: Modifiers, typing: bool) -> Option<Action> {
+        let (plain, command, alt) = (held.is_none(), held.command_only(), held == Modifiers::ALT);
+        if self.tapping.is_some() && !typing && plain {
+            match key {
+                Key::Space => return Some(Action::TapLine),
+                Key::Backspace => return Some(Action::UntapLine),
+                Key::Escape => return Some(Action::StopTapping),
+                _ => {}
             }
-            if input.consume_key(Modifiers::COMMAND, Key::K)
-                || input.consume_key(Modifiers::COMMAND, Key::F)
-                || (free && input.consume_key(Modifiers::NONE, Key::Slash))
-            {
+        }
+        match key {
+            Key::K | Key::F if command => {
                 self.focus_search = true;
+                None
             }
-            if !ctx_wants_keyboard && input.consume_key(Modifiers::COMMAND, Key::B) {
-                out.push(Action::SidebarCollapsed(!self.saved.sidebar.collapsed));
+            Key::ArrowLeft if alt => Some(Action::Back),
+            Key::ArrowRight if alt => Some(Action::Forward),
+            Key::R if command => Some(Action::Reload),
+            Key::F5 if plain => Some(Action::Reload),
+            Key::Equals | Key::Plus if held.command => Some(Action::ScaleStep(1)),
+            Key::Minus if held.command => Some(Action::ScaleStep(-1)),
+            Key::Num0 if command => Some(Action::UiScale(1.0)),
+            _ if typing => None,
+            Key::ArrowRight if command => Some(Action::Next),
+            Key::ArrowLeft if command => Some(Action::Previous),
+            Key::Slash if plain => {
+                self.focus_search = true;
+                None
             }
-            if input.consume_key(Modifiers::ALT, Key::ArrowLeft) || input.pointer.button_pressed(PointerButton::Extra1) {
-                out.push(Action::Back);
-            }
-            if input.consume_key(Modifiers::ALT, Key::ArrowRight) || input.pointer.button_pressed(PointerButton::Extra2) {
-                out.push(Action::Forward);
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::R) || input.consume_key(Modifiers::NONE, Key::F5) {
-                out.push(Action::Reload);
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::ArrowRight) {
-                out.push(Action::Next);
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::ArrowLeft) {
-                out.push(Action::Previous);
-            }
-            if free && input.consume_key(Modifiers::NONE, Key::Space) {
-                out.push(Action::Toggle);
-            }
-            if free {
-                let mut pressed = |key| input.count_and_consume_key(Modifiers::NONE, key) as i32;
-                let steps = pressed(Key::ArrowUp) - pressed(Key::ArrowDown);
-                if steps != 0 {
-                    out.push(Action::VolumePercent(steps));
-                }
-            }
-            if free && input.consume_key(Modifiers::NONE, Key::M) {
+            Key::B if command => Some(Action::SidebarCollapsed(!self.saved.sidebar.collapsed)),
+            Key::Z if command => Some(Action::Undo),
+            Key::Space if plain => Some(Action::Toggle),
+            Key::ArrowUp if plain => Some(Action::VolumePercent(1)),
+            Key::ArrowDown if plain => Some(Action::VolumePercent(-1)),
+            Key::M if plain => {
                 self.volume_nudged = Some(Instant::now());
-                out.push(Action::Mute);
+                Some(Action::Mute)
             }
-            if free && input.consume_key(Modifiers::COMMAND, Key::Z) {
-                out.push(Action::Undo);
-            }
-            if self.expanded && self.saved.lyrics_open && free {
-                let mut pressed = |key| input.count_and_consume_key(Modifiers::NONE, key) as i32;
-                let steps = pressed(Key::CloseBracket) - pressed(Key::OpenBracket);
-                if steps != 0 {
-                    out.push(Action::NudgeLyrics(steps));
-                }
-            }
-            if self.expanded && free && input.consume_key(Modifiers::NONE, Key::Escape) {
-                out.push(Action::Expand(false));
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::Equals) || input.consume_key(Modifiers::COMMAND, Key::Plus) {
-                out.push(Action::ScaleStep(1));
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::Minus) {
-                out.push(Action::ScaleStep(-1));
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::Num0) {
-                out.push(Action::UiScale(1.0));
-            }
-        });
-        out
+            Key::CloseBracket if plain && self.expanded && self.saved.lyrics_open => Some(Action::NudgeLyrics(1)),
+            Key::OpenBracket if plain && self.expanded && self.saved.lyrics_open => Some(Action::NudgeLyrics(-1)),
+            Key::Escape if plain && self.expanded => Some(Action::Expand(false)),
+            _ => None,
+        }
     }
 
     fn apply(&mut self, action: Action, playback: &mut Playback) {
@@ -2665,6 +2583,16 @@ impl App {
                     self.pages.remove(&route);
                     self.ensure(&route);
                 }
+            }
+            Action::PlayShuffled(items) => {
+                if items.is_empty() {
+                    return;
+                }
+                if !playback.shuffle() {
+                    playback.toggle_shuffle();
+                }
+                let first = crate::deal::anywhere(items.len());
+                self.play(playback, items, first);
             }
             Action::Play(items, index) => {
                 let growing = self.growing_list(&items);
@@ -2735,7 +2663,6 @@ impl App {
             }
             Action::UiScale(scale) => {
                 self.saved.ui_scale = crate::scale::sanitized(scale);
-                self.zoom_immediate = true;
                 let label = crate::scale::label(self.saved.ui_scale.unwrap_or(1.0));
                 self.notify(format!("Interface scale {label}"));
             }
@@ -2746,31 +2673,33 @@ impl App {
                 self.recording = None;
                 self.restart_hotkeys();
             }
-            Action::ToggleOverlay if cfg!(windows) => self.show_mini(!self.saved.overlay),
-            Action::ToggleOverlay => {
-                self.overlay_open = overlay_after_toggle(self.saved.overlay, self.overlay_open);
-                self.overlay_origin = self.saved.overlay_position;
-            }
-            Action::OverlayEnabled(enabled) if cfg!(windows) => self.show_mini(enabled),
-            Action::OverlayEnabled(enabled) => {
-                self.saved.overlay = enabled;
-                self.overlay_open = false;
-            }
+            Action::ToggleOverlay => self.show_mini(!self.saved.overlay),
+            Action::OverlayEnabled(enabled) => self.show_mini(enabled),
             Action::OverlayOpacity(opacity) => self.saved.overlay_opacity = usable_opacity(opacity),
             Action::MiniBars(shown) => self.saved.mini_bars = shown,
-            Action::OverlayMoved(position) => self.saved.overlay_position = Some(position),
             Action::OverlayResetPosition => {
-                self.saved.overlay_position = None;
                 self.saved.mini_spot = None;
                 if let Some(mini) = &self.mini {
                     mini.go_home();
                 }
-                self.overlay_origin = None;
-                self.overlay_snapping = self.overlay_open;
             }
-            Action::OverlaySnapped => self.overlay_snapping = false,
-            Action::OverlayControls(shown) => self.saved.overlay_controls = shown,
-            Action::OverlayNextUp(shown) => self.saved.overlay_next_up = shown,
+            Action::SignedOutPlayback(apart) => {
+                self.saved.signed_out_playback = apart;
+                self.saved.guest_visitor = false;
+                self.saved.visitor = self.yt.visitor();
+                keep_playback_apart(&mut self.saved);
+                self.yt.play_as_guest(apart);
+                if apart {
+                    self.yt.retire_visitor(&self.yt.visitor());
+                }
+            }
+            Action::HideFromCapture(hidden) => {
+                self.saved.hide_from_capture = hidden;
+                if !popup::hide_from_capture(self.window, hidden) && hidden {
+                    self.saved.hide_from_capture = false;
+                    self.notify("Windows couldn't hide this window from recordings");
+                }
+            }
             Action::EvenVolume(even) => {
                 self.saved.normalize_volume = even;
                 playback.player.set_even_volume(even);
@@ -2935,7 +2864,7 @@ impl App {
                 if link.is_empty() {
                     return;
                 }
-                self.ctx.copy_text(link);
+                crate::window::copy(&link);
                 self.notify("Copied share link");
             }
             Action::Pin(item) => {
@@ -2986,9 +2915,7 @@ impl App {
             Action::SidebarKindFilter(kind) => self.sidebar_kind = kind,
             Action::SidebarToggleSearch => {
                 self.sidebar_search_open ^= true;
-                if self.sidebar_search_open {
-                    self.sidebar_search_focus = true;
-                } else {
+                if !self.sidebar_search_open {
                     self.sidebar_filter.clear();
                 }
             }
@@ -3019,14 +2946,8 @@ impl App {
                     .as_deref()
                     .and_then(|folder_id| self.saved.sidebar.folder(folder_id))
                     .map_or((String::new(), 0), |folder| (folder.name.clone(), folder.color));
-                self.folder_editor = Some(FolderEditor {
-                    id,
-                    name,
-                    color,
-                    focus: true,
-                });
+                self.folder_editor = Some(FolderEditor { id, name, color });
             }
-            Action::CloseFolderEditor => self.folder_editor = None,
             Action::SaveFolder { id, name, color } => {
                 match id {
                     Some(folder_id) => {
@@ -3063,15 +2984,12 @@ impl App {
                 self.tag_editor = Some(TagEditor {
                     item,
                     draft: String::new(),
-                    focus: true,
                 });
             }
-            Action::CloseTagEditor => self.tag_editor = None,
             Action::AddTag(browse_id, tag) => {
                 self.saved.sidebar.add_tag(&browse_id, &tag);
                 if let Some(editor) = &mut self.tag_editor {
                     editor.draft.clear();
-                    editor.focus = true;
                 }
             }
             Action::RemoveTag(browse_id, tag) => {
@@ -3129,15 +3047,6 @@ impl App {
                     self.saved.browser = browser.name.to_owned();
                     self.launch_browser_sign_in();
                 }
-            }
-            Action::ClosePicker => {
-                if let Some(sign_in) = &mut self.sign_in {
-                    sign_in.picking = false;
-                }
-            }
-            Action::CloseSignIn => {
-                self.cancel_sign_in.store(true, Relaxed);
-                self.sign_in = None;
             }
             Action::BrowserSignIn => match &mut self.sign_in {
                 Some(sign_in) if sign_in.browsers.len() > 1 => sign_in.picking = true,
@@ -3243,7 +3152,7 @@ impl App {
             }
             Action::OpenRelease => {
                 self.notice = None;
-                self.ctx.open_url(egui::OpenUrl::new_tab(LATEST_RELEASE));
+                crate::window::open_page(LATEST_RELEASE);
             }
             Action::CloseNotes => self.notes.clear(),
             Action::Move(from, gap) => playback.reorder(from, gap),
@@ -3301,199 +3210,48 @@ impl App {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-impl App {
-    pub fn parking(&self) -> bool {
-        self.parking
-    }
-
-    fn start_parking(&mut self) {
-        self.parking = true;
-        wake::point_at_parked();
-    }
-
-    fn let_go_of_the_window(&mut self) {
-        self.art = Art::idle();
-        self.ctx = egui::Context::default();
-        self.set_recording(None);
-        self.overlay_open &= hotkeys::layer_overlay();
-        self.fitted = None;
-    }
-
-    pub fn attach(&mut self, cc: &eframe::CreationContext<'_>) {
-        ui::install(&cc.egui_ctx);
-        cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
-        self.ctx = cc.egui_ctx.clone();
-        self.zoom_immediate = true;
-        wake::point_at_window(self.ctx.clone());
-        self.art = Art::new(wake::wake, self.yt.agent.clone(), self.disk.clone());
-        self.title_bar = ui::TitleBar::new(cc);
-        self.window = tray::window_of(cc);
-        self.geometry = cc.storage.and_then(|storage| storage.get_string(WINDOW_KEY));
-        self.parking = false;
-        self.fresh_window = true;
-    }
-
-    pub fn step_unseen(&mut self) -> (bool, bool) {
-        let playback = self.playback.clone();
-        let mut playback = playback.lock().unwrap();
-        self.sync(&mut playback);
-        self.drain(&mut playback);
-        let layered = hotkeys::layer_overlay();
-        let shown = layered && self.saved.overlay && self.overlay_open;
-        let actions = if layered { ui::layer_overlay(self, shown) } else { Vec::new() };
-        for action in actions {
-            self.apply(action, &mut playback);
-        }
-        self.sync(&mut playback);
-        drop(playback);
-        self.look_up_covers();
-        self.publish_presence();
-        (self.playing() || self.player.loading(), shown)
-    }
-
-    pub fn keep_state(&mut self) {
-        self.collect_saved();
-        if let Some(files) = crate::parked::Files::of_profile() {
-            files.write_state(&self.saved);
-        }
-    }
-
-    pub fn finish_unseen(&mut self) {
-        self.keep_state();
-        self.saver.finish();
-        if let Some(program) = &self.restart {
-            update::restart(program, &self.restart_arguments());
-        }
-    }
+pub struct Start {
+    pub shelf: Rc<RefCell<Shelf>>,
+    pub query: Option<String>,
+    pub autoplay: bool,
+    pub updated: bool,
 }
 
-impl eframe::App for App {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        if cfg!(windows) {
-            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
-        } else {
-            egui::Color32::TRANSPARENT.to_normalized_gamma_f32()
-        }
-    }
+#[derive(Clone, Copy, Default)]
+pub struct Glance {
+    pub minimized: bool,
+    pub focused: bool,
+}
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        #[cfg(feature = "capture")]
-        if let Some(capture) = &mut self.capture {
-            capture.begin_update();
-            if !self.first_update_seen {
-                self.first_update_seen = true;
-                crate::phase("first update begins");
-            }
-        }
-        wake::frame_drawn();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if std::mem::take(&mut self.fresh_window) {
-            tray::present_new_window(ctx);
-        }
-        if ctx.input(|input| input.viewport().close_requested()) {
-            match tray::on_close_request(self.tray.is_some()) {
-                Closing::Quit => {}
-                Closing::Hide => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    if let Some(tray) = &self.tray {
-                        tray.hide();
-                    }
-                }
-                Closing::Park => {
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    self.start_parking();
-                }
-            }
-        } else if cfg!(all(unix, not(target_os = "macos"))) && tray::quitting() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        let (size, minimized, monitor, resizable, native) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (
-                input.content_rect().size(),
-                viewport.minimized == Some(true),
-                viewport.monitor_size,
-                viewport.maximized != Some(true) && viewport.fullscreen != Some(true),
-                viewport.native_pixels_per_point,
-            )
-        });
-        self.native_pixels = native;
-        let zoom_settled = ctx.zoom_factor() == self.sized_for_zoom;
-        if !zoom_settled {
-            self.sized_for_zoom = ctx.zoom_factor();
-            self.fitted = None;
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(WINDOW_MIN.into()));
-        }
-        if zoom_settled
-            && let Some(monitor) = monitor
-            && native.is_some()
-        {
-            let pixels = ctx.pixels_per_point();
-            self.monitor_fit = Some(crate::scale::largest_fit((monitor.x * pixels, monitor.y * pixels)));
-        }
-        let wanted_zoom = self.ui_scale().zip(native).map(|(absolute, native)| absolute / native);
-        if let Some(scale) = wanted_zoom
-            && ctx.zoom_factor() != scale
-        {
-            let since = self
-                .zoom_pending
-                .filter(|(held, _)| *held == scale)
-                .map_or(Instant::now(), |(_, since)| since);
-            if self.zoom_immediate || since.elapsed() > Duration::from_millis(300) {
-                self.zoom_immediate = false;
-                ctx.set_zoom_factor(scale);
-                self.zoom_pending = None;
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(60));
-                self.zoom_pending = Some((scale, since));
-            }
-        } else {
-            self.zoom_pending = None;
-        }
-        if zoom_settled {
-            self.keep_window_on_screen(ctx, size, monitor, minimized, resizable);
-        }
-        let unseen = minimized || tray::hidden();
-        self.check_when_due(!unseen && ctx.input(|input| input.focused));
-        self.note_unseen(ctx, unseen);
-        self.art.begin_frame(ctx, self.resting);
+pub enum Wish {
+    Do(Box<Action>),
+    Change(Box<dyn FnOnce(&mut App)>),
+}
+
+impl App {
+    pub fn tick(&mut self, glance: Glance, wishes: Vec<Wish>) -> Option<Duration> {
+        self.sooner = None;
+        let unseen = glance.minimized || tray::hidden() || crate::sight::out_of_sight();
+        self.check_when_due(!unseen && glance.focused);
+        self.note_unseen(unseen);
         self.song_number = self.player.song_number();
+        if *self.route() != Route::Settings {
+            self.set_recording(None);
+        }
         let playback = self.playback.clone();
         let mut playback = playback.lock().unwrap();
         self.sync(&mut playback);
         if let Some(after) = self.drain(&mut playback) {
-            ctx.request_repaint_after(after);
+            self.wake_in(after);
         }
-        let mut actions = Vec::new();
-        if unseen {
-            ui::blank(self, ctx);
-        } else {
-            if !self.record(ctx) {
-                actions = self.shortcuts(ctx);
+        for wish in wishes {
+            self.changed += 1;
+            match wish {
+                Wish::Do(action) => self.apply(*action, &mut playback),
+                Wish::Change(change) => change(self),
             }
-            actions.extend(ui::draw(self, ctx));
-        }
-        if !cfg!(windows) {
-            actions.extend(ui::overlay(self, ctx));
-        }
-        for action in actions {
-            self.apply(action, &mut playback);
         }
         self.sync(&mut playback);
-        #[cfg(feature = "capture")]
-        if let Some(mut capture) = self.capture.take() {
-            capture.end_update(self, ctx, &mut playback);
-            self.capture = Some(capture);
-            if !self.first_update_ended {
-                self.first_update_ended = true;
-                crate::phase("first update ends");
-            }
-            if !self.home_phase_seen && !self.home_parts.is_empty() {
-                self.home_phase_seen = true;
-                crate::phase("first frame with home content");
-            }
-        }
         drop(playback);
         self.look_up_covers();
         self.look_up_lyrics();
@@ -3503,92 +3261,66 @@ impl eframe::App for App {
         self.write_diary();
         self.mind_pins();
         self.look_up_translation();
+        self.mind_lettering();
         if self.playing() || self.player.loading() {
-            ctx.request_repaint_after(self.progress_tick(unseen, ui::watched(ctx)));
-        }
-        if !unseen {
-            tray::picture_drawn();
+            self.wake_in(self.progress_tick());
         }
         if !unseen && let Some(after) = self.sleep.next_label_change(Instant::now()) {
-            ctx.request_repaint_after(after);
+            self.wake_in(after);
         }
         self.publish_presence();
+        self.sooner
     }
 
-    #[cfg(feature = "capture")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if let Some(capture) = &mut self.capture {
-            raw_input.events.extend(capture.take_events());
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let used_again = self.parking;
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let used_again = false;
-        self.saver.settle(used_again);
-        tray::release_activation();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if self.parking {
-            self.let_go_of_the_window();
-        }
-        if let Some(program) = &self.restart {
-            update::restart(program, &self.restart_arguments());
+    fn mind_lettering(&self) {
+        if self.mini.is_none() && self.captions.is_none() && !self.saved.plugins.song_popup {
+            lettering::put_away();
         }
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let minimized = self.ctx.input(|input| input.viewport().minimized == Some(true));
-        match (&self.geometry, minimized) {
-            (Some(geometry), true) => storage.set_string(WINDOW_KEY, geometry.clone()),
-            (_, true) => {}
-            (_, false) => self.geometry = storage.get_string(WINDOW_KEY),
+    pub fn on_close(&self) -> Closing {
+        match tray::on_close_request(self.tray.is_some()) {
+            Closing::Hide => {
+                if let Some(tray) = &self.tray {
+                    tray.hide();
+                }
+                Closing::Hide
+            }
+            Closing::Quit => Closing::Quit,
         }
+    }
+
+    pub fn save(&mut self, shelf: &mut Shelf, closing: bool) {
         self.collect_saved();
-        let closing = self.restart.is_some() || self.ctx.input(|input| input.viewport().close_requested());
-        self.save_library(storage, closing);
+        self.save_library(shelf, closing || self.restart.is_some());
         self.save_moment();
         if let Some(write) = self.diary.page_to_write(closing) {
             self.saver.submit(write);
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        crate::parked::forget_superseded();
+    }
+
+    pub fn finish(&mut self) {
+        self.saver.finish();
+        if let Some(program) = &self.restart {
+            update::restart(program, &self.restart_arguments());
+        }
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn starting_state(cc: &eframe::CreationContext<'_>) -> Saved {
-    crate::parked::recover(stored_state(cc))
+fn keep_playback_apart(saved: &mut Saved) {
+    if saved.signed_out_playback && !std::mem::replace(&mut saved.guest_visitor, true) {
+        saved.visitor.clear();
+    }
 }
 
-fn stored_state(cc: &eframe::CreationContext<'_>) -> Option<Saved> {
-    let storage = cc.storage?;
-    let state = eframe::get_value(storage, eframe::APP_KEY);
+fn stored_state(shelf: &Shelf) -> Saved {
+    let state = shelf.read(APP_KEY);
     if state.is_none()
-        && let Some(raw) = storage.get_string(eframe::APP_KEY)
+        && let Some(raw) = shelf.text(APP_KEY)
     {
-        update::keep_unreadable_state(&raw);
+        update::keep_unreadable_state(raw);
     }
-    state
-}
-
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-fn starting_state(cc: &eframe::CreationContext<'_>) -> Saved {
-    stored_state(cc).unwrap_or_default()
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        tray::release_activation();
-    }
-}
-
-fn watched_window(cc: &eframe::CreationContext<'_>) -> isize {
-    let window = tray::window_of(cc);
-    #[cfg(windows)]
-    crate::sight::watch(window, cc.egui_ctx.clone());
-    window
+    state.unwrap_or_default()
 }
 
 fn link_discord(sender: &Sender<Event>) -> Discord {
@@ -3602,10 +3334,6 @@ fn link_discord(sender: &Sender<Event>) -> Discord {
 fn check_due(since: Duration, just_opened: bool, saving_data: bool) -> bool {
     let patience = if just_opened { CHECK_ON_RETURN } else { CHECK_EVERY };
     since >= if saving_data { patience * 4 } else { patience }
-}
-
-fn overlay_after_toggle(enabled: bool, open: bool) -> bool {
-    enabled && !open
 }
 
 pub fn usable_queue_width(width: f32) -> f32 {
@@ -3724,23 +3452,18 @@ impl App {
             .build();
         let yt = Arc::new(client);
         let (signals, _) = mpsc::channel();
+        let pressed = signals.clone();
         let player = Player::new(yt.clone(), || {});
         let status = player.status();
         let effects = player.effects.clone();
         let playback = Arc::new(Mutex::new(Playback::new(player, yt.clone(), signals, &saved)));
         let (sender, events) = mpsc::channel();
-        let ctx = egui::Context::default();
         Self {
-            #[cfg(feature = "capture")]
-            capture: None,
-            #[cfg(feature = "capture")]
-            first_update_seen: false,
-            #[cfg(feature = "capture")]
-            first_update_ended: false,
-            #[cfg(feature = "capture")]
-            home_phase_seen: false,
-            title_bar: ui::TitleBar::new(&eframe::CreationContext::_new_kittest(ctx.clone())),
-            ctx,
+            signals: pressed,
+            sooner: None,
+            changed: 0,
+            native_scale: 1.0,
+            monitor: None,
             yt,
             events,
             sender,
@@ -3760,7 +3483,6 @@ impl App {
             moment: Moment::default(),
             unseen_since: None,
             resting: false,
-            trimmed: false,
             public_home_epoch: None,
             disk,
             songs: None,
@@ -3775,7 +3497,6 @@ impl App {
             searches: SearchGate::new(),
             stale_results: None,
             saver: auth::Saver::new(),
-            geometry: None,
             cancel_sign_in: Arc::default(),
             restoring_account: false,
             cover_queue: Vec::new(),
@@ -3793,12 +3514,6 @@ impl App {
             tapping: None,
             effects,
             window: 0,
-            fitted: None,
-            native_pixels: None,
-            zoom_pending: None,
-            zoom_immediate: true,
-            sized_for_zoom: 1.0,
-            monitor_fit: None,
             replaced: None,
             growing: None,
             playback,
@@ -3809,7 +3524,6 @@ impl App {
             tag_editor: None,
             sidebar_filter: String::new(),
             sidebar_search_open: false,
-            sidebar_search_focus: false,
             sidebar_kind: None,
             library_tab: LibraryTab::All,
             library_filter: String::new(),
@@ -3820,8 +3534,7 @@ impl App {
             library: Vec::new(),
             accounts: Vec::new(),
             player: status,
-            art: Art::idle(),
-            scenery: Scenery::default(),
+            art: Rc::new(Art::idle()),
             history: vec![Route::Home],
             at: 0,
             pages: HashMap::new(),
@@ -3858,18 +3571,9 @@ impl App {
             hotkey_taken: Vec::new(),
             recording: None,
             mini: None,
-            overlay_open: false,
-            overlay_origin: None,
-            overlay_snapping: false,
             queue_forced: false,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),
             restart: None,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            parking: false,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            fresh_window: false,
         }
     }
 
@@ -4348,40 +4052,13 @@ mod tests {
     #[test]
     fn arrow_keys_reach_the_volume_only_when_nothing_else_has_the_keyboard() {
         let mut app = App::offline(Saved::default(), None);
-        let ctx = egui::Context::default();
-        let field = egui::Id::new("field");
-        let mut press = |typing: bool, key: egui::Key, modifiers: egui::Modifiers| {
-            let event = egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            };
-            let input = egui::RawInput {
-                events: vec![event; 2],
-                modifiers,
-                ..egui::RawInput::default()
-            };
-            let mut found = Vec::new();
-            let _ = ctx.run(input, |ctx| {
-                ctx.memory_mut(|memory| {
-                    if typing {
-                        memory.request_focus(field)
-                    } else {
-                        memory.surrender_focus(field)
-                    }
-                });
-                found = app.shortcuts(ctx);
-            });
-            found.iter().find_map(|action| match action {
-                Action::VolumePercent(steps) => Some(*steps),
-                _ => None,
-            })
+        let mut press = |typing: bool, key: egui::Key, modifiers: egui::Modifiers| match app.shortcut(key, modifiers, typing) {
+            Some(Action::VolumePercent(step)) => Some(step),
+            _ => None,
         };
         let none = egui::Modifiers::NONE;
-        assert_eq!(press(false, egui::Key::ArrowUp, none), Some(2));
-        assert_eq!(press(false, egui::Key::ArrowDown, none), Some(-2));
+        assert_eq!(press(false, egui::Key::ArrowUp, none), Some(1));
+        assert_eq!(press(false, egui::Key::ArrowDown, none), Some(-1));
         assert_eq!(press(false, egui::Key::ArrowUp, egui::Modifiers::COMMAND), None);
         assert_eq!(press(true, egui::Key::ArrowUp, none), None);
     }
@@ -4439,9 +4116,9 @@ mod tests {
     fn stats_change_on_the_page_as_soon_as_a_song_counts_and_after_a_reset() {
         let mut app = App::offline(Saved::default(), None);
         assert!(app.diary.best(5, 5).songs.is_empty());
-        app.diary.play_for_tests("a", 3);
+        app.diary.play_for_tests(&crate::diary::song_for_tests("a", "One"), 3);
         assert_eq!(app.diary.best(5, 5).times, [3]);
-        app.diary.play_for_tests("a", 1);
+        app.diary.play_for_tests(&crate::diary::song_for_tests("a", "One"), 1);
         assert_eq!(app.diary.best(5, 5).times, [4]);
         app.act(Action::ResetStats);
         assert!(app.diary.best(5, 5).songs.is_empty());
@@ -4594,15 +4271,36 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_window_stays_smooth_and_a_hidden_one_rests() {
+    fn a_window_in_view_follows_the_seconds_and_the_lyrics_and_an_unseen_one_rests() {
         let mut app = App::offline(Saved::default(), None);
-        assert_eq!(app.progress_tick(false, true), PROGRESS_TICK);
-        assert_eq!(app.progress_tick(true, false), UNSEEN_TICK);
-        assert_eq!(app.progress_tick(false, false), COVERED_TICK);
-        (app.saved.overlay, app.overlay_open) = (true, true);
-        let with_overlay = |usual| if cfg!(windows) { usual } else { PROGRESS_TICK };
-        assert_eq!(app.progress_tick(false, false), with_overlay(COVERED_TICK));
-        assert_eq!(app.progress_tick(true, false), with_overlay(UNSEEN_TICK));
+        app.expanded = true;
+        app.saved.lyrics_open = true;
+        let second = app.progress_tick();
+        assert!(second > Duration::from_millis(900) && second < Duration::from_millis(1200));
+        let lines = vec![(300, "soon".to_owned()), (9_000, "later".to_owned())];
+        app.lyrics = Some(("song".to_owned(), Words::Ready(Lyrics::new(lines, true, String::new()))));
+        assert_eq!(app.progress_tick(), Duration::from_millis(300) + LINE_SLACK);
+        app.unseen_since = Some(Instant::now());
+        assert_eq!(app.progress_tick(), UNSEEN_TICK);
+    }
+
+    #[test]
+    fn playback_gets_its_own_visitor_number_the_first_time_it_is_kept_apart() {
+        let mut saved = Saved {
+            visitor: "made while signed in".to_owned(),
+            ..Saved::default()
+        };
+        keep_playback_apart(&mut saved);
+        assert!(saved.visitor.is_empty() && saved.guest_visitor);
+        saved.visitor = "guest".to_owned();
+        keep_playback_apart(&mut saved);
+        assert_eq!(saved.visitor, "guest");
+    }
+
+    #[test]
+    fn a_save_from_before_account_protection_opens_with_it_on() {
+        let saved: Saved = stored("(volume: 0.25, visitor: \"old\")").read(APP_KEY).unwrap();
+        assert!(saved.signed_out_playback && !saved.hide_from_capture && !saved.guest_visitor);
     }
 
     #[test]
@@ -4744,14 +4442,6 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_only_opens_when_enabled() {
-        assert!(!overlay_after_toggle(false, false));
-        assert!(overlay_after_toggle(true, false));
-        assert!(!overlay_after_toggle(true, true));
-        assert!(!overlay_after_toggle(false, true));
-    }
-
-    #[test]
     fn broken_opacity_falls_back_into_range() {
         assert_eq!(usable_opacity(f32::NAN), OVERLAY_OPACITY_DEFAULT);
         assert_eq!(usable_opacity(-4.0), OVERLAY_OPACITY_MIN);
@@ -4766,25 +4456,8 @@ mod tests {
         assert_eq!(notes, ["Faster search", "Lyrics stay in sync"]);
     }
 
-    #[derive(Default)]
-    struct MemoryStorage(HashMap<String, String>);
-
-    impl eframe::Storage for MemoryStorage {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.to_owned(), value);
-        }
-
-        fn flush(&mut self) {}
-    }
-
-    fn stored(ron: &str) -> MemoryStorage {
-        let mut storage = MemoryStorage::default();
-        eframe::Storage::set_string(&mut storage, eframe::APP_KEY, ron.to_owned());
-        storage
+    fn stored(ron: &str) -> Shelf {
+        Shelf::holding(APP_KEY, ron)
     }
 
     #[test]
@@ -4799,9 +4472,9 @@ mod tests {
             strength: 0.3,
         };
         saved.mini_spot = Some([-1200, 40]);
-        let mut storage = MemoryStorage(HashMap::new());
-        eframe::set_value(&mut storage, eframe::APP_KEY, &saved);
-        let back: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        let mut storage = Shelf::default();
+        storage.write(APP_KEY, &saved);
+        let back: Saved = storage.read(APP_KEY).unwrap();
         assert_eq!(back.equalizer.tune("Headphones (USB)"), tune);
         assert_eq!((back.accent, back.mini_spot), (saved.accent, saved.mini_spot));
     }
@@ -4809,14 +4482,14 @@ mod tests {
     #[test]
     fn a_save_from_a_newer_build_with_extra_fields_still_loads() {
         let storage = stored("(volume: 0.25, shuffle: true, a_setting_from_the_future: 7, beta_updates: true)");
-        let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        let saved: Saved = storage.read(APP_KEY).unwrap();
         assert_eq!((saved.volume, saved.shuffle, saved.beta_updates), (0.25, true, true));
     }
 
     #[test]
     fn a_save_with_the_hotspot_saver_on_opens_with_the_data_saver_on() {
         let storage = stored("(volume: 0.25, plugins: (hotspot_saver: true, crossfade: true, abyss: false))");
-        let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        let saved: Saved = storage.read(APP_KEY).unwrap();
         assert_eq!(saved.plugins.saving(), crate::plugins::Saving::On);
         assert!(saved.plugins.crossfade && !saved.plugins.extreme_saver);
     }
@@ -4856,18 +4529,17 @@ mod tests {
     #[test]
     fn a_save_from_before_beta_updates_loads_with_them_off() {
         let storage = stored("(volume: 0.25)");
-        let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        let saved: Saved = storage.read(APP_KEY).unwrap();
         assert!(!saved.beta_updates && !saved.moonlight);
     }
 
     #[test]
     fn the_library_is_written_again_only_after_it_changed_or_on_the_way_out() {
         let mut app = App::offline(Saved::default(), None);
-        let mut storage = MemoryStorage(HashMap::new());
+        let mut storage = Shelf::default();
         let mut writes = |app: &mut App, closing: bool| {
-            storage.0.clear();
             app.save_library(&mut storage, closing);
-            !storage.0.is_empty()
+            storage.clear()
         };
         assert!(writes(&mut app, false));
         app.saved.position_ms = 30_000;
@@ -4876,70 +4548,6 @@ mod tests {
         assert!(writes(&mut app, false));
         assert!(!writes(&mut app, false));
         assert!(writes(&mut app, true));
-    }
-
-    #[test]
-    fn a_long_list_looks_the_same_with_and_without_its_hidden_rows() {
-        let pictures = |every_row: bool| {
-            ui::EVERY_ROW.set(every_row);
-            let song = |at: usize| Item {
-                subtitle: format!("Artist {}", at % 7),
-                ..named(&format!("Song {at}"))
-            };
-            let saved = Saved {
-                liked: (0..300).map(song).collect(),
-                style: 1,
-                plugins: Plugins {
-                    motion: false,
-                    ..Plugins::default()
-                },
-                ..Saved::default()
-            };
-            let mut app = App::offline(saved, None);
-            app.go(Route::Liked);
-            let ctx = egui::Context::default();
-            ui::install(&ctx);
-            let mut pictures = Vec::new();
-            for frame in 0..150 {
-                let turned = match frame {
-                    10..60 => -97.0,
-                    60..90 => -900.0,
-                    100..120 => 333.0,
-                    _ => 0.0,
-                };
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))),
-                    time: Some(f64::from(frame) * 0.02),
-                    events: vec![
-                        egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0.0, turned),
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..egui::RawInput::default()
-                };
-                let drawn = ctx.run(input, |ctx| drop(ui::draw(&mut app, ctx)));
-                let mut corners = Vec::new();
-                for shape in ctx.tessellate(drawn.shapes, 1.5) {
-                    if let egui::epaint::Primitive::Mesh(mesh) = shape.primitive {
-                        corners.extend(mesh.indices.iter().map(|index| {
-                            let corner = mesh.vertices[*index as usize];
-                            (corner.pos.x.to_bits(), corner.pos.y.to_bits(), corner.color)
-                        }));
-                    }
-                }
-                pictures.push(corners);
-            }
-            pictures
-        };
-        let (whole, trimmed) = (pictures(true), pictures(false));
-        let moved = whole.windows(2).filter(|pair| pair[0] != pair[1]).count();
-        assert!(moved > 60, "the list only moved {moved} times");
-        for (frame, (whole, trimmed)) in whole.iter().zip(&trimmed).enumerate() {
-            assert!(whole == trimmed, "frame {frame} differs");
-        }
     }
 
     #[test]
@@ -4958,15 +4566,15 @@ mod tests {
             ..Saved::default()
         };
         let started = Instant::now();
-        let mut storage = MemoryStorage(HashMap::new());
-        eframe::set_value(&mut storage, eframe::APP_KEY, &saved);
+        let mut storage = Shelf::default();
+        storage.write(APP_KEY, &saved);
         println!("saving took {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
 
     #[test]
     fn an_unreadable_save_is_reported_as_unreadable_instead_of_empty() {
         let storage = stored("(volume: not_a_number");
-        assert!(eframe::get_value::<Saved>(&storage, eframe::APP_KEY).is_none());
-        assert!(eframe::Storage::get_string(&storage, eframe::APP_KEY).is_some());
+        assert!(storage.read::<Saved>(APP_KEY).is_none());
+        assert!(storage.text(APP_KEY).is_some());
     }
 }

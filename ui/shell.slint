@@ -1,0 +1,1173 @@
+import { Ink, Motion, Size, Covers, Press, Keys, Hint } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller, Keycap, Slider, Switch } from "parts.slint";
+
+export struct SideRow {
+    kind: int,
+    title: string,
+    detail: string,
+    cover: string,
+    tone: color,
+    y: length,
+    height: length,
+    round: bool,
+    active: bool,
+    inside: bool,
+    open: bool,
+    target: bool,
+}
+
+export global Side {
+    in property <[SideRow]> rows;
+    in property <length> total;
+    in property <bool> collapsed;
+    in property <length> width: 244px;
+    in property <bool> compact;
+    in property <bool> liked: true;
+    in property <bool> recent: true;
+    in property <bool> filters;
+    in property <bool> searching;
+    in property <int> kind;
+    in property <string> heading;
+    in property <string> liked-count;
+    in property <string> recent-count;
+    in property <string> library-count;
+    in property <string> empty;
+    in property <bool> invite;
+    in property <bool> may-show-all;
+    in property <bool> draggable;
+    in property <length> mark-y: -1px;
+    in property <bool> mark-inside;
+    in property <string> update;
+    in property <bool> updating;
+    in property <string> account;
+    in property <string> photo;
+    in property <string> channel;
+    in property <bool> signed-in;
+    in-out property <string> filter;
+    callback seen(length, length);
+    callback open(int);
+    callback menu(int, length, length);
+    callback carry(int, length);
+    callback drop(int, length);
+    callback focus-filter();
+}
+
+export global Shell {
+    in property <string> page;
+    in property <bool> may-back;
+    in property <bool> may-forward;
+    in property <bool> expanded;
+    in property <bool> queue-open;
+    in property <length> queue-width: 336px;
+    in-out property <string> query;
+    callback search-typed(string);
+    callback search-sent(string);
+    in property <int> search-turn;
+}
+
+export struct QueueRow {
+    title: string,
+    detail: string,
+    cover: string,
+    y: length,
+    at: int,
+    playing: bool,
+    past: bool,
+    linked: bool,
+    kept: bool,
+}
+
+export global Queue {
+    in property <[QueueRow]> rows;
+    in property <length> total;
+    in property <int> upcoming;
+    in property <int> count;
+    in property <string> summary;
+    in property <int> jump;
+    in property <length> jump-to;
+    callback seen(length, length);
+    callback open(int);
+    callback remove(int);
+    callback menu(int, length, length);
+    callback credit(int, length, length);
+    callback move(int, int);
+}
+
+export global Now {
+    in property <bool> any;
+    in property <string> title;
+    in property <string> credit;
+    in property <string> cover;
+    in property <bool> playing;
+    in property <bool> loading;
+    in property <bool> failed;
+    in property <bool> liked;
+    in property <bool> disliked;
+    in property <string> elapsed;
+    in property <string> total;
+    in property <float> played;
+    in property <float> buffered;
+    in property <float> seconds;
+    in property <float> volume;
+    in property <bool> nudged;
+    in property <bool> shuffle;
+    in property <bool> smart;
+    in property <int> repeat;
+    in property <string> sleep;
+    in property <bool> sleeping;
+    in property <int> speed;
+    pure callback clock(float) -> string;
+    callback seek(float);
+    callback set-volume(float);
+    callback credit-menu(length, length);
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> trail;
+    in property <bool> active;
+    in property <bool> rail;
+    callback clicked();
+    height: root.rail ? 46px : 40px;
+    border-radius: 11px;
+    background: root.active ? Ink.lift : touch.lit ? Ink.wash : Ink.none;
+    animate background { duration: Motion.quick; }
+    Glyph {
+        x: root.rail ? (root.width - self.width) / 2 : 14px;
+        width: 22px;
+        text: root.icon;
+        filled: root.active;
+        font-size: root.rail ? 21px : 19px;
+        color: root.active ? Ink.accent : touch.lit ? Ink.text : Ink.soft;
+    }
+    if !root.rail: Words {
+        x: 48px;
+        width: root.width - 92px;
+        text: root.text;
+        font-size: 14.5px;
+        font-weight: root.active ? 600 : 500;
+        color: root.active || touch.lit ? Ink.text : Ink.soft;
+    }
+    if !root.rail && root.trail != "": Words {
+        x: root.width - 54px;
+        width: 42px;
+        text: root.trail;
+        font-size: 12.5px;
+        color: Ink.faint;
+        horizontal-alignment: right;
+    }
+    touch := Touch {
+        hint: root.rail ? root.text : "";
+        name: root.text;
+        ring-radius: 11px;
+        chosen => { root.clicked(); }
+    }
+}
+
+component SideView inherits Rectangle {
+    in property <SideRow> entry;
+    in property <int> at;
+    in property <bool> rail;
+    in-out property <bool> carried;
+    property <length> art: root.rail ? 44px : Side.compact ? 24px : 40px;
+    property <length> inset: root.entry.inside && !root.rail ? 16px : 0px;
+    plate := Rectangle {
+        x: 0;
+        y: 1px;
+        height: root.height - 2px;
+        border-radius: 11px;
+        background: root.entry.target ? Ink.accent.with-alpha(0.2) : root.carried ? Ink.raised : root.entry.active ? Ink.lift : touch.lit ? Ink.wash : Ink.none;
+        animate background { duration: Motion.quick; }
+    }
+    if root.entry.kind == 1: Glyph {
+        x: root.rail ? (root.width - self.width) / 2 : 14px;
+        width: 22px;
+        text: root.entry.open ? Icon.folder-open : Icon.folder-simple;
+        filled: true;
+        font-size: root.rail ? 24px : 18px;
+        color: root.entry.tone;
+    }
+    if root.entry.kind == 1 && !root.rail: Glyph {
+        x: root.width - 32px;
+        width: 18px;
+        text: root.entry.open ? Icon.caret-down : Icon.caret-right;
+        font-size: 12px;
+        color: Ink.faint;
+    }
+    if root.entry.kind == 0: Cover {
+        x: root.rail ? (root.width - self.width) / 2 : 9px + root.inset;
+        width: root.art;
+        height: root.art;
+        url: root.entry.cover;
+        round: root.entry.round;
+        corner: 6px;
+    }
+    if root.entry.inside && !root.rail: Rectangle {
+        x: 10px;
+        width: 2px;
+        height: root.height - 12px;
+        border-radius: 1px;
+        background: root.entry.tone.with-alpha(0.6);
+    }
+    if !root.rail: Words {
+        x: root.entry.kind == 1 ? 48px : root.art + 21px + root.inset;
+        y: root.entry.kind == 1 || Side.compact || root.entry.detail == "" ? 0px : root.height / 2 - 20px;
+        width: root.width - self.x - (root.entry.kind == 1 ? 36px : 10px);
+        height: root.entry.kind == 1 || Side.compact || root.entry.detail == "" ? root.height : 20px;
+        text: root.entry.title;
+        font-size: 14px;
+        font-weight: root.entry.active ? 600 : 500;
+        color: root.entry.active || touch.lit ? Ink.text : Ink.text.with-alpha(0.86);
+    }
+    if !root.rail && root.entry.kind == 0 && !Side.compact && root.entry.detail != "": Words {
+        x: root.art + 21px + root.inset;
+        y: root.height / 2 + 1px;
+        width: root.width - self.x - 10px;
+        height: 18px;
+        text: root.entry.detail;
+        font-size: 12.5px;
+        color: Ink.faint;
+    }
+    touch := Touch {
+        property <bool> moved-far: false;
+        hint: root.rail ? root.entry.title : "";
+        name: root.entry.title;
+        ring-radius: 11px;
+        chosen => { if (!self.moved-far) { Side.open(root.at); } }
+        context(x, y) => { Side.menu(root.at, x, y); }
+        moved => {
+            if (self.pressed && Side.draggable && !root.rail && (self.moved-far || abs((self.mouse-y - self.pressed-y) / 1px) > 7)) {
+                self.moved-far = true;
+                root.carried = true;
+                Side.carry(root.at, root.y + self.mouse-y);
+            }
+        }
+        changed pressed => {
+            if (self.pressed) {
+                self.moved-far = false;
+            } else if (self.moved-far) {
+                root.carried = false;
+                Side.drop(root.at, root.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    property <bool> rail: Side.collapsed;
+    property <length> pad: 12px;
+    VerticalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: 14px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Rectangle {
+            height: 48px;
+            Image {
+                x: root.rail ? (parent.width - self.width) / 2 : 8px;
+                width: 30px;
+                height: 30px;
+                source: @image-url("../assets/mark-small.png");
+                image-rendering: smooth;
+            }
+            if !root.rail: Words {
+                x: 48px;
+                width: 120px;
+                text: "Drift";
+                font-size: 22px;
+                font-weight: 600;
+                letter-spacing: -0.3px;
+            }
+            if !root.rail: IconButton {
+                x: parent.width - 38px;
+                icon: Icon.sidebar-simple;
+                symbol: 18px;
+                hint: "Collapse sidebar (Ctrl+B)";
+                clicked => { Press.flag("collapse", true); }
+            }
+        }
+        Rectangle { height: 8px; }
+        if root.rail: NavItem {
+            rail: true;
+            icon: Icon.caret-line-right;
+            text: "Expand sidebar (Ctrl+B)";
+            clicked => { Press.flag("collapse", false); }
+        }
+        NavItem {
+            rail: root.rail;
+            icon: Icon.house;
+            text: "Home";
+            active: Shell.page == "home";
+            clicked => { Press.act("go", "home"); }
+        }
+        NavItem {
+            rail: root.rail;
+            icon: Icon.books;
+            text: "Library";
+            trail: Side.library-count;
+            active: Shell.page == "library";
+            clicked => { Press.act("go", "library"); }
+        }
+        if Side.liked: NavItem {
+            rail: root.rail;
+            icon: Icon.heart;
+            text: "Liked songs";
+            trail: Side.liked-count;
+            active: Shell.page == "liked";
+            clicked => { Press.act("go", "liked"); }
+        }
+        if Side.recent: NavItem {
+            rail: root.rail;
+            icon: Icon.clock-counter-clockwise;
+            text: "Recently played";
+            trail: Side.recent-count;
+            active: Shell.page == "recent";
+            clicked => { Press.act("go", "recent"); }
+        }
+        NavItem {
+            rail: root.rail;
+            icon: Icon.chart-bar;
+            text: "Your stats";
+            active: Shell.page == "stats";
+            clicked => { Press.act("go", "stats"); }
+        }
+        NavItem {
+            rail: root.rail;
+            icon: Icon.puzzle-piece;
+            text: "Plugins";
+            active: Shell.page == "plugins";
+            clicked => { Press.act("go", "plugins"); }
+        }
+        Rectangle { height: root.rail ? 6px : 14px; }
+        if !root.rail: Rectangle {
+            height: 32px;
+            Words {
+                x: 14px;
+                width: parent.width - 120px;
+                text: Side.heading;
+                font-size: 13px;
+                font-weight: 600;
+                color: title.has-hover ? Ink.text : Ink.faint;
+                title := Touch {
+                    hint: "Open Library";
+                    chosen => { Press.act("go", "library"); }
+                }
+            }
+            IconButton {
+                x: parent.width - 92px;
+                width: 30px;
+                height: 30px;
+                symbol: 16px;
+                icon: Icon.magnifying-glass;
+                ink: Side.searching ? Ink.accent : Ink.faint;
+                hint: "Filter sidebar";
+                clicked => { Press.act("side-search", ""); }
+            }
+            IconButton {
+                x: parent.width - 62px;
+                width: 30px;
+                height: 30px;
+                symbol: 16px;
+                ink: Ink.faint;
+                icon: Icon.folder-simple-plus;
+                hint: "New folder";
+                clicked => { Press.act("new-folder", ""); }
+            }
+            tune := IconButton {
+                x: parent.width - 32px;
+                width: 30px;
+                height: 30px;
+                symbol: 16px;
+                ink: Ink.faint;
+                icon: Icon.sliders-horizontal;
+                hint: "Customize sidebar";
+                clicked => { Side.menu(-1, tune.absolute-position.x, tune.absolute-position.y + 34px); }
+            }
+        }
+        if !root.rail && Side.searching: filter := Field {
+            icon: Icon.funnel-simple;
+            placeholder: "Filter sidebar";
+            text <=> Side.filter;
+            edited(text) => { Press.act("side-filter", text); }
+            init => { self.focus(); }
+        }
+        if !root.rail && Side.filters: HorizontalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 5px;
+            alignment: start;
+            for name[at] in ["All", "Playlists", "Albums", "Artists"]: Chip {
+                tight: true;
+                text: name;
+                active: Side.kind == at;
+                clicked => { Press.pick("side-kind", at); }
+            }
+        }
+        list := Scroller {
+            vertical-stretch: 1;
+            min-height: 40px;
+            content: Side.total;
+            scrolled => { Side.seen(-self.offset, self.height); }
+            changed height => { Side.seen(-self.offset, self.height); }
+            init => { Side.seen(0px, self.height); }
+            for row[at] in Side.rows: SideView {
+                entry: row;
+                at: at;
+                rail: root.rail;
+                y: row.y;
+                width: list.width;
+                height: row.height;
+            }
+            if Side.mark-y >= 0px: Rectangle {
+                x: Side.mark-inside ? 26px : 8px;
+                y: Side.mark-y - 1px;
+                width: list.width - self.x - 8px;
+                height: 2px;
+                border-radius: 1px;
+                background: Ink.accent;
+            }
+            if Side.empty != "" && !root.rail: Text {
+                x: 14px;
+                y: 4px;
+                width: list.width - 28px;
+                text: Side.empty;
+                wrap: word-wrap;
+                font-size: 13px;
+                color: Ink.faint;
+            }
+            if Side.invite && !root.rail: Rectangle {
+                y: 0;
+                height: 54px;
+                border-radius: 11px;
+                background: invite.lit ? Ink.wash : Ink.none;
+                Rectangle {
+                    x: 9px;
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 7px;
+                    background: Ink.hollow;
+                    Glyph { text: Icon.push-pin; color: Ink.soft; font-size: 17px; }
+                }
+                Words { x: 61px; y: 8px; height: 20px; width: parent.width - 66px; text: "Pin a favourite"; font-size: 14px; font-weight: 500; }
+                Words { x: 61px; y: 28px; height: 18px; width: parent.width - 66px; text: "From your Library"; font-size: 12.5px; color: Ink.faint; }
+                invite := Touch {
+                    name: "Pin a favourite from your Library";
+                    chosen => { Press.act("go", "library"); }
+                }
+            }
+            if Side.may-show-all && !root.rail: Rectangle {
+                y: 58px;
+                height: 32px;
+                Pill {
+                    x: 4px;
+                    height: 30px;
+                    quiet: true;
+                    text: "Show all saved";
+                    clicked => { Press.act("side-all", ""); }
+                }
+            }
+        }
+        if Side.update != "": Rectangle {
+            height: 46px;
+            border-radius: 12px;
+            background: Ink.accent.with-alpha(offer.lit ? 0.24 : 0.16);
+            animate background { duration: Motion.quick; }
+            Glyph {
+                x: root.rail ? (parent.width - self.width) / 2 : 14px;
+                width: 22px;
+                text: Side.updating ? Icon.arrow-line-down : Icon.arrow-circle-up;
+                filled: true;
+                color: Ink.accent;
+                font-size: 20px;
+            }
+            if !root.rail: Words {
+                x: 46px;
+                width: parent.width - 54px;
+                text: Side.update;
+                font-size: 14px;
+                font-weight: 500;
+            }
+            offer := Touch {
+                name: Side.update;
+                hint: root.rail ? Side.update : "";
+                ring-radius: 12px;
+                chosen => { Press.act("update", ""); }
+            }
+        }
+        if !root.rail: Rectangle {
+            height: 54px;
+            Rectangle {
+                width: parent.width - 42px;
+                x: 0;
+                height: 48px;
+                border-radius: 12px;
+                background: who.lit ? Ink.wash : Ink.none;
+                animate background { duration: Motion.quick; }
+                Cover {
+                    x: 8px;
+                    width: 34px;
+                    height: 34px;
+                    round: true;
+                    url: Side.photo;
+                    symbol: Icon.user;
+                }
+                Words {
+                    x: 54px;
+                    y: 5px;
+                    height: 20px;
+                    width: parent.width - 92px;
+                    text: Side.signed-in ? Side.account : "Sign in";
+                    font-size: 14px;
+                    font-weight: 500;
+                }
+                Words {
+                    x: 54px;
+                    y: 24px;
+                    height: 18px;
+                    width: parent.width - 92px;
+                    text: Side.channel;
+                    font-size: 12.5px;
+                    color: Ink.faint;
+                }
+                who := Touch {
+                    name: Side.signed-in ? Side.account : "Sign in";
+                    ring-radius: 12px;
+                    chosen => {
+                        if (Side.signed-in) {
+                            Side.menu(-2, self.absolute-position.x, self.absolute-position.y);
+                        } else {
+                            Press.act("sign-in", "");
+                        }
+                    }
+                }
+                if Side.signed-in: IconButton {
+                    x: parent.width - 36px;
+                    width: 34px;
+                    height: 34px;
+                    icon: Icon.sign-out;
+                    symbol: 17px;
+                    hint: "Sign out";
+                    above: true;
+                    clicked => { Press.act("ask", "sign-out"); }
+                }
+            }
+            IconButton {
+                x: parent.width - 38px;
+                icon: Icon.gear-six;
+                filled: Shell.page == "settings";
+                ink: Shell.page == "settings" ? Ink.accent : Ink.soft;
+                hint: "Settings";
+                above: true;
+                clicked => { Press.act("go", "settings"); }
+            }
+        }
+        if root.rail: NavItem {
+            rail: true;
+            icon: Icon.gear-six;
+            text: "Settings";
+            active: Shell.page == "settings";
+            clicked => { Press.act("go", "settings"); }
+        }
+        if root.rail: NavItem {
+            rail: true;
+            icon: Icon.user-circle;
+            text: Side.signed-in ? Side.account : "Sign in";
+            clicked => {
+                if (Side.signed-in) {
+                    Side.menu(-2, self.absolute-position.x + 50px, self.absolute-position.y - 20px);
+                } else {
+                    Press.act("sign-in", "");
+                }
+            }
+        }
+    }
+    if !root.rail: edge := TouchArea {
+        x: root.width - 3px;
+        width: 7px;
+        mouse-cursor: ew-resize;
+        moved => { if (self.pressed) { Press.number("side-width", (self.absolute-position.x + self.mouse-x) / 1px); } }
+        double-clicked => { Press.number("side-width", 244); }
+        Rectangle {
+            width: 2px;
+            background: edge.pressed ? Ink.accent.with-alpha(0.7) : edge.has-hover ? Ink.accent.with-alpha(0.35) : Ink.none;
+            animate background { duration: Motion.quick; }
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    height: Size.top;
+    property <int> asked: Shell.search-turn;
+    changed asked => {
+        search.focus();
+        search.pick-all();
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            HorizontalLayout {
+                spacing: 2px;
+                IconButton {
+                    icon: Icon.arrow-left;
+                    enabled: Shell.may-back;
+                    hint: "Back (Alt+Left)";
+                    clicked => { Press.act("back", ""); }
+                }
+                IconButton {
+                    icon: Icon.arrow-right;
+                    enabled: Shell.may-forward;
+                    hint: "Forward (Alt+Right)";
+                    clicked => { Press.act("forward", ""); }
+                }
+            }
+        }
+        Rectangle { width: 6px; horizontal-stretch: 0; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            max-width: 520px;
+            search := Field {
+                roomy: true;
+                icon: Icon.magnifying-glass;
+                placeholder: "Songs, albums, artists or a YouTube link";
+                keys: "Ctrl K";
+                text <=> Shell.query;
+                edited(text) => { Shell.search-typed(text); }
+                accepted(text) => { Shell.search-sent(text); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            if Now.any && !Shell.queue-open: IconButton {
+                icon: Icon.caret-line-left;
+                hint: "Show queue";
+                clicked => { Press.act("queue", ""); }
+            }
+        }
+    }
+}
+
+component QueueView inherits Rectangle {
+    in property <QueueRow> entry;
+    in property <length> shift;
+    in property <bool> carried;
+    property <length> lift;
+    callback carry(int, length);
+    callback release(int);
+    opacity: root.entry.past ? 0.5 : 1;
+    plate := Rectangle {
+        y: root.shift;
+        height: root.height;
+        animate y { duration: root.carried ? 0ms : Motion.quick; easing: ease-out; }
+        Rectangle {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 2px;
+            border-radius: 10px;
+            background: root.carried ? Ink.raised : root.entry.playing ? Ink.accent.with-alpha(0.13) : touch.lit || close.has-hover ? Ink.wash : Ink.none;
+            drop-shadow-blur: root.carried ? 18px : 0px;
+            drop-shadow-color: #00000070;
+            animate background { duration: Motion.quick; }
+        }
+        Cover {
+            x: 16px;
+            width: 40px;
+            height: 40px;
+            corner: 6px;
+            url: root.entry.cover;
+            if root.entry.playing || touch.lit: Rectangle {
+                background: #00000080;
+                Glyph {
+                    text: root.entry.playing ? Icon.waveform : Icon.play;
+                    filled: true;
+                    font-size: 17px;
+                    color: root.entry.playing ? Ink.accent : Ink.text;
+                }
+            }
+        }
+        Words {
+            x: 68px;
+            y: parent.height / 2 - 20px;
+            width: parent.width - 68px - 46px;
+            height: 20px;
+            text: root.entry.title;
+            font-size: 14px;
+            font-weight: 500;
+            color: root.entry.playing ? Ink.accent : Ink.text;
+        }
+        Words {
+            x: 68px;
+            y: parent.height / 2 + 1px;
+            width: parent.width - 68px - 46px;
+            height: 18px;
+            text: root.entry.detail;
+            font-size: 12.5px;
+            color: Ink.faint;
+        }
+        touch := Touch {
+            property <bool> moved-far: false;
+            name: root.entry.title + ", " + root.entry.detail;
+            ring-radius: 10px;
+            chosen => { if (!self.moved-far && !root.entry.playing) { Queue.open(root.entry.at); } }
+            context(x, y) => { Queue.menu(root.entry.at, x, y); }
+            moved => {
+                if (self.pressed && root.entry.at >= Queue.upcoming && (self.moved-far || abs((self.mouse-y - self.pressed-y) / 1px) > 7)) {
+                    self.moved-far = true;
+                    root.carry(root.entry.at, self.absolute-position.y + self.mouse-y);
+                }
+            }
+            changed pressed => {
+                if (self.pressed) {
+                    self.moved-far = false;
+                } else if (self.moved-far) {
+                    root.release(root.entry.at);
+                }
+            }
+        }
+        close := Touch {
+            x: parent.width - 44px;
+            width: 30px;
+            height: 30px;
+            steers: false;
+            enabled: !root.entry.playing;
+            hint: "Remove from queue";
+            chosen => { Queue.remove(root.entry.at); }
+            if !root.entry.playing && (touch.lit || close.has-hover): Glyph {
+                text: Icon.x;
+                font-size: 14px;
+                color: close.has-hover ? Ink.text : Ink.faint;
+            }
+        }
+    }
+}
+
+export component QueueList inherits Scroller {
+    property <int> from: -1;
+    property <int> over: -1;
+    property <length> hand;
+    out property <length> pitch: 54px;
+    content: Queue.total + 12px;
+    panning: root.from < 0;
+    scrolled => { Queue.seen(-self.offset, self.height); }
+    changed height => { Queue.seen(-self.offset, self.height); }
+    init => {
+        self.offset = -Queue.jump-to;
+        Queue.seen(-self.offset, self.height);
+    }
+    property <int> jump: Queue.jump;
+    changed jump => { self.offset = -max(0px, min(Queue.jump-to, max(0px, Queue.total + 12px - self.height))); }
+    for row in Queue.rows: QueueView {
+        entry: row;
+        y: row.y;
+        height: root.pitch;
+        width: root.width;
+        carried: root.from == row.at;
+        shift: root.from < 0 ? 0px : root.from == row.at ? root.hand - row.y : root.from < row.at && row.at <= root.over ? -root.pitch : root.over <= row.at && row.at < root.from ? root.pitch : 0px;
+        carry(at, where) => {
+            root.from = at;
+            root.hand = clamp(where - root.absolute-position.y - root.offset - root.pitch / 2, Queue.upcoming * root.pitch, max(0, Queue.count - 1) * root.pitch);
+            root.over = clamp(round(root.hand / root.pitch), Queue.upcoming, Queue.count - 1);
+        }
+        release(at) => {
+            if (root.from >= 0 && root.over >= 0 && root.over != root.from) {
+                Queue.move(root.from, root.over > root.from ? root.over + 1 : root.over);
+            }
+            root.from = -1;
+            root.over = -1;
+        }
+    }
+}
+
+export component QueuePanel inherits Rectangle {
+    border-radius: Size.radius;
+    background: Ink.painted ? Ink.sheet.with-alpha(0.72) : Ink.sheet;
+    clip: true;
+    VerticalLayout {
+        padding-top: 18px;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            height: 38px;
+            VerticalLayout {
+                alignment: center;
+                Words {
+                    text: "Queue";
+                    font-size: 19px;
+                    font-weight: 600;
+                }
+            }
+            Words {
+                text: Queue.summary;
+                font-size: 12.5px;
+                color: Ink.faint;
+                horizontal-alignment: right;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                icon: Icon.caret-line-right;
+                symbol: 18px;
+                hint: "Hide queue";
+                clicked => { Press.act("queue", ""); }
+            }
+        }
+        Rectangle { height: 10px; }
+        if Queue.count > 0: QueueList { vertical-stretch: 1; }
+        if Queue.count == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 8px;
+            Glyph { text: Icon.vinyl-record; font-size: 44px; color: Ink.faint; }
+            Words { text: "Nothing playing"; font-size: 17px; font-weight: 600; horizontal-alignment: center; }
+            Words { text: "Pick a song and the queue lines up here."; font-size: 13.5px; color: Ink.soft; horizontal-alignment: center; }
+            Rectangle { height: 60px; }
+        }
+    }
+    edge := TouchArea {
+        x: -2px;
+        width: 7px;
+        mouse-cursor: ew-resize;
+        moved => { if (self.pressed) { Press.number("queue-width", (root.absolute-position.x + root.width - self.absolute-position.x - self.mouse-x) / 1px); } }
+        double-clicked => { Press.number("queue-width", 336); }
+        Rectangle {
+            width: 2px;
+            background: edge.pressed ? Ink.accent.with-alpha(0.7) : edge.has-hover ? Ink.accent.with-alpha(0.35) : Ink.none;
+        }
+    }
+}
+
+export component Waterline inherits Rectangle {
+    property <float> aim: -1;
+    property <bool> live: Now.seconds > 0;
+    property <bool> lit: (zone.has-hover || zone.pressed || scope.has-focus) && root.live;
+    property <float> shown: root.aim >= 0 && zone.pressed ? root.aim : Now.played;
+    height: 18px;
+    Rectangle {
+        height: root.lit ? 4px : 2px;
+        background: Ink.text.with-alpha(0.13);
+        animate height { duration: Motion.quick; }
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(Now.buffered, 0, 1);
+            background: Ink.text.with-alpha(0.13);
+        }
+        Rectangle {
+            x: 0;
+            width: round(parent.width * clamp(root.shown, 0, 1) / 1phx) * 1phx;
+            background: Ink.accent;
+        }
+    }
+    if root.lit: Rectangle {
+        x: clamp(root.width * root.shown - 6px, 0px, root.width - 12px);
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Ink.text;
+    }
+    if root.lit && zone.has-hover: Rectangle {
+        property <float> at: clamp(zone.mouse-x / root.width, 0, 1);
+        x: clamp(zone.mouse-x - self.width / 2, 8px, root.width - self.width - 8px);
+        y: -30px;
+        width: 62px;
+        height: 28px;
+        border-radius: 8px;
+        background: Ink.raised;
+        Words {
+            text: Now.clock(parent.at * Now.seconds);
+            font-size: 13px;
+            font-weight: 500;
+            horizontal-alignment: center;
+        }
+    }
+    zone := TouchArea {
+        enabled: root.live;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.aim = clamp(self.mouse-x / root.width, 0, 1);
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                Now.seek(clamp(self.mouse-x / root.width, 0, 1) * Now.seconds);
+                root.aim = -1;
+            }
+        }
+        moved => { root.aim = clamp(self.mouse-x / root.width, 0, 1); }
+    }
+    scope := FocusScope {
+        enabled: root.live;
+        focus-on-click: false;
+        accessible-role: slider;
+        accessible-label: "Seek";
+        accessible-value: Now.elapsed;
+        changed has-focus => { Keys.steering += self.has-focus ? 1 : -1; }
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow) {
+                Now.seek(min(Now.seconds, Now.played * Now.seconds + 5));
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                Now.seek(max(0, Now.played * Now.seconds - 5));
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                self.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component PlayerBar inherits Rectangle {
+    property <length> middle: root.width / 2;
+    property <length> mid: 52px;
+    height: Size.bar;
+    Rectangle { background: Ink.base.with-alpha(Ink.painted ? 0.8 : 1); y: 9px; height: root.height - 9px; }
+    TouchArea {
+        enabled: Now.any;
+        clicked => { Press.act("expand", ""); }
+    }
+    Waterline { x: 0; y: 0; width: root.width; }
+    Cover {
+        x: 20px;
+        y: root.mid - 27px;
+        width: 54px;
+        height: 54px;
+        corner: 8px;
+        url: Now.cover;
+        symbol: Icon.vinyl-record;
+        if Now.any: Rectangle {
+            background: #000000.with-alpha(lift.lit ? 0.45 : 0);
+            animate background { duration: Motion.quick; }
+            if lift.lit: Glyph { text: Shell.expanded ? Icon.caret-down : Icon.caret-up; font-size: 22px; }
+        }
+        lift := Touch {
+            enabled: Now.any;
+            hint: Shell.expanded ? "Close" : "Now playing";
+            hint-above: true;
+            chosen => { Press.act("expand", ""); }
+        }
+    }
+    HorizontalLayout {
+        x: 90px;
+        y: root.mid - 22px;
+        width: root.middle - 180px - self.x;
+        height: 44px;
+        spacing: 2px;
+        alignment: start;
+        VerticalLayout {
+            max-width: parent.width - 120px;
+            alignment: center;
+            spacing: 2px;
+            Words {
+                text: Now.any ? Now.title : "Nothing playing";
+                font-size: 15.5px;
+                font-weight: 600;
+                color: Now.any ? Ink.text : Ink.soft;
+            }
+            Words {
+                text: Now.any ? Now.credit : "Pick a cover to start";
+                font-size: 13px;
+                color: who.has-hover && Now.any ? Ink.text : Ink.soft;
+                who := TouchArea {
+                    enabled: Now.any;
+                    mouse-cursor: pointer;
+                    clicked => { Now.credit-menu(self.absolute-position.x, self.absolute-position.y - 8px); }
+                }
+            }
+        }
+        Rectangle { width: 10px; }
+        if Now.any: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icon.heart;
+                filled: Now.liked;
+                ink: Now.liked ? Ink.accent : Ink.soft;
+                hint: Now.liked ? "Remove from Liked songs" : "Add to Liked songs";
+                above: true;
+                clicked => { Press.act("like", ""); }
+            }
+        }
+        if Now.any && root.width > 1180px: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icon.thumbs-down;
+                filled: Now.disliked;
+                ink: Now.disliked ? Ink.accent : Ink.soft;
+                hint: Now.disliked ? "Remove dislike" : "Dislike";
+                above: true;
+                clicked => { Press.act("dislike", ""); }
+            }
+        }
+        if Now.any: VerticalLayout {
+            alignment: center;
+            more := IconButton {
+                icon: Icon.dots-three;
+                symbol: 21px;
+                hint: "More";
+                above: true;
+                clicked => { Queue.menu(-1, more.absolute-position.x, more.absolute-position.y); }
+            }
+        }
+    }
+    IconButton {
+        x: root.middle - 128px;
+        y: root.mid - 19px;
+        icon: Icon.shuffle;
+        active: Now.shuffle;
+        hint: Now.smart ? "Smart shuffle" : "Shuffle";
+        above: true;
+        clicked => { Press.act("shuffle", ""); }
+    }
+    IconButton {
+        x: root.middle - 80px;
+        y: root.mid - 19px;
+        icon: Icon.skip-back;
+        filled: true;
+        ink: Ink.text;
+        enabled: Now.any;
+        hint: "Previous";
+        above: true;
+        clicked => { Press.act("previous", ""); }
+    }
+    play := Rectangle {
+        x: root.middle - 23px;
+        y: root.mid - 23px;
+        width: 46px;
+        height: 46px;
+        border-radius: 23px;
+        background: !Now.any ? Ink.wash : go.pressed ? Ink.accent.darker(8%) : go.lit ? Ink.accent.brighter(10%) : Ink.accent;
+        animate background { duration: Motion.quick; }
+        Glyph {
+            text: Now.loading && Now.playing ? Icon.dots-three : Now.failed ? Icon.arrow-clockwise : Now.playing ? Icon.pause : Icon.play;
+            filled: true;
+            font-size: 20px;
+            color: Now.any ? Ink.on-accent : Ink.faint;
+        }
+        go := Touch {
+            enabled: Now.any;
+            ring-radius: 23px;
+            hint: Now.failed ? "Could not play. Try again" : Now.playing ? "Pause (Space)" : "Play (Space)";
+            hint-above: true;
+            chosen => { Press.act("toggle", ""); }
+        }
+    }
+    IconButton {
+        x: root.middle + 42px;
+        y: root.mid - 19px;
+        icon: Icon.skip-forward;
+        filled: true;
+        ink: Ink.text;
+        enabled: Now.any;
+        hint: "Next";
+        above: true;
+        clicked => { Press.act("next", ""); }
+    }
+    IconButton {
+        x: root.middle + 90px;
+        y: root.mid - 19px;
+        icon: Now.repeat == 2 ? Icon.repeat-once : Icon.repeat;
+        active: Now.repeat > 0;
+        hint: Now.repeat == 0 ? "Repeat" : Now.repeat == 1 ? "Repeat one" : "Stop repeating";
+        above: true;
+        clicked => { Press.act("repeat", ""); }
+    }
+    HorizontalLayout {
+        x: root.width - self.width - 20px;
+        y: root.mid - 20px;
+        height: 40px;
+        spacing: 2px;
+        alignment: end;
+        if Now.seconds > 0 && root.width > 1160px: Words {
+            text: Now.elapsed + "  /  " + Now.total;
+            font-size: 13px;
+            color: Ink.soft;
+            overflow: clip;
+        }
+        Rectangle { width: 8px; }
+        VerticalLayout {
+            alignment: center;
+            doze := IconButton {
+                icon: Now.sleeping ? Icon.moon-stars : Icon.moon;
+                active: Now.sleeping;
+                hint: Now.sleep == "" ? "Sleep timer" : Now.sleep;
+                above: true;
+                clicked => { Queue.menu(-2, doze.absolute-position.x, doze.absolute-position.y); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Now.speed == 2 ? Icon.lightning : Icon.waves;
+                active: Now.speed > 0;
+                hint: Now.speed == 1 ? "Slowed + reverb (click for Nightcore)" : Now.speed == 2 ? "Nightcore (click for normal speed)" : "Slowed + reverb";
+                above: true;
+                clicked => { Press.act("speed", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icon.subtitles;
+                active: Shell.page == "lyrics";
+                enabled: Now.any;
+                hint: "Lyrics";
+                above: true;
+                clicked => { Press.act("lyrics", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icon.queue;
+                active: Shell.queue-open;
+                hint: "Queue";
+                above: true;
+                clicked => { Press.act("queue", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Now.volume == 0 ? Icon.speaker-x : Now.volume < 0.5 ? Icon.speaker-low : Icon.speaker-high;
+                hint: "Mute (M)";
+                above: true;
+                clicked => { Press.act("mute", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            loud := Rectangle {
+                width: 104px;
+                height: 24px;
+                level := Slider {
+                    width: 100%;
+                    name: "Volume";
+                    shown: round(Now.volume * 100) + "%";
+                    step: 0.01;
+                    value: Now.volume;
+                    wheel: true;
+                    turned(by) => { Press.number("volume-by", by); }
+                    moved(value) => { Now.set-volume(value); }
+                }
+                if Now.nudged: Rectangle {
+                    x: clamp(Now.volume * parent.width - 24px, 0px, parent.width - 48px);
+                    y: -32px;
+                    width: 48px;
+                    height: 26px;
+                    border-radius: 8px;
+                    background: Ink.raised;
+                    Words { text: round(Now.volume * 100) + "%"; font-size: 12.5px; font-weight: 500; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}

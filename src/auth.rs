@@ -141,7 +141,7 @@ fn sign_in_profile(program: &Path, home: Option<PathBuf>, default: PathBuf, head
 }
 
 pub fn remove_leftover_sign_in_profiles() {
-    let Some(default) = eframe::storage_dir(app_id()).map(|dir| dir.join("signin-profile")) else {
+    let Some(default) = crate::keep::folder(app_id()).map(|dir| dir.join("signin-profile")) else {
         return;
     };
     let mut leftovers = vec![default];
@@ -340,7 +340,7 @@ pub fn persist_rotation(used: &str, set_cookies: &[&str], now: i64) {
 }
 
 fn session_file() -> Option<PathBuf> {
-    Some(eframe::storage_dir(app_id())?.join("session.bin"))
+    Some(crate::keep::folder(app_id())?.join("session.bin"))
 }
 
 fn private_dir(dir: &Path) -> io::Result<()> {
@@ -413,7 +413,7 @@ pub fn load() -> Option<String> {
 }
 
 fn translation_key_file() -> Option<PathBuf> {
-    Some(eframe::storage_dir(app_id())?.join("deepl.bin"))
+    Some(crate::keep::folder(app_id())?.join("deepl.bin"))
 }
 
 pub fn store_translation_key(key: &str) -> Result<(), String> {
@@ -460,20 +460,13 @@ impl Saver {
         }
     }
 
+    #[cfg(test)]
     pub fn drain(&self) {
         let (done, waited) = std::sync::mpsc::channel();
         self.submit(move || {
             let _ = done.send(());
         });
         let _ = waited.recv();
-    }
-
-    pub fn settle(&mut self, used_again: bool) {
-        if used_again {
-            self.drain();
-        } else {
-            self.finish();
-        }
     }
 
     pub fn finish(&mut self) {
@@ -806,7 +799,7 @@ fn discard(mut browser: Child, profile: &Path) {
 }
 
 pub fn browser_sign_in(cancel: &AtomicBool, chosen: &Installed) -> Result<String, String> {
-    let default = eframe::storage_dir(app_id())
+    let default = crate::keep::folder(app_id())
         .ok_or("There is no folder for the sign-in window.")?
         .join("signin-profile");
     let profile = sign_in_profile(&chosen.program, std::env::var_os("HOME").map(PathBuf::from), default, read_head);
@@ -847,10 +840,10 @@ mod tests {
         };
         let mut saver = Saver::new();
         job(&saver);
-        saver.settle(true);
+        saver.drain();
         assert_eq!(ran_on.lock().unwrap().len(), 1);
         job(&saver);
-        saver.settle(false);
+        saver.finish();
         let ran_on = ran_on.lock().unwrap();
         assert_eq!(ran_on.len(), 2);
         assert!(ran_on.iter().all(|thread| *thread != std::thread::current().id()));

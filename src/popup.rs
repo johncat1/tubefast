@@ -2,10 +2,22 @@ use crate::art;
 use crate::cache::Store;
 use crate::guard::{self, Part};
 use crate::ytm::Item;
-use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Vec2, pos2, vec2};
+use egui::{self, Color32, ColorImage, Pos2, Rect, Vec2, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+pub fn hide_from_capture(window: isize, hidden: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    let wanted = if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    window != 0 && unsafe { SetWindowDisplayAffinity(window as _, wanted) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn hide_from_capture(_: isize, _: bool) -> bool {
+    false
+}
 
 pub const CORNERS: u8 = 4;
 const COVER_PX: u32 = 128;
@@ -256,7 +268,7 @@ pub use native::{in_front, scale_over};
 #[cfg(windows)]
 pub mod native {
     use super::{Card, STAY, Spot, TURN, pose, resting_place, room, sideways};
-    use eframe::egui::vec2;
+    use egui::vec2;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
@@ -460,6 +472,7 @@ pub mod native {
                 if window.is_null() {
                     return None;
                 }
+                SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
                 let mut pixels: *mut c_void = null_mut();
                 let canvas = CreateCompatibleDC(null_mut());
                 let bitmap = CreateDIBSection(canvas, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
@@ -537,10 +550,6 @@ pub mod native {
             unsafe { UpdateLayeredWindowIndirect(self.window, &update) != 0 }
         }
 
-        pub fn keep_out_of_captures(&self) -> bool {
-            unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) != 0 }
-        }
-
         pub fn let_be_moved(&self, movable: bool) {
             unsafe {
                 let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
@@ -597,7 +606,6 @@ pub mod native {
         let Some(area) = room_over(under) else { return };
         let Some(sheet) = Sheet::new(card) else { return };
         let rest = resting_place(area, vec2(card.size[0] as f32, card.size[1] as f32), corner, scale);
-        sheet.keep_out_of_captures();
         let started = Instant::now();
         let mut leaving: Option<Instant> = None;
         let mut visible = false;
@@ -624,7 +632,7 @@ pub mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use eframe::egui::Color32;
+        use egui::Color32;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, IsWindow, WindowFromPoint};
 
         #[test]
@@ -647,7 +655,6 @@ pub mod native {
                 pixels: vec![Color32::from_rgb(200, 90, 40); 2400],
             };
             let sheet = Sheet::new(&card).unwrap();
-            assert!(sheet.keep_out_of_captures());
             assert!(sheet.place(30.0, 30.0, 0.8));
             sheet.show();
             answer_messages();

@@ -252,7 +252,7 @@ pub fn system_language() -> String {
 }
 
 fn cache_folder() -> Option<PathBuf> {
-    Some(eframe::storage_dir(crate::app_id())?.join(CACHE_FOLDER))
+    Some(crate::keep::folder(crate::app_id())?.join(CACHE_FOLDER))
 }
 
 fn cache_file(video_id: &str, target: &str) -> Option<PathBuf> {

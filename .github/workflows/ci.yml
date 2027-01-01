@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, plugins, "step-*"]
+    branches: [master, plugins, slint-ui, "step-*"]
   pull_request:
 
 concurrency:
@@ -23,8 +23,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Install Rust
         run: |
-          rustup toolchain install 1.90 --profile minimal --component rustfmt --component clippy
-          rustup default 1.90
+          rustup toolchain install 1.95 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings

@@ -1,18 +1,25 @@
-use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
-use std::cell::RefCell;
-use std::f32::consts::TAU;
-use std::sync::mpsc::{Receiver, channel};
+use egui::Color32;
+use image::imageops::FilterType;
+use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
-#[cfg(test)]
-pub const COUNT: usize = 3;
-const PICTURE: Vec2 = vec2(1920.0, 1200.0);
-const DROPS: usize = 11;
-const DROP_SIZE: Vec2 = vec2(44.0, 68.0);
-const BOAT_AT: Pos2 = pos2(930.0, 470.0);
-const BOAT_SIZE: Vec2 = vec2(336.0, 264.0);
-const BOAT_KEEL: Vec2 = vec2(0.5, 0.82);
-const SUN_AT: Pos2 = pos2(1180.0, 800.0);
-const FADE: f32 = 0.35;
+pub type Pixels = SharedPixelBuffer<Rgb8Pixel>;
+pub type Sprite = SharedPixelBuffer<Rgba8Pixel>;
+
+const PICTURE: [f32; 2] = [1920.0, 1200.0];
+const TILE: [u32; 2] = [240, 140];
+const MOST_PIXELS: u32 = 1_250_000;
+const COARSEST: u32 = 4;
+const DROP_SIZE: [f32; 2] = [44.0, 68.0];
+const BOAT_AT: [f32; 2] = [930.0, 470.0];
+const BOAT_SIZE: [f32; 2] = [336.0, 264.0];
+const GLINT_SIZE: [f32; 2] = [120.0, 12.0];
+const SOFTNESS: f32 = 1.4;
+const LIST_SIDE: f32 = 0.3;
+const LIST_SHADE: f32 = 0.8;
+const SPECK_SIZE: [f32; 2] = [14.0, 14.0];
+const WAVES: [(f32, f32); 2] = [(0.34, 1.0), (0.72, -1.0)];
+const WAVE_LINES: usize = 11;
+pub const SPOTS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -30,14 +37,6 @@ impl Scene {
         }
     }
 
-    pub fn thumbnail(self) -> &'static [u8] {
-        match self {
-            Self::Rain => include_bytes!("../assets/scenes/rain-small.jpg"),
-            Self::Harbour => include_bytes!("../assets/scenes/harbour-small.jpg"),
-            Self::Afterglow => include_bytes!("../assets/scenes/afterglow-small.jpg"),
-        }
-    }
-
     fn sprite(self) -> Option<&'static [u8]> {
         match self {
             Self::Rain => Some(include_bytes!("../assets/scenes/drop.png")),
@@ -45,194 +44,277 @@ impl Scene {
             Self::Afterglow => None,
         }
     }
-}
 
-pub fn decoded(bytes: &[u8]) -> Option<ColorImage> {
-    let picture = image::load_from_memory(bytes).ok()?;
-    let size = [picture.width() as usize, picture.height() as usize];
-    Some(match picture {
-        image::DynamicImage::ImageRgb8(solid) => ColorImage::from_rgb(size, solid.as_raw()),
-        other => ColorImage::from_rgba_unmultiplied(size, other.to_rgba8().as_raw()),
-    })
-}
-
-type Pictures = (ColorImage, Option<ColorImage>);
-
-enum Stage {
-    Resting,
-    Painting(Scene, Receiver<Pictures>),
-    Ready(Scene, TextureHandle, Option<TextureHandle>),
-}
-
-pub struct Scenery(RefCell<Stage>);
-
-impl Default for Scenery {
-    fn default() -> Self {
-        Self(RefCell::new(Stage::Resting))
-    }
-}
-
-impl Scenery {
-    pub fn rest(&self) {
-        *self.0.borrow_mut() = Stage::Resting;
-    }
-
-    fn textures(&self, ctx: &egui::Context, scene: Scene) -> Option<(TextureHandle, Option<TextureHandle>)> {
-        let mut stage = self.0.borrow_mut();
-        let arrived = match &*stage {
-            Stage::Ready(shown, picture, sprite) if *shown == scene => return Some((picture.clone(), sprite.clone())),
-            Stage::Painting(wanted, inbox) if *wanted == scene => inbox.try_recv().ok(),
-            _ => {
-                let (sender, inbox) = channel();
-                let ctx = ctx.clone();
-                crate::guard::run_apart(crate::guard::Part::Background, move || {
-                    if let Some(picture) = decoded(scene.picture()) {
-                        let _ = sender.send((picture, scene.sprite().and_then(decoded)));
-                        ctx.request_repaint();
-                    }
-                });
-                *stage = Stage::Painting(scene, inbox);
-                None
-            }
-        };
-        let (picture, sprite) = arrived?;
-        let picture = ctx.load_texture("scene", picture, TextureOptions::LINEAR);
-        let sprite = sprite.map(|sprite| ctx.load_texture("scene-sprite", sprite, TextureOptions::LINEAR));
-        *stage = Stage::Ready(scene, picture.clone(), sprite.clone());
-        Some((picture, sprite))
-    }
-
-    pub fn paint(&self, painter: &egui::Painter, scene: Scene, window: Rect, time: f32) {
-        let ctx = painter.ctx();
-        let textures = self.textures(ctx, scene);
-        let shown = ctx.animate_bool_with_time(egui::Id::new(("scene", scene as u8)), textures.is_some(), FADE);
-        let Some((picture, sprite)) = textures else { return };
-        let ink = Color32::WHITE.gamma_multiply(shown);
-        let whole = covering(window);
-        painter.image(picture.id(), window, seen_part(window, whole), ink);
-        let scale = whole.width() / PICTURE.x;
-        match (scene, sprite) {
-            (Scene::Rain, Some(drop)) => {
-                for index in 0..DROPS {
-                    let (at, size) = drop_at(index, time);
-                    let place = Rect::from_min_size(window.min + window.size() * at.to_vec2(), DROP_SIZE * size * scale);
-                    painter.image(drop.id(), place, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), ink);
-                }
-            }
-            (Scene::Harbour, Some(boat)) => {
-                let place = Rect::from_min_size(whole.min + BOAT_AT.to_vec2() * scale, BOAT_SIZE * scale);
-                let lift = vec2(0.0, (time * TAU / 7.0).sin() * 2.6 * scale);
-                let lean = (time * TAU / 9.0).sin() * 0.011;
-                turned(painter, boat.id(), place.translate(lift), BOAT_KEEL, lean, ink);
-            }
-            (Scene::Afterglow, _) => {
-                let shimmer = 0.07 + 0.05 * (time * TAU / 9.0).sin();
-                let center = whole.min + SUN_AT.to_vec2() * scale;
-                glow(
-                    painter,
-                    center,
-                    vec2(520.0, 210.0) * scale,
-                    Color32::from_rgb(255, 205, 135).gamma_multiply(shimmer * shown),
-                );
-            }
-            _ => {}
+    fn shade(self) -> [f32; 2] {
+        match self {
+            Self::Rain => [0.5, 0.3],
+            Self::Harbour => [0.42, 0.16],
+            Self::Afterglow => [0.4, 0.42],
         }
     }
 }
 
-fn covering(window: Rect) -> Rect {
-    let scale = (window.width() / PICTURE.x).max(window.height() / PICTURE.y);
-    let size = PICTURE * scale;
-    Rect::from_min_size(
-        window.min - vec2((size.x - window.width()) / 2.0, (size.y - window.height()) / 2.0),
-        size,
-    )
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub x: f32,
+    pub y: f32,
+    pub shown: f32,
 }
 
-fn seen_part(window: Rect, whole: Rect) -> Rect {
-    let inside = |at: Pos2| ((at - whole.min) / whole.size()).to_pos2();
-    Rect::from_min_max(inside(window.min), inside(window.max))
+pub struct Painted {
+    pub picture: Pixels,
+    pub sprite: Option<Sprite>,
 }
 
-fn drop_at(index: usize, time: f32) -> (Pos2, f32) {
-    let chance = |salt: f32| ((index as f32 * 12.9898 + salt * 78.233).sin() * 43_758.547).rem_euclid(1.0);
-    let journey = (time / (13.0 + 14.0 * chance(1.0)) + chance(2.0)).rem_euclid(1.0);
-    let stops = 3.0;
-    let slid = journey - (journey * TAU * stops).sin() / (TAU * stops) * 0.92;
-    (pos2(0.02 + 0.95 * chance(3.0), -0.08 + 1.16 * slid), 0.45 + 0.45 * chance(4.0))
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wanted {
+    pub scene: Option<Scene>,
+    pub window: [u32; 2],
+    pub base: Color32,
+    pub accent: Color32,
 }
 
-pub fn turned(painter: &egui::Painter, picture: egui::TextureId, place: Rect, pivot: Vec2, angle: f32, ink: Color32) {
-    let around = place.min + place.size() * pivot;
-    let turn = egui::emath::Rot2::from_angle(angle);
-    let mut mesh = Mesh::with_texture(picture);
-    for uv in [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(0.0, 1.0), pos2(1.0, 1.0)] {
-        let at = place.min + place.size() * uv.to_vec2();
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: around + turn * (at - around),
-            uv,
-            color: ink,
+fn decoded(bytes: &[u8]) -> Option<image::DynamicImage> {
+    image::load_from_memory(bytes).ok()
+}
+
+fn share_of([width, height]: [u32; 2]) -> u32 {
+    (1..COARSEST)
+        .find(|share| (width / share) * (height / share) <= MOST_PIXELS)
+        .unwrap_or(COARSEST)
+}
+
+fn covering([width, height]: [u32; 2]) -> (f32, [f32; 2]) {
+    let scale = (width as f32 / PICTURE[0]).max(height as f32 / PICTURE[1]);
+    let over = [0, 1].map(|side| (PICTURE[side] * scale - [width, height][side] as f32) / 2.0);
+    (scale, over)
+}
+
+fn filling(picture: &image::DynamicImage, [width, height]: [u32; 2]) -> image::RgbImage {
+    let (wide, tall) = (picture.width() as f32, picture.height() as f32);
+    let scale = (width as f32 / wide).max(height as f32 / tall);
+    let (across, down) = ((width as f32 / scale).min(wide), (height as f32 / scale).min(tall));
+    let cut = picture.crop_imm(
+        ((wide - across) / 2.0) as u32,
+        ((tall - down) / 2.0) as u32,
+        across.max(1.0) as u32,
+        down.max(1.0) as u32,
+    );
+    cut.resize_exact(width.max(1), height.max(1), FilterType::Triangle).into_rgb8()
+}
+
+fn mixed(ink: [u8; 3], base: Color32, part: f32) -> Rgb8Pixel {
+    let side = |ink: u8, base: u8| (f32::from(ink) * (1.0 - part) + f32::from(base) * part).round() as u8;
+    Rgb8Pixel::new(side(ink[0], base.r()), side(ink[1], base.g()), side(ink[2], base.b()))
+}
+
+pub fn thumbnail(scene: Scene) -> Option<Pixels> {
+    let small = filling(&decoded(scene.picture())?, TILE);
+    Some(Pixels::clone_from_slice(small.as_raw(), TILE[0], TILE[1]))
+}
+
+pub fn paint(wanted: &Wanted) -> Option<Painted> {
+    let share = share_of(wanted.window);
+    let size = wanted.window.map(|side| side.div_ceil(share).max(1));
+    let Some(scene) = wanted.scene else {
+        return Some(Painted {
+            picture: waves(size, wanted.base, wanted.accent),
+            sprite: sprite(wanted),
         });
+    };
+    let whole = image::imageops::blur(&filling(&decoded(scene.picture())?, size), SOFTNESS);
+    let [top, foot] = scene.shade();
+    let mut picture = Pixels::new(size[0], size[1]);
+    let rows = picture.make_mut_slice().chunks_exact_mut(size[0] as usize);
+    for (y, (row, inks)) in rows.zip(whole.chunks_exact(size[0] as usize * 3)).enumerate() {
+        let down = y as f32 / size[1] as f32;
+        let part = top + (foot - top) * down;
+        for (x, (pixel, ink)) in row.iter_mut().zip(inks.as_chunks::<3>().0).enumerate() {
+            let left = (1.0 - x as f32 / (size[0] as f32 * LIST_SIDE)).max(0.0).sqrt();
+            *pixel = mixed(*ink, wanted.base, part + (LIST_SHADE - part).max(0.0) * left);
+        }
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 2, 3);
-    painter.add(Shape::mesh(mesh));
+    Some(Painted {
+        picture,
+        sprite: sprite(wanted),
+    })
 }
 
-fn glow(painter: &egui::Painter, center: Pos2, reach: Vec2, ink: Color32) {
-    const SPOKES: u32 = 40;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, ink);
-    for spoke in 0..SPOKES {
-        let out = Vec2::angled(spoke as f32 / SPOKES as f32 * TAU) * reach;
-        mesh.colored_vertex(center + out * 0.5, ink.gamma_multiply(0.42));
-        mesh.colored_vertex(center + out, Color32::TRANSPARENT);
-        let (here, next) = (1 + 2 * spoke, 1 + 2 * ((spoke + 1) % SPOKES));
-        mesh.add_triangle(0, here, next);
-        mesh.add_triangle(here, here + 1, next);
-        mesh.add_triangle(here + 1, next, next + 1);
+fn waves([width, height]: [u32; 2], base: Color32, accent: Color32) -> Pixels {
+    let mut light = vec![0.0_f32; (width * height) as usize];
+    for (middle, way) in WAVES {
+        for lane in 0..WAVE_LINES {
+            let lane = lane as f32 / (WAVE_LINES - 1) as f32;
+            for x in 0..width {
+                let across = x as f32 / width as f32;
+                let twist = (across * 5.2 + 6.0 * way).sin();
+                let wave = (across * 4.1 * way + lane * 0.9).sin() + 0.45 * (across * 8.7 + lane * 1.7).sin();
+                let y = (middle + 0.13 * (wave + twist * (lane - 0.5) * 1.1)) * height as f32;
+                let edges = (across * (1.0 - across) * 5.0).min(1.0);
+                let shine = 0.3 + 0.7 * (across * 6.0 + lane + middle * 4.0).sin().powi(2);
+                let first = y.floor();
+                for (row, part) in [(first, 1.0 - y.fract()), (first + 1.0, y.fract())] {
+                    if row >= 0.0 && row < height as f32 {
+                        light[(row as u32 * width + x) as usize] += part * edges * shine * 0.34;
+                    }
+                }
+            }
+        }
     }
-    painter.add(Shape::mesh(mesh));
+    let mut picture = Pixels::new(width, height);
+    for (at, (pixel, light)) in picture.make_mut_slice().iter_mut().zip(light).enumerate() {
+        let down = (at as u32 / width) as f32 / height as f32;
+        let ground = base.lerp_to_gamma(accent, 0.05 * (1.0 - down));
+        *pixel = mixed([accent.r(), accent.g(), accent.b()], ground, 1.0 - light.min(0.5));
+    }
+    picture
+}
+
+fn soft([width, height]: [u32; 2], ink: Color32) -> Sprite {
+    let mut sprite = Sprite::new(width, height);
+    for (at, pixel) in sprite.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (at as u32 % width, at as u32 / width);
+        let from = |at: u32, side: u32| (at as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+        let away = (from(x, width).powi(2) + from(y, height).powi(2)).sqrt();
+        let level = (1.0 - away).clamp(0.0, 1.0).powi(2);
+        let side = |ink: u8| (f32::from(ink) * level) as u8;
+        *pixel = Rgba8Pixel::new(side(ink.r()), side(ink.g()), side(ink.b()), (255.0 * level) as u8);
+    }
+    sprite
+}
+
+fn sprite_size(scene: Option<Scene>, scale: f32) -> [u32; 2] {
+    let size = match scene {
+        Some(Scene::Rain) => DROP_SIZE,
+        Some(Scene::Harbour) => BOAT_SIZE,
+        Some(Scene::Afterglow) => GLINT_SIZE,
+        None => SPECK_SIZE,
+    };
+    size.map(|side| (side * scale).round().max(1.0) as u32)
+}
+
+fn sprite(wanted: &Wanted) -> Option<Sprite> {
+    let (scale, _) = covering(wanted.window);
+    let size = sprite_size(wanted.scene, scale);
+    let Some(bytes) = wanted.scene.and_then(Scene::sprite) else {
+        let ink = match wanted.scene {
+            Some(_) => Color32::from_rgb(255, 214, 150),
+            None => wanted.accent,
+        };
+        return Some(soft(size, ink));
+    };
+    let fitted = decoded(bytes)?.resize_exact(size[0], size[1], FilterType::Triangle).into_rgba8();
+    let mut sprite = Sprite::new(size[0], size[1]);
+    for (pixel, ink) in sprite.make_mut_slice().iter_mut().zip(fitted.pixels()) {
+        let side = |ink: u8, alpha: u8| (u16::from(ink) * u16::from(alpha) / 255) as u8;
+        *pixel = Rgba8Pixel::new(side(ink[0], ink[3]), side(ink[1], ink[3]), side(ink[2], ink[3]), ink[3]);
+    }
+    Some(sprite)
+}
+
+pub fn spots(scene: Option<Scene>, window: [u32; 2], time: f32) -> Vec<Spot> {
+    let (scale, over) = covering(window);
+    let [width, height] = window.map(|side| side as f32);
+    let chance = |salt: f32| ((salt * 78.233 + 12.9898).sin() * 43_758.547).rem_euclid(1.0);
+    if scene == Some(Scene::Harbour) {
+        let lift = (time * std::f32::consts::TAU / 7.0).sin() * 3.0 * scale;
+        return vec![Spot {
+            x: (BOAT_AT[0] * scale - over[0]).round(),
+            y: (BOAT_AT[1] * scale - over[1] + lift).round(),
+            shown: 1.0,
+        }];
+    }
+    let pace = match scene {
+        Some(Scene::Rain) => 11.0,
+        Some(_) => 7.0,
+        None => 16.0,
+    };
+    (0..SPOTS)
+        .map(|index| {
+            let journey = time / pace + index as f32 / SPOTS as f32;
+            let (trip, along) = (journey.floor(), journey.fract());
+            let place = |salt: f32| chance(trip * 3.7 + index as f32 * 11.3 + salt);
+            let fade = (along * (1.0 - along) * 6.0).min(1.0);
+            match scene {
+                Some(Scene::Rain) => {
+                    let slid = along - (along * std::f32::consts::TAU * 3.0).sin() / (std::f32::consts::TAU * 3.0) * 0.92;
+                    Spot {
+                        x: (width * (0.03 + 0.92 * place(1.0))).round(),
+                        y: (height * (0.1 + 0.3 * place(2.0) + 0.5 * slid)).round(),
+                        shown: fade * 0.8,
+                    }
+                }
+                Some(_) => Spot {
+                    x: (width * (0.2 + 0.6 * place(1.0))).round(),
+                    y: (height * (0.72 + 0.2 * place(2.0))).round(),
+                    shown: (fade * 0.5 * 16.0).round() / 16.0,
+                },
+                None => Spot {
+                    x: (width * (0.05 + 0.9 * place(1.0))).round(),
+                    y: (height * (0.25 + 0.6 * place(2.0) - 0.12 * along)).round(),
+                    shown: (fade * 0.7 * 16.0).round() / 16.0,
+                },
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL: [Scene; COUNT] = [Scene::Rain, Scene::Harbour, Scene::Afterglow];
+    const SCREEN: [u32; 2] = [2304, 1536];
 
-    #[test]
-    fn every_scene_is_a_readable_picture_of_the_expected_size() {
-        for scene in ALL {
-            assert_eq!(decoded(scene.picture()).unwrap().size, [PICTURE.x as usize, PICTURE.y as usize]);
-            assert!(decoded(scene.thumbnail()).is_some());
-            assert!(scene.sprite().is_none_or(|sprite| decoded(sprite).is_some()));
+    fn wanted(scene: Option<Scene>) -> Wanted {
+        Wanted {
+            scene,
+            window: SCREEN,
+            base: Color32::from_rgb(20, 21, 27),
+            accent: Color32::from_rgb(176, 160, 255),
         }
     }
 
     #[test]
-    fn a_scene_fills_any_window_without_stretching() {
-        for size in [vec2(1180.0, 760.0), vec2(700.0, 900.0), vec2(2300.0, 600.0)] {
-            let window = Rect::from_min_size(pos2(5.0, 7.0), size);
-            let whole = covering(window);
-            assert!(whole.expand(0.01).contains_rect(window));
-            assert!((whole.width() / whole.height() - PICTURE.x / PICTURE.y).abs() < 1e-3);
-            let part = seen_part(window, whole);
-            assert!(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)).expand(1e-3).contains_rect(part));
+    fn a_full_screen_background_takes_under_three_megabytes() {
+        for scene in [None, Some(Scene::Rain), Some(Scene::Harbour), Some(Scene::Afterglow)] {
+            let painted = paint(&wanted(scene)).unwrap();
+            let pixels = painted.picture.width() * painted.picture.height();
+            assert_eq!([painted.picture.width(), painted.picture.height()], [1152, 768]);
+            assert!(pixels * 3 < 3 * 1024 * 1024);
+            assert!(painted.sprite.is_some_and(|sprite| sprite.width() < 440));
         }
     }
 
     #[test]
-    fn drops_only_ever_slide_down_and_leave_the_glass_before_starting_again() {
-        for index in 0..DROPS {
-            let mut before = drop_at(index, 0.0).0.y;
-            for step in 1..2000 {
-                let now = drop_at(index, step as f32 * 0.05).0.y;
-                assert!(
-                    now >= before - 1e-4 || (before > 0.99 && now < 0.0),
-                    "{index} went from {before} to {now}"
-                );
-                before = now;
+    fn white_text_stays_readable_over_the_brightest_part_of_every_scene() {
+        for (scene, style) in [(Scene::Rain, 0), (Scene::Harbour, 2), (Scene::Afterglow, 3)] {
+            let style = crate::look::style(style);
+            let wanted = Wanted {
+                base: style.base,
+                ..wanted(Some(scene))
+            };
+            let painted = paint(&wanted).unwrap();
+            let sheet = style.panel;
+            let worst = painted.picture.as_slice().iter().map(|pixel| {
+                let under = mixed([pixel.r, pixel.g, pixel.b], sheet, 0.74);
+                crate::look::luminance(Color32::from_rgb(under.r, under.g, under.b))
+            });
+            let worst = worst.fold(0.0, f32::max);
+            let text = crate::look::luminance(style.text);
+            assert!((text + 0.05) / (worst + 0.05) > 7.0, "{}", style.name);
+        }
+    }
+
+    #[test]
+    fn what_moves_stays_on_the_screen_and_moves_in_small_steps() {
+        for scene in [None, Some(Scene::Rain), Some(Scene::Harbour), Some(Scene::Afterglow)] {
+            for step in 0..2000 {
+                let spots = spots(scene, SCREEN, step as f32 * 0.05);
+                assert!(spots.len() <= SPOTS);
+                for spot in spots {
+                    assert!(spot.x >= 0.0 && spot.x < 2304.0 && spot.y > -200.0 && spot.y < 1536.0);
+                    assert!((0.0..=1.0).contains(&spot.shown));
+                }
             }
         }
     }

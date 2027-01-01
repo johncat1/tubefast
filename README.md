@@ -1,6 +1,6 @@
 # Drift
 
-A restyled build of [Tubefast](https://github.com/yigitbozyaka/tubefast) by yigitbozyaka, for Windows on ARM. Download `drift-arm64.exe` from [Releases](https://github.com/johncat1/tubefast/releases). MIT licensed, like the original. The original README follows; its pictures and download links are for Tubefast.
+A restyled build of [Tubefast](https://github.com/yigitbozyaka/tubefast) by yigitbozyaka, for Windows on ARM. Its window is made with [Slint](https://slint.dev) and drawn on the processor, so it needs no OpenGL and no graphics driver. Download `drift-arm64.exe` from [Releases](https://github.com/johncat1/tubefast/releases). MIT licensed, like the original. The original README follows; its pictures and download links are for Tubefast.
 
 ---
 
@@ -38,7 +38,7 @@ Measured on 2026-11-17 in an Ubuntu 24.04 virtual machine (Hyper-V, 4 vCPU, 6 GB
 
 ![Tubefast from cold start to synced lyrics: the home feed, a search, a song playing, and the lyrics following it](docs/demo.gif)
 
-Tubefast is a YouTube Music client written in Rust with [egui](https://github.com/emilk/egui). It talks to YouTube directly, decodes the audio itself and draws every pixel natively. There is no Chromium and no WebView underneath, which is why it starts instantly and stays small.
+Tubefast is a YouTube Music client written in Rust with [Slint](https://slint.dev). It talks to YouTube directly, decodes the audio itself and draws every pixel natively. There is no Chromium and no WebView underneath, which is why it starts instantly and stays small.
 
 | | Measured |
 |---|---|
@@ -70,13 +70,14 @@ Numbers are from the release build on Windows 11. Memory is the working set a fe
 | **Media keys** | Play, pause, next and previous keys work from any window, and the track shows up in the Windows media overlay in Now Playing on macOS and in the Linux desktop's media controls (MPRIS), with its cover and progress. |
 | **Global hotkeys** | Turn on **Global hotkeys** in Settings and play, pause, skip, change Tubefast's volume and open the media overlay while a game or any other app has focus. Every shortcut can be changed or cleared, and a shortcut another app already holds is marked. They go straight to Tubefast, so other media players do not get in the way. Off until you turn it on. On Linux they work on X11, and on Wayland through the desktop's global shortcuts portal (KDE Plasma has it), where the keys are chosen in the system settings; Settings says so if the portal is missing. |
 | **Mini-player** | On Windows, a small bar that floats over your other windows and borderless games. It opens out when you point at it, can be dragged anywhere and remembers its spot. Turn it on in Settings, or with `Ctrl` + `Alt` + `O` when **Global hotkeys** are on. |
-| **Media overlay** | On Linux and macOS, with **Global hotkeys** turned on in Settings, press `Ctrl` + `Alt` + `O` (changeable there) to open an always on top overlay with the current song, playback controls and the next songs in the queue. It does not take focus from your game. Opacity, position, playback controls and next up can each be changed or hidden in Settings. It works over windowed and borderless games, not exclusive fullscreen. On Linux it works on X11 and on Wayland desktops that support the layer shell protocol (KDE Plasma, Hyprland and sway do), where the key is chosen in the system settings like the other hotkeys. GNOME does not support it, so Settings says it is not available there. |
 | **Minimize to tray** | Turn on **Minimize to tray on close** under Settings > Window and closing the window sends Tubefast to the tray. Music keeps playing and global hotkeys keep working. Left click the tray icon to bring it back, right click for Show and Quit. On Linux the tray needs a StatusNotifierItem host, which KDE Plasma has built in; GNOME needs the AppIndicator extension. On Wayland the window is minimized instead of hidden, and the tray menu may not be able to bring it back. |
 | **Discord status** | Turn on **Show on Discord** in Settings (the gear at the bottom of the sidebar) and your Discord profile shows the song you are listening to, with its artist, cover and progress. The same section picks what the short status next to your name says: Tubefast, the artist, the song or a text of your own. It is off until you turn it on. |
 | **A home feed that knows you** | Signed out, the feed is built from what you played here. Signed in, you get your own YouTube Music feed and playlists. |
 | **Replays without data** | Songs you play all the way through are kept on your computer, 500 MB by default. Pick Off, 250 MB, 500 MB, 1 GB or 2 GB under **Saved songs** in Settings; the ones you have not played for longest go first. |
 | **Pin offline** | Pin a playlist, album or your liked songs and Drift saves them slowly in the background on Wi-Fi, up to 50 a day, so they play without data. Your 25 most replayed songs are kept the same way, unless you turn that off in Settings. |
 | **Accent colour** | Buttons and highlights take a readable colour from the album cover, from the style, or one you pick in Settings. |
+| **Signed-out playback** | Songs play in their own guest session, which is never linked to your Google account. Your sign-in only loads your own Home, playlists and library. On by default, under **Strict account protection** in Settings. |
+| **Private on screen share** | The mini-player, floating lyrics and song pop-up never show in recordings or screen shares on Windows, and **Hide Drift from recordings** in Settings hides the main window too. |
 | **Your stats** | Your most played songs and artists, hours listened, and how much data Drift used and saved, on hotspots and everywhere. It is kept only on your computer. |
 | **Data Saver** | Turn it on under Plugins for smaller audio and covers, less loading ahead and fewer refreshes. **Extreme** uses the smallest stream YouTube offers. On Windows it turns on by itself on a hotspot and off on Wi-Fi, and you can mark a network as a hotspot yourself. |
 | **Equalizer** | Ten bands from 32 Hz to 16 kHz with Flat, Bass Boost, Vocal Clarity, Late Night and your own curve, under Plugins. Each speaker or headphone keeps its own setting. |
@@ -182,7 +183,7 @@ tubefast --selftest                  # check search, streaming and decoding with
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) 1.90 or newer.
+You need [Rust](https://rustup.rs) 1.95 or newer.
 
 ```sh
 git clone https://github.com/yigitbozyaka/tubefast
@@ -198,13 +199,13 @@ On Linux, install the ALSA headers first (`sudo apt install libasound2-dev` on D
 
 - **Data** comes from the same internal API the YouTube Music website uses. Responses are parsed while streaming and the parts Tubefast never shows are skipped before they are allocated.
 - **Audio** is fetched progressively, decoded with [Symphonia](https://github.com/pdeljanov/Symphonia) on its own thread and handed to [rodio](https://github.com/RustAudio/rodio). The interface never waits for the network. Tracks longer than about eight minutes keep a sliding 8 MB window in memory instead of the whole file, so an hour-long mix costs the same as a song.
-- **The interface** is immediate-mode egui, drawn with Metal on macOS and OpenGL on Windows and Linux. It repaints only when something changes, so an idle window uses no CPU.
+- **The interface** is written in Slint and drawn on the processor, without OpenGL. Only the parts that change are drawn again, the memory behind the window is handed back a second after the last change, and everything a hidden window holds is let go until you look at it again.
 
 ## Good to know
 
 - **Tubefast is unofficial.** It is not affiliated with, endorsed by or sponsored by YouTube or Google. YouTube and YouTube Music are trademarks of Google LLC.
 - **It can break.** YouTube changes its internal API without notice. The settings that usually need changing live in one small file, [`clients.json`](clients.json). When playback fails, Tubefast fetches the current copy from this repository and tries again, so most breakages are fixed for everyone with one commit and no new download. `tubefast --selftest` tells you which step failed.
-- **What it talks to.** YouTube, GitHub, lrclib.net for lyrics, and DeepL only if you turn on lyrics translation. At start it reads `clients.json` and checks whether a newer release exists. A new version is downloaded only when you click **Update**, from this repository's releases, and is installed only if it matches the SHA-256 published with the release. With **Beta updates** turned on it also reads a small version file from the rolling `beta` release, and betas are verified the same way. Copies installed with Scoop are updated with `scoop update tubefast` instead. When you open the lyrics of a song that YouTube Music has no timed lyrics for, its title, its first artist and its length are sent to [lrclib.net](https://lrclib.net) to look for them there. With **Show on Discord** turned on, the title, artist, cover and position of the playing song are also handed to the Discord app on your computer. With **Show translation** turned on, the lines of the lyrics you open are sent to DeepL, with the key you entered, to be translated. The key is kept in a private file in your profile folder, encrypted on Windows. Nothing else about you is sent, and there is no telemetry.
+- **What it talks to.** YouTube, GitHub, lrclib.net for lyrics, and DeepL only if you turn on lyrics translation. At start it reads `clients.json` and checks whether a newer release exists. A new version is downloaded only when you click **Update**, from this repository's releases, and is installed only if it matches the SHA-256 published with the release. With **Beta updates** turned on it also reads a small version file from the rolling `beta` release, and betas are verified the same way. Copies installed with Scoop are updated with `scoop update tubefast` instead. When you open the lyrics of a song that YouTube Music has no timed lyrics for, its title, its first artist and its length are sent to [lrclib.net](https://lrclib.net) to look for them there. With **Show on Discord** turned on, the title, artist, cover and position of the playing song are also handed to the Discord app on your computer. With **Show translation** turned on, the lines of the lyrics you open are sent to DeepL, with the key you entered, to be translated. The key is kept in a private file in your profile folder, encrypted on Windows. Nothing else about you is sent, and there is no telemetry. Drift writes its own memory and processor use once a minute to `performance.csv` beside your data; that file stays on your computer.
 - **If your Discord status does not show,** open the gear menu: the line under the switch says whether Tubefast found Discord. It needs the Discord desktop app, not Discord in a browser, running on the same computer, and a song that is playing rather than paused. If both are fine, look in Discord's own settings under **Activity Privacy**: sharing your activity with others has to be on there. How soon other people see a change is up to Discord.
 - **If it crashes,** the reason is written to `crash.log` next to your data (`%APPDATA%\tubefast\data` on Windows, `~/Library/Application Support/tubefast` on macOS, `~/.local/share/tubefast` on Linux). Attach it to your bug report.
 - **Use it at your own risk.** YouTube's Terms of Service do not provide for third-party clients. Nobody can promise how YouTube treats accounts that use one. If that worries you, stay signed out.
@@ -218,7 +219,7 @@ Syncing likes back to your account, a light theme, an installer, a notarized mac
 
 Tubefast exists because of **[Spotifast](https://github.com/crmne/spotifast)** by [@crmne](https://github.com/crmne). Spotifast showed that a streaming client can be a small native app instead of a browser in disguise. Tubefast takes the same idea and the same choices (Rust, egui, no browser engine) and applies them to YouTube Music. If you use Spotify, go and star it.
 
-Built on [egui](https://github.com/emilk/egui), [Symphonia](https://github.com/pdeljanov/Symphonia), [rodio](https://github.com/RustAudio/rodio) and [ureq](https://github.com/algesten/ureq). Icons are [Phosphor](https://phosphoricons.com) (MIT). The typeface is [Gabarito](https://fonts.google.com/specimen/Gabarito) (SIL Open Font License, texts in `assets/fonts`). Client parameters are kept in step with the research done by the [yt-dlp](https://github.com/yt-dlp/yt-dlp) project.
+Made with [Slint](https://slint.dev). Built on [egui](https://github.com/emilk/egui) for the floating windows, [Symphonia](https://github.com/pdeljanov/Symphonia), [rodio](https://github.com/RustAudio/rodio) and [ureq](https://github.com/algesten/ureq). Icons are [Phosphor](https://phosphoricons.com) (MIT). The typeface is [Gabarito](https://fonts.google.com/specimen/Gabarito) (SIL Open Font License, texts in `assets/fonts`). Client parameters are kept in step with the research done by the [yt-dlp](https://github.com/yt-dlp/yt-dlp) project.
 
 ## License
 

@@ -8,6 +8,8 @@ mod cache;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod captions;
 mod deal;
+#[cfg(feature = "demo")]
+mod demo;
 mod diary;
 mod discord;
 mod effects;
@@ -17,8 +19,11 @@ mod game;
 mod guard;
 mod hotkeys;
 mod icons;
+mod keep;
+mod lettering;
 mod library;
 mod links;
+mod look;
 mod media;
 #[cfg(target_os = "macos")]
 mod memory;
@@ -29,10 +34,6 @@ mod mix;
 mod moment;
 mod network;
 mod opus;
-#[cfg(all(unix, not(target_os = "macos")))]
-mod overlay_wayland;
-#[cfg(all(unix, not(target_os = "macos")))]
-mod parked;
 mod pins;
 mod playback;
 mod player;
@@ -43,6 +44,7 @@ mod requests;
 mod romanize;
 mod scale;
 mod scene;
+mod screen;
 mod sight;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sign;
@@ -50,14 +52,14 @@ mod songs;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod stage;
 mod tapping;
+mod telemetry;
 mod translate;
 mod tray;
-mod ui;
 mod update;
 mod wake;
+mod window;
 mod ytm;
 
-use eframe::egui;
 use std::io::Write;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -76,18 +78,6 @@ const PROFILE_FLAG: &str = "--profile";
 const PREVIOUS_VERSION_EXIT: Duration = Duration::from_millis(800);
 static RESUME: AtomicBool = AtomicBool::new(false);
 static PROFILE: OnceLock<String> = OnceLock::new();
-#[cfg(feature = "capture")]
-static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
-
-#[cfg(feature = "capture")]
-pub fn milliseconds_since_start() -> f32 {
-    STARTED.get().map_or(0.0, |started| started.elapsed().as_secs_f32() * 1000.0)
-}
-
-#[cfg(feature = "capture")]
-pub fn phase(name: &str) {
-    eprintln!("phase {name}: {:.0} ms", milliseconds_since_start());
-}
 
 pub fn app_id() -> &'static str {
     PROFILE.get().map_or(APP_ID, String::as_str)
@@ -128,7 +118,7 @@ fn attach_console() {
 fn attach_console() {}
 
 fn log_crashes() {
-    let Some(folder) = eframe::storage_dir(app_id()) else { return };
+    let Some(folder) = keep::folder(app_id()) else { return };
     std::panic::set_hook(Box::new(move |panic| {
         let file = folder.join(CRASH_LOG);
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
@@ -149,11 +139,7 @@ fn log_crashes() {
     }));
 }
 
-fn main() -> eframe::Result {
-    #[cfg(feature = "capture")]
-    let _ = STARTED.set(std::time::Instant::now());
-    #[cfg(feature = "capture")]
-    phase("main entered");
+fn main() {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     take_profile(&mut arguments);
     log_crashes();
@@ -174,116 +160,16 @@ fn main() -> eframe::Result {
                 std::process::exit(1);
             }
         }
-        return Ok(());
+        return;
     }
     let (query, autoplay) = match (flag, value) {
         (Some(flag), Some(query)) if flag == "--play" => (Some(query), true),
         (Some(query), None) if !query.starts_with("--") => (Some(query), false),
         _ => (None, false),
     };
-    run_window(query, autoplay, updated)
-}
-
-#[cfg(target_os = "macos")]
-fn drawing_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
-    let mut options = eframe::NativeOptions {
-        renderer,
-        ..native_options()
-    };
-    options.wgpu_options.desired_maximum_frame_latency = Some(1);
-    options
-}
-
-fn native_options() -> eframe::NativeOptions {
-    let viewport = egui::ViewportBuilder::default()
-        .with_title(APP_NAME)
-        .with_app_id(app_id())
-        .with_inner_size(app::WINDOW_SIZE)
-        .with_min_inner_size(app::WINDOW_MIN)
-        .with_transparent(cfg!(target_os = "macos"))
-        .with_icon(ui::app_icon());
-    eframe::NativeOptions {
-        viewport,
-        multisampling: 0,
-        depth_buffer: 0,
-        stencil_buffer: 0,
-        ..Default::default()
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn run_window(query: Option<String>, autoplay: bool, updated: bool) -> eframe::Result {
-    let started = std::rc::Rc::new(std::cell::Cell::new(false));
-    let open = |renderer| {
-        let (query, started) = (query.clone(), started.clone());
-        eframe::run_native(
-            APP_NAME,
-            drawing_options(renderer),
-            Box::new(move |cc| {
-                started.set(true);
-                Ok(Box::new(app::App::new(cc, query, autoplay, updated)))
-            }),
-        )
-    };
-    match open(eframe::Renderer::Wgpu) {
-        Err(eframe::Error::Wgpu(_)) if !started.get() => open(eframe::Renderer::Glow),
-        opened => opened,
-    }
-}
-
-#[cfg(windows)]
-fn run_window(query: Option<String>, autoplay: bool, updated: bool) -> eframe::Result {
-    eframe::run_native(
-        APP_NAME,
-        native_options(),
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, query, autoplay, updated)))),
-    )
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn run_window(query: Option<String>, autoplay: bool, updated: bool) -> eframe::Result {
-    let slot = parked::Slot::default();
-    let mut first_start = Some((query, autoplay, updated));
-    let mut failed_windows = 0;
-    loop {
-        let (handover, start) = (slot.clone(), first_start.take());
-        let opened = eframe::run_native(
-            APP_NAME,
-            native_options(),
-            Box::new(move |cc| {
-                let app = match handover.borrow_mut().take() {
-                    Some(mut parked) => {
-                        parked.attach(cc);
-                        parked
-                    }
-                    None => {
-                        let (query, autoplay, updated) = start.unwrap_or_default();
-                        Box::new(app::App::new(cc, query, autoplay, updated))
-                    }
-                };
-                Ok(Box::new(parked::Hosted::new(app, handover)))
-            }),
-        );
-        let Some(mut app) = slot.borrow_mut().take() else {
-            return opened;
-        };
-        match opened {
-            Ok(()) => failed_windows = 0,
-            Err(error) => {
-                failed_windows += 1;
-                if !parked::may_try_a_window_again(failed_windows, tray::host_present()) {
-                    app.finish_unseen();
-                    return Err(error);
-                }
-                app.keep_state();
-            }
-        }
-        match parked::keep_alive(&mut app) {
-            parked::Outcome::Show => *slot.borrow_mut() = Some(app),
-            parked::Outcome::Quit => {
-                app.finish_unseen();
-                return Ok(());
-            }
-        }
+    if let Err(problem) = window::run(query, autoplay, updated) {
+        attach_console();
+        eprintln!("{APP_NAME} could not open its window: {problem}");
+        std::process::exit(1);
     }
 }

@@ -163,7 +163,7 @@ pub struct Pins {
 
 impl Pins {
     pub fn open() -> Arc<Self> {
-        Self::in_folder(eframe::storage_dir(crate::app_id()))
+        Self::in_folder(crate::keep::folder(crate::app_id()))
     }
 
     pub fn in_folder(folder: Option<PathBuf>) -> Arc<Self> {

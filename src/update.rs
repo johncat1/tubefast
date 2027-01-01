@@ -443,14 +443,14 @@ fn back_up_into(storage: &Path, live_state: &[u8], from_version: &str, seconds: 
 }
 
 pub fn downgrade_to_stable(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
-    let storage = eframe::storage_dir(crate::app_id()).ok_or("there is no folder to back your data up in")?;
+    let storage = crate::keep::folder(crate::app_id()).ok_or("there is no folder to back your data up in")?;
     let version = stable_version(agent).ok_or("the latest stable release could not be found")?;
     back_up_into(&storage, live_state, from_version, now_seconds())?;
     install(agent, &version)
 }
 
 pub fn leave_moonlight(agent: &ureq::Agent, live_state: &[u8], from_version: &str) -> Result<PathBuf, String> {
-    let storage = eframe::storage_dir(crate::app_id()).ok_or("there is no folder to back your data up in")?;
+    let storage = crate::keep::folder(crate::app_id()).ok_or("there is no folder to back your data up in")?;
     let version = normal_version(agent).ok_or("the normal version could not be found. Check your internet and try again")?;
     back_up_into(&storage, live_state, from_version, now_seconds())?;
     install(agent, &version)
@@ -482,7 +482,7 @@ fn keep_unreadable_into(storage: &Path, raw: &str, seconds: u64) {
 }
 
 pub fn keep_unreadable_state(raw: &str) {
-    let Some(storage) = eframe::storage_dir(crate::app_id()) else {
+    let Some(storage) = crate::keep::folder(crate::app_id()) else {
         return;
     };
     if std::fs::create_dir_all(&storage).is_ok() {

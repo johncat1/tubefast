@@ -35,7 +35,7 @@ fn current(saved: &Saved) -> &str {
 }
 
 pub fn file() -> Option<PathBuf> {
-    eframe::storage_dir(crate::app_id()).map(|folder| folder.join(FILE))
+    crate::keep::folder(crate::app_id()).map(|folder| folder.join(FILE))
 }
 
 pub fn library_mark(saved: &mut Saved) -> Option<u64> {

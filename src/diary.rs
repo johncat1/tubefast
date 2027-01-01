@@ -90,7 +90,7 @@ fn artists_of(song: &Item) -> Vec<(String, String)> {
 
 impl Diary {
     pub fn open() -> Self {
-        Self::at(eframe::storage_dir(crate::app_id()).map(|folder| folder.join(FILE)))
+        Self::at(crate::keep::folder(crate::app_id()).map(|folder| folder.join(FILE)))
     }
 
     pub fn at(file: Option<PathBuf>) -> Self {
@@ -312,11 +312,11 @@ pub fn song_for_tests(id: &str, artist: &str) -> Item {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "demo"))]
 impl Diary {
-    pub fn play_for_tests(&mut self, id: &str, times: u32) {
+    pub fn play_for_tests(&mut self, song: &Item, times: u32) {
         for _ in 0..times {
-            self.note(&song_for_tests(id, "One"), 60_000, true);
+            self.note(song, 60_000, true);
         }
     }
 }

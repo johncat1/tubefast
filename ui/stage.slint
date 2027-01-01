@@ -1,0 +1,333 @@
+import { Ink, Motion, Size, Covers, Press } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Glyph, Words, Cover, Touch, IconButton, Pill, Chip, Field, Scroller, Switch } from "parts.slint";
+import { Now, Shell, Queue, QueueList } from "shell.slint";
+
+export struct LyricLine {
+    text: string,
+    reading: string,
+    meaning: string,
+    at: int,
+}
+
+export global Lyrics {
+    in property <int> state;
+    in property <[LyricLine]> lines;
+    in property <int> current: -1;
+    in property <bool> synced;
+    in property <string> source;
+    in property <string> nudge;
+    in property <int> turn;
+    in property <bool> may-romanize;
+    in property <bool> romanized;
+    in property <bool> may-translate;
+    in property <bool> translated;
+    in property <string> status;
+    in property <bool> searching;
+    in property <bool> tapping;
+    in property <int> tapped;
+    in property <int> tap-count;
+    in-out property <string> query;
+    callback seek(int);
+    callback nudged(int);
+    callback paste();
+}
+
+export global Stage {
+    in property <color> glow: #1b1a1e;
+    in property <[float]> bands;
+    in property <bool> bands-shown;
+}
+
+component LyricRow inherits VerticalLayout {
+    in property <LyricLine> line;
+    in property <bool> lit;
+    in property <bool> sung;
+    in property <bool> live;
+    in property <length> size: 25px;
+    callback chosen();
+    callback placed(length, length);
+    padding-top: 7px;
+    padding-bottom: 7px;
+    spacing: 2px;
+    opacity: root.lit || !root.live ? 1 : root.hovered ? 0.75 : root.sung ? 0.34 : 0.46;
+    animate opacity { duration: Motion.settle; }
+    property <bool> hovered;
+    property <bool> here: root.lit;
+    changed here => { if (self.here) { root.placed(self.y, self.height); } }
+    if root.line.text == "": Rectangle { height: 14px; }
+    if root.line.text != "": Text {
+        text: root.line.text;
+        wrap: word-wrap;
+        font-size: root.size;
+        font-weight: 600;
+        letter-spacing: -0.2px;
+        color: Ink.text;
+        over := TouchArea {
+            enabled: root.live;
+            mouse-cursor: root.live ? MouseCursor.pointer : MouseCursor.default;
+            changed has-hover => { root.hovered = self.has-hover; }
+            clicked => { root.chosen(); }
+        }
+    }
+    if root.line.reading != "": Text {
+        text: root.line.reading;
+        wrap: word-wrap;
+        font-size: 15px;
+        color: Ink.soft;
+    }
+    if root.line.meaning != "": Text {
+        text: root.line.meaning;
+        wrap: word-wrap;
+        font-size: 15px;
+        color: Ink.soft;
+    }
+}
+
+component LyricFoot inherits VerticalLayout {
+    spacing: 14px;
+    padding-top: 22px;
+    padding-bottom: 26px;
+    if Lyrics.may-romanize: Rectangle {
+        height: 38px;
+        Words { x: 0; width: parent.width - 60px; text: "Show romanization"; font-size: 14px; color: Ink.soft; }
+        Switch { x: parent.width - self.width; on: Lyrics.romanized; }
+        Touch { name: "Show romanization"; chosen => { Press.flag("romanize", !Lyrics.romanized); } }
+    }
+    if Lyrics.may-translate: Rectangle {
+        height: 38px;
+        Words { x: 0; width: parent.width - 60px; text: "Show translation"; font-size: 14px; color: Ink.soft; }
+        Switch { x: parent.width - self.width; on: Lyrics.translated; }
+        Touch { name: "Show translation"; chosen => { Press.flag("translate", !Lyrics.translated); } }
+    }
+    if Lyrics.status != "": Text { text: Lyrics.status; wrap: word-wrap; font-size: 13px; color: Ink.soft; }
+    if Lyrics.synced && Lyrics.state == 1: HorizontalLayout {
+        spacing: 8px;
+        Words { text: Lyrics.nudge; font-size: 13.5px; color: Ink.soft; horizontal-stretch: 1; }
+        Pill { height: 32px; quiet: true; text: "-0.5 s"; hint: "Show lyrics earlier  ["; clicked => { Lyrics.nudged(-1); } }
+        Pill { height: 32px; quiet: true; text: "+0.5 s"; hint: "Show lyrics later  ]"; clicked => { Lyrics.nudged(1); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        find := Field {
+            horizontal-stretch: 1;
+            icon: Icon.magnifying-glass;
+            placeholder: "Artist and song";
+            text <=> Lyrics.query;
+            edited(text) => { Press.act("lyrics-query", text); }
+            accepted => { Press.act("find-lyrics", ""); }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Pill { height: 38px; text: Lyrics.searching ? "Looking" : "Find"; enabled: !Lyrics.searching; clicked => { Press.act("find-lyrics", ""); } }
+        }
+    }
+    if Lyrics.source != "": Text { text: Lyrics.source; wrap: word-wrap; font-size: 12.5px; color: Ink.faint; }
+}
+
+component LyricsView inherits Rectangle {
+    property <bool> follow: true;
+    property <length> want: 0px;
+    property <int> turn: Lyrics.turn;
+    changed turn => {
+        root.follow = true;
+        list.offset = 0px;
+    }
+    function aim(at: length, tall: length) {
+        root.want = max(0px, min(at + tall / 2 - root.height * 0.38, max(0px, list.content - list.height)));
+        if (root.follow) { list.offset = -root.want; }
+    }
+    if Lyrics.state == 0: VerticalLayout {
+        alignment: start;
+        spacing: 20px;
+        padding-top: 12px;
+        for share in [0.7, 0.9, 0.55, 0.8, 0.65, 0.4]: HorizontalLayout {
+            alignment: start;
+            Rectangle { width: root.width * share; height: 20px; border-radius: 6px; background: Ink.hollow; }
+        }
+    }
+    if Lyrics.state == 2: VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        padding-top: 60px;
+        Glyph { text: Icon.subtitles; font-size: 42px; color: Ink.faint; }
+        Words { text: "No lyrics for this song"; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+        Words { text: "Copy them from anywhere, then paste them here."; font-size: 14px; color: Ink.soft; horizontal-alignment: center; }
+        HorizontalLayout { alignment: center; padding-top: 10px; Pill { primary: true; icon: Icon.clipboard-text; text: "Paste lyrics"; clicked => { Lyrics.paste(); } } }
+        LyricFoot { }
+    }
+    if Lyrics.state == 3: VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        padding-top: 60px;
+        Glyph { text: Icon.warning-circle; font-size: 42px; color: Ink.faint; }
+        Words { text: "Lyrics did not load"; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+        Words { text: "Check your connection."; font-size: 14px; color: Ink.soft; horizontal-alignment: center; }
+        HorizontalLayout { alignment: center; padding-top: 10px; Pill { icon: Icon.arrow-clockwise; text: "Try again"; clicked => { Press.act("retry-lyrics", ""); } } }
+    }
+    list := Scroller {
+        visible: Lyrics.state == 1;
+        content: words.preferred-height;
+        glide: root.follow;
+        turned => { if (Lyrics.synced && !Lyrics.tapping) { root.follow = false; } }
+        words := VerticalLayout {
+            width: list.width - 18px;
+            alignment: start;
+            padding-top: 4px;
+            if Lyrics.tapping: VerticalLayout {
+                spacing: 14px;
+                padding-bottom: 18px;
+                Text { text: "Press Space the moment each line starts. Backspace takes the last one back."; wrap: word-wrap; font-size: 14px; color: Ink.soft; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Pill { primary: true; icon: Icon.music-note; text: "Now"; clicked => { Press.act("tap", ""); } }
+                    Pill { text: "Stop"; clicked => { Press.act("stop-tapping", ""); } }
+                    Words { text: (Lyrics.tapped + 1) + " of " + Lyrics.tap-count; font-size: 13.5px; color: Ink.soft; }
+                }
+            }
+            if !Lyrics.synced && !Lyrics.tapping: HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                padding-bottom: 18px;
+                Pill { primary: true; icon: Icon.timer; text: "Time them"; hint: "Tap along once and these lyrics follow the song from then on"; clicked => { Press.act("start-tapping", ""); } }
+                Pill { icon: Icon.clipboard-text; text: "Paste lyrics"; clicked => { Lyrics.paste(); } }
+            }
+            for line[at] in Lyrics.lines: LyricRow {
+                line: line;
+                live: Lyrics.synced || Lyrics.tapping;
+                lit: Lyrics.tapping ? at == Lyrics.tapped : at == Lyrics.current;
+                sung: at < (Lyrics.tapping ? Lyrics.tapped : Lyrics.current);
+                chosen => {
+                    root.follow = true;
+                    Lyrics.seek(line.at);
+                }
+                placed(y, tall) => { root.aim(y, tall); }
+            }
+            LyricFoot { }
+        }
+    }
+    if !root.follow && Lyrics.synced && Lyrics.state == 1 && !Lyrics.tapping: Pill {
+        x: (root.width - self.width) / 2;
+        y: root.height - 52px;
+        primary: true;
+        icon: Icon.caret-down;
+        text: "Follow lyrics";
+        clicked => {
+            root.follow = true;
+            list.offset = -root.want;
+        }
+    }
+}
+
+export component StageView inherits Rectangle {
+    in property <length> foot;
+    property <length> tall: root.height - root.foot;
+    property <bool> lyrics: Shell.page == "lyrics";
+    property <length> card: clamp(root.width * 0.4, 380px, 620px);
+    property <length> stage: root.width - root.card - 24px;
+    property <length> side: round(clamp(min(root.stage - 120px, root.tall - 250px), 160px, 520px) / 2px) * 2px;
+    Rectangle { background: @linear-gradient(150deg, Stage.glow.with-alpha(Ink.painted ? 0.62 : 1) 0%, Ink.base.with-alpha(Ink.painted ? 0.7 : 1) 72%); }
+    TouchArea { }
+    IconButton {
+        x: 22px;
+        y: 18px;
+        icon: Icon.caret-down;
+        symbol: 21px;
+        hint: "Collapse (Esc)";
+        clicked => { Press.act("expand", ""); }
+    }
+    if Stage.bands-shown: Rectangle {
+        x: 40px;
+        y: root.tall - 150px;
+        width: root.stage - 60px;
+        height: 140px;
+        for level[at] in Stage.bands: Rectangle {
+            property <length> pitch: parent.width / Stage.bands.length;
+            x: at * self.pitch + self.pitch * 0.28;
+            y: parent.height - self.height;
+            width: self.pitch * 0.44;
+            height: max(3px, parent.height * level);
+            border-radius: 2px;
+            background: Ink.accent.with-alpha(0.3);
+        }
+    }
+    shade := Rectangle {
+        x: (root.stage - self.width) / 2 + 8px;
+        y: max(64px, (root.tall - root.side - 110px) / 2);
+        width: root.side;
+        height: root.side;
+        border-radius: 18px;
+        drop-shadow-blur: 44px;
+        drop-shadow-offset-y: 18px;
+        drop-shadow-color: #00000078;
+        background: Ink.sheet;
+    }
+    Cover {
+        x: shade.x;
+        y: shade.y;
+        width: root.side;
+        height: root.side;
+        corner: 18px;
+        url: Now.cover;
+    }
+    VerticalLayout {
+        x: max(30px, shade.x - 60px);
+        y: shade.y + root.side + 24px;
+        width: root.stage - 2 * self.x + 16px;
+        alignment: start;
+        spacing: 4px;
+        Text {
+            text: Now.title;
+            font-size: self.text.character-count > 30 ? 25px : 32px;
+            font-weight: 600;
+            letter-spacing: -0.4px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+            color: Ink.text;
+        }
+        Words {
+            text: Now.credit;
+            font-size: 16px;
+            horizontal-alignment: center;
+            color: who.has-hover ? Ink.text : Ink.soft;
+            who := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Now.credit-menu(self.absolute-position.x + self.width / 2 - 130px, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+    Rectangle {
+        x: root.width - root.card - 20px;
+        y: 20px;
+        width: root.card;
+        height: root.tall - 32px;
+        border-radius: 18px;
+        background: Ink.painted ? #00000052 : #0000003a;
+        clip: true;
+        HorizontalLayout {
+            x: 20px;
+            y: 18px;
+            height: 34px;
+            spacing: 6px;
+            alignment: start;
+            Chip { text: "Lyrics"; active: root.lyrics; clicked => { Press.flag("lyrics-open", true); } }
+            Chip { text: "Up next"; active: !root.lyrics; clicked => { Press.flag("lyrics-open", false); } }
+        }
+        if root.lyrics: LyricsView {
+            x: 24px;
+            y: 66px;
+            width: parent.width - 34px;
+            height: parent.height - 74px;
+        }
+        if !root.lyrics: QueueList {
+            x: 8px;
+            y: 62px;
+            width: parent.width - 16px;
+            height: parent.height - 70px;
+        }
+    }
+}

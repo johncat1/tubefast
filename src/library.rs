@@ -9,7 +9,6 @@ use std::ops::Deref;
 pub const SIDEBAR_WIDTH_DEFAULT: f32 = 244.0;
 pub const SIDEBAR_WIDTH_MIN: f32 = 200.0;
 pub const SIDEBAR_WIDTH_MAX: f32 = 360.0;
-pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.0;
 pub const FOLDER_COLORS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

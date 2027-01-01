@@ -2,7 +2,7 @@
 
 A fork of Tubefast, shown to users as Drift. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `drift-arm64.exe` is the main program; the same file is also published as `tubefast-arm64.exe`, which older installs look for.
 
-YouTube Music desktop client in Rust + egui (eframe 0.33, glow). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.90, edition 2024.
+YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.95, edition 2024.
 
 ## Commands
 
@@ -16,19 +16,28 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test   #
 
 ## Where to look
 
-Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep for the function you need. Do not read them whole.
+Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. Do not read them whole.
+
+`cargo build --features demo` opens the window with made-up songs and covers: `DRIFT_PAGE` is home, list, search, library, liked, settings, plugins, stats, now or lyrics, `DRIFT_STYLE` 0 to 3, `DRIFT_SIZE` like 2304x1536 and `DRIFT_SCALE` like 1.5. Adding `slint/live-preview` with `SLINT_LIVE_PREVIEW=1` reads `ui/` when it starts, so changes to the drawing need no new build.
 
 | File | Owns |
 |---|---|
 | `src/app.rs` | `App` state, `Saved` (persisted), `Action` enum, `apply()` handles every action, `Event` from background threads, queue, shuffle, repeat |
-| `src/ui.rs` | All drawing. `draw()` returns `Vec<Action>`, never mutates state. Colors and sizes are consts at the top |
+| `ui/*.slint` | All drawing. `theme.slint` has the colours, sizes and timings, `parts.slint` the shared controls, `main.slint` the window |
+| `src/window.rs` | The window: event loop, `tick()`, keys, scale, saved place, and the rest and wake steps of a hidden window |
+| `src/screen/` | Fills the `.slint` globals from `App` (`mod.rs`, `lines.rs`, `shelf.rs`, `side.rs`, `singing.rs`, `stats.rs`, `dialogs.rs`, `menus.rs`) and turns presses into `Action`s (`wire.rs`). `prefs.rs` lists every row of Settings and Plugins. `strip.rs` keeps only the rows in view |
+| `src/keep.rs` | `app.ron`, the save file, in the format older builds read |
+| `src/lettering.rs` | Text and shapes for the floating windows, which are painted in memory with `egui` and made only when one is shown |
+| `src/telemetry.rs` | Memory and processor use once a minute, written only to `performance.csv` on this computer |
+| `src/demo.rs` | The made-up library behind `--features demo` |
+| `vendor/softbuffer` | Puts the picture on the window. Changed so the memory behind it can be handed back (`hand_back`) and held still while a hidden window wakes (`hold`) |
 | `src/ytm.rs` | YouTube API client, parsing, streams, lyrics (lrclib.net) |
 | `clients.json` | YouTube client name/version/UA. Installed copies read it live from `master`, so a bad value breaks everyone. Run `--selftest` after changing it |
 | `src/player.rs`, `src/opus.rs` | Download, decode, audio output |
 | `src/meter.rs` | Data counter. Build every `ureq` agent with `meter::agent()` so its traffic is counted |
 | `src/cache.rs` | Covers and lyrics on disk (size-limited), the public Home, and `private/` with the library and personal Home, tied to one account and wiped on sign-out |
 | `src/songs.rs` | Played songs kept on disk: one labelled file per song, renamed into place only when whole, best quality wins, least recently played goes first, pinned songs last and in pin order (`src/pins.rs`) |
-| `src/plugins.rs` | `Plugins` settings, frugal switch. The page is `plugins_page` in `ui.rs`, applied by `App::tune_with` |
+| `src/plugins.rs` | `Plugins` settings, frugal switch. The page is in `src/screen/prefs.rs`, applied by `App::tune_with` |
 | `src/network.rs` | Which network Windows is on and whether it is metered, told once per change. `Plugins::follow` decides when Data Saver flips |
 | `src/pins.rs` | Pinned lists and the one background worker that saves them: one song at a time, daily limit, long rests after a refusal. Keep it polite: never add parallel downloads, new identities or quick retries |
 | `src/diary.rs` | Play counts and listening time, kept only in `diary.json` on this computer. Feeds the stats page and the replays kept offline |
@@ -37,10 +46,10 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
 | `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
-| `src/scene.rs` | The painted backgrounds: loads one picture at a time off the UI thread, moves its small sprites, drops it while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `ui.rs` sets the order shown |
+| `src/scene.rs`, `src/screen/scenery.rs` | The painted backgrounds: one small picture, decoded off the UI thread at half the window size, with one or two small sprites that move. Dropped while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `look.rs` sets the order shown |
 | `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |
 | `src/captions.rs`, `src/stage.rs`, `src/sign.rs` | Floating lyrics: cues, placement and the window loop; the glass card and its springs; the neon sign (English letters only, other alphabets use the glass card). `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
-| `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on; Linux and macOS keep the older overlay in `ui.rs` |
+| `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on. Windows only |
 | `src/hotkeys.rs` | Global hotkeys and their key combos |
 | `src/media.rs` | Media keys, Windows overlay, macOS Now Playing, Linux MPRIS |
 | `src/update.rs` | Updater: checksum-verified download, swap exe, restart with `--updated` |
@@ -48,8 +57,8 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 
 ## How a feature is wired
 
-1. UI: draw it in `ui.rs` in the style of existing custom controls (`icon_button`, `label`, `fit`, `paragraph`, consts like `ACCENT`, `FLOATING`). Do not use stock egui widgets.
-2. Interaction: push a new `Action` variant; handle it in `App::apply`.
+1. UI: draw it in `ui/` with the parts in `parts.slint` and the values in `theme.slint`. Do not use Slint's std widgets, except `AboutSlint`, which its licence asks for.
+2. Interaction: call a callback of the right global, answer it in `src/screen/wire.rs` with an `Action` variant, and handle that in `App::apply`. Anything new to show goes in the `refresh` of its `src/screen` file.
 3. Slow work (network, disk, decoding): `self.background(|yt| Some(Event::...))`, then handle the `Event`. Never block the UI thread.
 4. Persisted setting: add a field to `Saved` and to its `Default` impl. `#[serde(default)]` keeps old saves loading.
 5. Tests live in a `mod tests` at the bottom of the same file. Add one small test for parsing or logic.
@@ -58,6 +67,8 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 
 - No code comments. Intent goes in names.
 - Changes to Saved must stay readable by older builds: only add fields with defaults, never rename a field or change its type, because a downgrade has an older build read the newer save.
+- A cover is drawn without resizing, so ask for it in the exact size shown (`Covers.picture`). Anything that moves must stop while the window is hidden.
+- Requests for songs (`player_request`, `audio_request`) never carry the sign-in.
 - No new dependency without a strong reason. Memory and startup time are features.
 - `rustfmt.toml` sets `max_width = 140`.
 - `master` is protected. Work on a branch, open a PR, PRs are squashed. Commit and PR titles are one plain user-facing sentence, e.g. "Loud songs no longer crackle".

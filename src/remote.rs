@@ -60,7 +60,7 @@ impl Remote {
         if window.is_none() {
             guard::contained(Part::Abyss, || panic!("the window Abyss talks to could not be opened"));
         }
-        let file = eframe::storage_dir(crate::app_id()).map(|folder| folder.join(STATUS_FILE));
+        let file = crate::keep::folder(crate::app_id()).map(|folder| folder.join(STATUS_FILE));
         Self {
             writer: file.map(Writer::start),
             shown: None,

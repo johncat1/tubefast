@@ -52,7 +52,7 @@ pub struct Songs {
 
 impl Songs {
     pub fn open<'a>(limit: u32, pinned: impl Iterator<Item = &'a str>) -> Option<Arc<Self>> {
-        let folder = eframe::storage_dir(crate::app_id())?.join(crate::cache::FOLDER).join(FOLDER);
+        let folder = crate::keep::folder(crate::app_id())?.join(crate::cache::FOLDER).join(FOLDER);
         let songs = Arc::new(Self::in_folder(folder, u64::from(limit) * MEGABYTE));
         songs.pin(pinned);
         Some(songs)

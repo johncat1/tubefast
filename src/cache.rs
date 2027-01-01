@@ -253,7 +253,7 @@ pub fn write_atomically(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Res
 impl Store {
     pub fn open() -> Option<Arc<Self>> {
         Some(Arc::new(Self::in_folder(
-            &eframe::storage_dir(crate::app_id())?.join(FOLDER),
+            &crate::keep::folder(crate::app_id())?.join(FOLDER),
             ART_LIMIT_BYTES,
         )))
     }

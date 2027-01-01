@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufReader, Read};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1/";
@@ -320,6 +321,7 @@ impl Clients {
 pub struct Client {
     pub agent: ureq::Agent,
     visitor: Mutex<String>,
+    guest: AtomicBool,
     session: Mutex<Option<String>>,
     page: Mutex<String>,
     expired: Mutex<Option<String>>,
@@ -339,6 +341,7 @@ impl Client {
         Self {
             agent,
             visitor: Mutex::new(visitor),
+            guest: AtomicBool::new(true),
             session: Mutex::new(None),
             page: Mutex::default(),
             expired: Mutex::new(None),
@@ -372,6 +375,20 @@ impl Client {
 
     pub fn player_agent(&self) -> String {
         self.clients.lock().unwrap().player.user_agent.clone()
+    }
+
+    pub fn play_as_guest(&self, apart: bool) {
+        self.guest.store(apart, Relaxed);
+    }
+
+    fn keep_visitor(&self, visitor: &str, signed: bool) {
+        if signed && self.guest.load(Relaxed) {
+            return;
+        }
+        let mut known = self.visitor.lock().unwrap();
+        if known.is_empty() {
+            visitor.clone_into(&mut known);
+        }
     }
 
     pub fn visitor(&self) -> String {
@@ -916,17 +933,27 @@ impl Client {
     }
 
     pub fn audio_bytes(&self, stream: &Stream, from: u64, to: u64) -> Result<Vec<u8>, Refused> {
-        let request = self.agent.get(&format!("{}&range={from}-{to}", stream.url));
-        let response = request
-            .set("User-Agent", &self.player_agent())
-            .call()
-            .map_err(|error| match error {
-                ureq::Error::Status(..) => refused(&describe(error)),
-                ureq::Error::Transport(_) => Refused::Offline,
-            })?;
+        let response = self.audio_request(stream, from, to).call().map_err(|error| match error {
+            ureq::Error::Status(..) => refused(&describe(error)),
+            ureq::Error::Transport(_) => Refused::Offline,
+        })?;
         let mut bytes = Vec::new();
         let read = response.into_reader().take(to - from + 1).read_to_end(&mut bytes);
         read.map(|_| bytes).map_err(|_| Refused::Offline)
+    }
+
+    fn audio_request(&self, stream: &Stream, from: u64, to: u64) -> ureq::Request {
+        let request = self.agent.get(&format!("{}&range={from}-{to}", stream.url));
+        request.set("User-Agent", &self.player_agent())
+    }
+
+    fn player_request(&self, visitor: &str, id: &str, version: &str, user_agent: &str) -> ureq::Request {
+        self.agent
+            .post(PLAYER_API)
+            .set("User-Agent", user_agent)
+            .set("X-YouTube-Client-Name", id)
+            .set("X-YouTube-Client-Version", version)
+            .set("X-Goog-Visitor-Id", visitor)
     }
 
     fn player(&self, video_id: &str, current: &impl Fn() -> bool) -> Result<Option<Value>, String> {
@@ -950,13 +977,7 @@ impl Client {
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        let request = self
-            .agent
-            .post(PLAYER_API)
-            .set("User-Agent", &user_agent)
-            .set("X-YouTube-Client-Name", &id)
-            .set("X-YouTube-Client-Version", &version)
-            .set("X-Goog-Visitor-Id", &visitor);
+        let request = self.player_request(&visitor, &id, &version, &user_agent);
         match request.send_json(body) {
             Ok(response) if current() => {
                 let response = read(response)?;
@@ -1039,10 +1060,7 @@ impl Client {
             self.judge_unauthorized("", Signal::Accepted);
         }
         if let Some(visitor) = response["responseContext"]["visitorData"].as_str() {
-            let mut known = self.visitor.lock().unwrap();
-            if known.is_empty() {
-                *known = visitor.to_owned();
-            }
+            self.keep_visitor(visitor, cookie.is_some());
         }
         Ok(response)
     }
@@ -2550,6 +2568,45 @@ mod tests {
         assert!(both.opus && both.fallback.is_some_and(|aac| aac.len == 10));
         let neither = audio(&response(vec![format(OPUS_ITAG, None), format(AAC_ITAG, None)]), Saving::Off).unwrap();
         assert!(neither.opus && neither.fallback.is_some());
+    }
+
+    #[test]
+    fn a_signed_in_session_never_reaches_a_stream_request() {
+        let client = Client::new("guest".to_owned());
+        client.set_session(Some("SAPISID=secret; SID=secret; LOGIN_INFO=secret".to_owned()));
+        assert!(client.signed_in());
+        let stream = Stream {
+            url: "https://example.com/audio?id=1".to_owned(),
+            itag: 251,
+            len: 1,
+            usual_len: 1,
+            duration_ms: 1,
+            opus: true,
+            gain: 1.0,
+            visitor: String::new(),
+            fallback: None,
+        };
+        let asked = client.player_request(&client.visitor(), "101", "1.0", "agent");
+        for request in [asked, client.audio_request(&stream, 0, 1000)] {
+            for name in ["Cookie", "Authorization", "X-Origin", "X-Goog-AuthUser"] {
+                assert_eq!(request.header(name), None, "{name}");
+            }
+            assert!(!format!("{request:?}").contains("secret"));
+        }
+    }
+
+    #[test]
+    fn a_visitor_number_from_a_signed_in_answer_is_not_used_for_playback() {
+        let client = Client::new(String::new());
+        client.keep_visitor("account", true);
+        assert_eq!(client.visitor(), "");
+        client.keep_visitor("guest", false);
+        client.keep_visitor("later", false);
+        assert_eq!(client.visitor(), "guest");
+        client.retire_visitor("guest");
+        client.play_as_guest(false);
+        client.keep_visitor("shared", true);
+        assert_eq!(client.visitor(), "shared");
     }
 
     #[test]
