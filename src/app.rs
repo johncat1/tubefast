@@ -2076,7 +2076,7 @@ impl App {
                     }
                     if asked && !self.updating {
                         self.offer(
-                            format!("Downloading {}. Drift restarts by itself.", update::title(&version)),
+                            format!("Downloading {}. Nightboat restarts by itself.", update::title(&version)),
                             None,
                             UPDATE_NOTICE_TIME,
                         );
@@ -2830,7 +2830,7 @@ impl App {
                 }
                 if disliked {
                     let text = if self.saved.plugins.skip_disliked {
-                        "Disliked. Drift will skip this song"
+                        "Disliked. Nightboat will skip this song"
                     } else {
                         "Disliked"
                     };
@@ -3083,7 +3083,7 @@ impl App {
                 match update::plan() {
                     Plan::InPlace => {
                         self.offer(
-                            format!("Downloading {}. Drift restarts by itself.", update::title(&version)),
+                            format!("Downloading {}. Nightboat restarts by itself.", update::title(&version)),
                             None,
                             UPDATE_NOTICE_TIME,
                         );
@@ -3140,7 +3140,7 @@ impl App {
                     self.update = None;
                 }
                 if leaving {
-                    self.go_back("Going back to normal Drift", update::leave_moonlight);
+                    self.go_back("Going back to normal Nightboat", update::leave_moonlight);
                 }
             }
             Action::StayOnBeta => self.saved.beta_stay = true,
@@ -4147,7 +4147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hotspot_found_while_drift_opens_turns_data_saver_on_without_freezing() {
+    fn a_hotspot_found_while_nightboat_opens_turns_data_saver_on_without_freezing() {
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
             let mut app = App::offline(Saved::default(), None);

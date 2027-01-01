@@ -70,7 +70,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[global_allocator]
 static ALLOCATOR: memory::ReturnsLargeBlocks = memory::ReturnsLargeBlocks;
 
-pub const APP_NAME: &str = "Drift";
+pub const APP_NAME: &str = "Nightboat";
 pub const VERSION: &str = env!("TUBEFAST_VERSION");
 const APP_ID: &str = "tubefast";
 const CRASH_LOG: &str = "crash.log";

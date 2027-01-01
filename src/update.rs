@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub const UPDATED_FLAG: &str = "--updated";
 pub const RESUME_FLAG: &str = "--resume";
-const HOMES: [&str; 2] = ["https://github.com/johncat1/drift", "https://github.com/johncat1/tubefast"];
+const HOMES: [&str; 2] = ["https://github.com/johncat1/nightboat", "https://github.com/johncat1/tubefast"];
 static HOME: AtomicUsize = AtomicUsize::new(HOMES.len() - 1);
 const BETA_TAG: &str = "beta";
 const BETA_MANIFEST: &str = "version.txt";
@@ -22,9 +22,9 @@ const UNREADABLE_STATE_PREFIX: &str = "unreadable-state-";
 const FILES_NOT_BACKED_UP: [&str; 2] = ["crash.log", "session.lock"];
 const FOLDERS_NOT_BACKED_UP: [&str; 2] = ["signin-profile", crate::cache::FOLDER];
 const PROGRAM: &str = if cfg!(target_arch = "aarch64") {
-    "drift-arm64.exe"
+    "nightboat-arm64.exe"
 } else {
-    "tubefast.exe"
+    "nightboat-x64.exe"
 };
 const LINUX_PROGRAM: &str = "tubefast-linux-x64";
 const LINUX_APPIMAGE: &str = "Tubefast-x86_64.AppImage";
@@ -202,7 +202,7 @@ fn ours_beside(program: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let ours = |path: &PathBuf| {
         let part = |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().to_lowercase()).unwrap_or_default();
         let (name, extension) = (part(path.file_stem()), part(path.extension()));
-        ["drift", "tubefast"].iter().any(|start| name.starts_with(start)) && extensions.contains(&extension.as_str())
+        ["nightboat", "drift", "tubefast"].iter().any(|start| name.starts_with(start)) && extensions.contains(&extension.as_str())
     };
     files.map(|file| file.path()).filter(|path| path.is_file() && ours(path)).collect()
 }
@@ -641,7 +641,7 @@ mod tests {
     fn a_download_that_stumbles_is_tried_again_and_says_plainly_when_it_gives_up() {
         let folder = scratch_storage("retries");
         std::fs::create_dir_all(&folder).unwrap();
-        let (fresh, agent) = (folder.join("Drift.new"), ureq::agent());
+        let (fresh, agent) = (folder.join("Nightboat.new"), ureq::agent());
         let soon = [Duration::from_millis(5); 3];
         download(&agent, &serve_after(3, sha256(NEW_PROGRAM), true), PROGRAM, &fresh, &soon).unwrap();
         assert_eq!(std::fs::read(&fresh).unwrap(), NEW_PROGRAM);
@@ -657,7 +657,7 @@ mod tests {
     fn a_program_that_is_running_can_be_updated_twice_without_closing() {
         let folder = std::env::temp_dir().join(format!("tubefast-running-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let (program, fresh) = (folder.join("Drift.exe"), folder.join("Drift.new"));
+        let (program, fresh) = (folder.join("Nightboat.exe"), folder.join("Nightboat.new"));
         let system = std::env::var("SystemRoot").unwrap();
         std::fs::copy(Path::new(&system).join("System32").join("ping.exe"), &program).unwrap();
         let mut running = Command::new(&program).args(["-n", "30", "127.0.0.1"]).spawn().unwrap();
@@ -677,8 +677,8 @@ mod tests {
     fn a_program_renamed_while_open_is_found_and_updated_under_its_new_name() {
         let folder = scratch_storage("renamed");
         std::fs::create_dir_all(&folder).unwrap();
-        let (started_as, called_now) = (folder.join("drift-arm64.exe"), folder.join("Drift.exe"));
-        let fresh = folder.join("Drift.new");
+        let (started_as, called_now) = (folder.join("drift-arm64.exe"), folder.join("Nightboat.exe"));
+        let fresh = folder.join("Nightboat.new");
         std::fs::write(&started_as, "first").unwrap();
         std::fs::write(folder.join("Abyss.exe"), "another app").unwrap();
         assert_eq!(as_named_now(started_as.clone()), started_as);

@@ -21,7 +21,7 @@ pub fn moving(moving: bool) {
 }
 
 #[cfg(windows)]
-pub use native::watch;
+pub use native::{fullscreen, watch};
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,6 +175,12 @@ mod native {
         let known = unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor) } != 0;
         let screen = area_of(monitor.rcMonitor);
         known && area.left <= screen.left && area.top <= screen.top && area.right >= screen.right && area.bottom >= screen.bottom
+    }
+
+    pub fn fullscreen(window: isize) -> bool {
+        let window = window as HWND;
+        let maximized = unsafe { IsZoomed(window) } != 0;
+        !maximized && !cloaked(window) && drawn_area(window).is_some_and(|area| fills_its_screen(window, area))
     }
 
     fn solid_area(window: HWND) -> Option<Area> {

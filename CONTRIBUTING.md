@@ -1,4 +1,4 @@
-# Helping with Drift
+# Helping with Nightboat
 
 Bug reports and fixes are welcome. For a new feature or a change to the look, open an issue first.
 
@@ -22,4 +22,4 @@ cargo test
 
 ## When YouTube breaks something
 
-`Drift.exe --selftest` says which step fails. The usual fix is a new value in `clients.json`. Drift reads that file from [Tubefast](https://github.com/yigitbozyaka/tubefast), so a fix there reaches Drift as well.
+`Nightboat.exe --selftest` says which step fails. The usual fix is a new value in `clients.json`. Nightboat reads that file from [Tubefast](https://github.com/yigitbozyaka/tubefast), so a fix there reaches Nightboat as well.

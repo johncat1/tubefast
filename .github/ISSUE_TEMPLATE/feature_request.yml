@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something Drift should do
+description: Suggest something Nightboat should do
 labels: [enhancement]
 body:
   - type: textarea

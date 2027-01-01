@@ -14,7 +14,7 @@ if ($State -eq "minimized") { [Native.Window]::ShowWindow($window, 6) | Out-Null
 if ($State -eq "covered") {
   $cover = Start-Process pwsh -ArgumentList "-NoProfile", "-File", "$PSScriptRoot/cover.ps1" -PassThru -NoNewWindow
   Start-Sleep 8
-  "COVER runs: $(-not $cover.HasExited), Drift is in front: $([Native.Window]::GetForegroundWindow() -eq $window)"
+  "COVER runs: $(-not $cover.HasExited), Nightboat is in front: $([Native.Window]::GetForegroundWindow() -eq $window)"
 }
 if ($State -ne "open") { Start-Sleep 20 }
 $app.Refresh()

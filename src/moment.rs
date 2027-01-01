@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn the_newest_place_in_the_song_comes_back() {
-        let folder = std::env::temp_dir().join(format!("drift-moment-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("nightboat-moment-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(FILE);
         Moment::of(&listening(90_000), 1_000).write(&file);

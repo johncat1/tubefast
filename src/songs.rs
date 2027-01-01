@@ -513,7 +513,7 @@ impl symphonia::core::io::MediaSource for Recording {
 
 #[cfg(test)]
 pub fn folder_for_tests(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("drift-songs-{}-{name}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("nightboat-songs-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     folder
 }

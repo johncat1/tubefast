@@ -173,9 +173,7 @@ fn activity(item: &Item, cover: &str, headline: Headline, name: &str, started: u
         "state": line(item.credit()),
         "timestamps": { "start": started, "end": started + duration_ms },
     });
-    if let Some(name) = line(name) {
-        activity["name"] = json!(name);
-    }
+    activity["name"] = json!(line(name).unwrap_or_else(|| crate::APP_NAME.to_owned()));
     if cover.starts_with("https://") {
         activity["assets"] = json!({ "large_image": ytm::sized(cover, COVER_SIDE) });
     }
@@ -253,7 +251,7 @@ mod tests {
         let shown = activity(&lucky, cover, Headline::App, "", 1000, 248_000);
         assert_eq!(shown["type"], 2);
         assert_eq!(shown["status_display_type"], 0);
-        assert!(shown["name"].is_null());
+        assert_eq!(shown["name"], crate::APP_NAME);
         assert_eq!(activity(&lucky, cover, Headline::Artist, "", 0, 1)["status_display_type"], 1);
         assert_eq!(activity(&lucky, cover, Headline::Song, "", 0, 1)["status_display_type"], 2);
         assert_eq!(shown["details"], "Get Lucky");
@@ -286,8 +284,8 @@ mod tests {
             .map(|shown| (shown["status_display_type"].clone(), shown["name"].clone()))
             .collect();
         let expected = [
-            (json!(0), Value::Null),
-            (json!(1), Value::Null),
+            (json!(0), json!(crate::APP_NAME)),
+            (json!(1), json!(crate::APP_NAME)),
             (json!(0), json!("mine")),
             (json!(0), json!("m ")),
         ];

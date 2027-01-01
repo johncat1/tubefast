@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 description = "A calm, light YouTube Music player for Windows, with no browser engine."
-repository = "https://github.com/johncat1/drift"
+repository = "https://github.com/johncat1/nightboat"
 keywords = ["youtube-music", "music", "player", "slint", "desktop"]
 categories = ["multimedia::audio"]
 

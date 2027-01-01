@@ -1,8 +1,8 @@
-# Drift
+# Nightboat
 
-A fork of Tubefast, shown to users as Drift. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `drift-arm64.exe` is the main program; the same file is also published as `tubefast-arm64.exe`, which older installs look for.
+Nightboat was called Drift until January 2027 and started from Tubefast. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `nightboat-arm64.exe` is the main program. The same file is also published as `drift-arm64.exe`, which older installs look for. The `DriftRemote` window class and the `DRIFTS01` mark in saved songs stay too: Abyss and existing song files depend on them.
 
-YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/tubefast`, moving to `johncat1/drift`; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
+YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/tubefast`, moving to `johncat1/nightboat`; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
 
 ## Commands
 
@@ -18,7 +18,7 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test   #
 
 Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. Do not read them whole.
 
-`cargo build --features demo` opens the window with made-up songs and covers: `DRIFT_PAGE` is home, list, search, library, liked, settings, plugins, stats, now or lyrics, `DRIFT_STYLE` 0 to 3, `DRIFT_SIZE` like 2304x1536 and `DRIFT_SCALE` like 1.5. Adding `slint/live-preview` with `SLINT_LIVE_PREVIEW=1` reads `ui/` when it starts, so changes to the drawing need no new build.
+`cargo build --features demo` opens the window with made-up songs and covers: `NIGHTBOAT_PAGE` is home, list, search, library, liked, settings, plugins, stats, now or lyrics, `NIGHTBOAT_STYLE` 0 to 3, `NIGHTBOAT_SIZE` like 2304x1536 and `NIGHTBOAT_SCALE` like 1.5. Adding `slint/live-preview` with `SLINT_LIVE_PREVIEW=1` reads `ui/` when it starts, so changes to the drawing need no new build.
 
 | File | Owns |
 |---|---|
@@ -43,8 +43,8 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/diary.rs` | Play counts and listening time, kept only in `diary.json` on this computer. Feeds the stats page and the replays kept offline |
 | `src/eq.rs` | Ten-band equalizer: presets, one tune per output device, and filters that glide to a new setting so nothing clicks |
 | `src/effects.rs` | Slowed + reverb, reverb, auto sound, rain, ducking and spectrum, wrapped around the player output |
-| `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
-| `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
+| `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the watcher for fullscreen games; `now-playing.json` and the `DriftRemote` window used by Abyss |
+| `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Nightboat or the screen is off |
 | `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
 | `sky/` | The moving backgrounds, drawn at half size and widened as they are shown: ribbons, rain, water, music bars. Its own crate so it is built for speed |
 | `src/scene.rs`, `src/screen/scenery.rs` | Which background a style has, and its clock: 20 steps a second while music plays and the window can be seen, otherwise nothing. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `look.rs` sets the order shown |

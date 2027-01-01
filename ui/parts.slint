@@ -121,6 +121,7 @@ export component IconButton inherits Rectangle {
     in property <color> ink: root.active ? Ink.accent : Ink.soft;
     callback clicked();
     callback context(length, length);
+    out property <bool> lit: touch.lit;
     width: 38px;
     height: 38px;
     border-radius: self.height / 2;

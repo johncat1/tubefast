@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_status_is_written_away_from_the_window_and_removed_at_the_end() {
-        let file = std::env::temp_dir().join(format!("drift-writer-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("nightboat-writer-{}.json", std::process::id()));
         let writer = Writer::start(file.clone());
         for title in ["one", "two", "three"] {
             writer.write(Status {
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_status_names_the_song_and_is_replaced_whole() {
-        let file = std::env::temp_dir().join(format!("drift-remote-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("nightboat-remote-{}.json", std::process::id()));
         let item = Item {
             title: "Slow \"Tide\"".into(),
             subtitle: "Paper Lanterns".into(),

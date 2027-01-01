@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn what_is_kept_is_read_back_and_half_written_files_never_replace_it() {
-        let folder = std::env::temp_dir().join(format!("drift-shelf-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("nightboat-shelf-{}", std::process::id()));
         let file = folder.join(FILE);
         let mut shelf = Shelf::at(file.clone());
         shelf.write(APP_KEY, &("a \"quoted\" name", 7));
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_library_written_by_the_earlier_window_still_opens() {
-        let file = std::env::temp_dir().join(format!("drift-earlier-{}.ron", std::process::id()));
+        let file = std::env::temp_dir().join(format!("nightboat-earlier-{}.ron", std::process::id()));
         std::fs::write(
             &file,
             "{\n    \"app\": \"(volume:0.25,shuffle:true)\",\n    \"window\": \"(maximized:false)\",\n}",

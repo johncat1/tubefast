@@ -108,13 +108,13 @@ fn part(title: &str, layout: Layout, items: Vec<Item>) -> Section {
 }
 
 pub fn window() -> Option<[u32; 2]> {
-    let size = std::env::var("DRIFT_SIZE").ok()?;
+    let size = std::env::var("NIGHTBOAT_SIZE").ok()?;
     let (width, height) = size.split_once('x')?;
     Some([width.parse().ok()?, height.parse().ok()?])
 }
 
 pub fn scale() -> Option<f32> {
-    std::env::var("DRIFT_SCALE").ok()?.parse().ok()
+    std::env::var("NIGHTBOAT_SCALE").ok()?.parse().ok()
 }
 
 pub fn furnish(app: &mut App) {
@@ -168,7 +168,10 @@ pub fn furnish(app: &mut App) {
         .collect();
     app.act_now(Action::Play(songs(0, 40), 3));
     app.act_now(Action::Style(
-        std::env::var("DRIFT_STYLE").ok().and_then(|style| style.parse().ok()).unwrap_or(0),
+        std::env::var("NIGHTBOAT_STYLE")
+            .ok()
+            .and_then(|style| style.parse().ok())
+            .unwrap_or(0),
     ));
     let pages = vec![
         (Route::Browse("VLdemo".to_owned()), list),
@@ -198,7 +201,7 @@ pub fn furnish(app: &mut App) {
             std::thread::sleep(Duration::from_millis(100));
         }
     });
-    match std::env::var("DRIFT_PAGE").unwrap_or_default().as_str() {
+    match std::env::var("NIGHTBOAT_PAGE").unwrap_or_default().as_str() {
         "list" => app.act_now(Action::Go(Route::Browse("VLdemo".to_owned()))),
         "search" => {
             app.query = "glass".to_owned();

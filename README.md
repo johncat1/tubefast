@@ -1,10 +1,10 @@
-<p align="center"><img src="assets/icon.png" alt="Drift" width="96" height="96"></p>
+<p align="center"><img src="assets/icon.png" alt="Nightboat" width="96" height="96"></p>
 
-<h1 align="center">Drift</h1>
+<h1 align="center">Nightboat</h1>
 
 <p align="center">A calm, light YouTube Music player for Windows.<br>No browser inside, so it stays out of the way of your games.</p>
 
-![Drift's Home in the Midnight style, with waves moving behind it](docs/home.png)
+![Nightboat's Home in the Midnight style, with waves moving behind it](docs/home.png)
 
 | | In use | Behind a fullscreen game | Minimized |
 |---|---|---|---|
@@ -39,20 +39,20 @@ Measured on 1 January 2027 on a Windows 11 ARM64 test machine, with made-up song
 
 ## Get it
 
-Download it from [Releases](https://github.com/johncat1/drift/releases):
+Download it from [Releases](https://github.com/johncat1/nightboat/releases):
 
-- **`drift-arm64.exe`** for Windows on ARM, such as a Surface Laptop 7
-- **`drift-x64.exe`** for Intel and AMD
+- **`nightboat-arm64.exe`** for Windows on ARM, such as a Surface Laptop 7
+- **`nightboat-x64.exe`** for Intel and AMD
 
-There is nothing to install. Put it in a folder of its own and open it. Drift isn't code signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. The SHA-256 of every download is in `SHA256SUMS.txt`, and Drift checks it before it updates itself.
+There is nothing to install. Put it in a folder of its own and open it. Nightboat isn't code signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. The SHA-256 of every download is in `SHA256SUMS.txt`, and Nightboat checks it before it updates itself.
 
 To try new things early, turn on **Moonlight builds** under Settings > Updates.
 
 ## Good to know
 
-- **Drift is unofficial.** It isn't made, endorsed or sponsored by YouTube or Google. YouTube's terms don't provide for other players, so use it at your own risk. If that worries you, stay signed out.
+- **Nightboat is unofficial.** It isn't made, endorsed or sponsored by YouTube or Google. YouTube's terms don't provide for other players, so use it at your own risk. If that worries you, stay signed out.
 - **It can break** when YouTube changes something.
-- **Your data** is in `%APPDATA%\tubefast\data`. The folder kept its old name so nobody loses their library. If Drift crashes, the reason is in `crash.log` there.
+- **Your data** is in `%APPDATA%\tubefast\data`. The folder kept its old name so nobody loses their library. If Nightboat crashes, the reason is in `crash.log` there.
 - **What it talks to:** YouTube, GitHub for updates and fixes, [lrclib.net](https://lrclib.net) for lyrics, DeepL if you turn on translation, and the Discord app on your computer if you turn that on.
 
 ## Build it yourself
@@ -65,6 +65,6 @@ cargo run --release
 
 ## Where it came from
 
-Drift started from [Tubefast](https://github.com/yigitbozyaka/tubefast) by Yiğit Bozyaka and its contributors, and still uses a good part of its code for talking to YouTube and playing songs. The window, the look and many of the features were made for Drift. Much of Drift's code was written with Claude.
+Nightboat started from [Tubefast](https://github.com/yigitbozyaka/tubefast) by Yiğit Bozyaka and its contributors, and still uses a good part of its code for talking to YouTube and playing songs. The window, the look and many of the features were made for Nightboat. Much of Nightboat's code was written with Claude.
 
 Both are under the [MIT licence](LICENSE). The window is made with [Slint](https://slint.dev), the icons are [Phosphor](https://phosphoricons.com) and the letters are Gabarito.

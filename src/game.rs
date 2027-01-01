@@ -13,10 +13,61 @@ const BLIP_GAP: Duration = Duration::from_millis(300);
 const HOLD: Duration = Duration::from_millis(2500);
 const OLDEST_ANCESTOR: usize = 8;
 
+const NEVER_GAMES: [&str; 42] = [
+    "explorer",
+    "applicationframehost",
+    "shellexperiencehost",
+    "searchhost",
+    "startmenuexperiencehost",
+    "lockapp",
+    "logonui",
+    "snippingtool",
+    "screenclippinghost",
+    "chrome",
+    "msedge",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "arc",
+    "zen",
+    "librewolf",
+    "vlc",
+    "mpv",
+    "mpc-hc",
+    "mpc-hc64",
+    "mpc-be64",
+    "potplayermini64",
+    "wmplayer",
+    "microsoft.media.player",
+    "video.ui",
+    "photos",
+    "powerpnt",
+    "obs64",
+    "discord",
+    "ms-teams",
+    "zoom",
+    "spotify",
+    "netflix",
+    "mstsc",
+    "code",
+    "windowsterminal",
+    "claude",
+    "abyss",
+    "tubefast",
+    "drift",
+];
+
 #[cfg_attr(not(windows), allow(dead_code))]
-fn is_game(program: &str) -> bool {
+fn is_game(program: &str, fullscreen: bool) -> bool {
     let name = program.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase();
-    name.starts_with("robloxplayer") || name == "windows10universal.exe"
+    if name.starts_with("robloxplayer") || name == "windows10universal.exe" {
+        return true;
+    }
+    let Some(name) = name.strip_suffix(".exe").filter(|_| fullscreen) else {
+        return false;
+    };
+    !NEVER_GAMES.contains(&name) && !name.starts_with("nightboat") && !name.starts_with("drift-")
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -26,7 +77,7 @@ struct Program {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn belongs_to_drift(process: u32, own: u32, running: &HashMap<u32, Program>) -> bool {
+fn belongs_to_us(process: u32, own: u32, running: &HashMap<u32, Program>) -> bool {
     let line = std::iter::successors(Some(process), |process| running.get(process).map(|program| program.parent));
     line.take(OLDEST_ANCESTOR).any(|process| {
         let companion = |program: &Program| program.name.to_lowercase().starts_with("abyss");
@@ -135,9 +186,9 @@ impl Drop for Watch {
 
 #[cfg(windows)]
 mod native {
-    use super::{Controls, Listening, Program, Shared, belongs_to_drift, is_game};
+    use super::{Controls, Listening, Program, Shared, belongs_to_us, is_game};
     use crate::player::Status;
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::{Duration, Instant};
@@ -176,21 +227,23 @@ mod native {
     }
 
     thread_local! {
-        static LAST_IN_FRONT: Cell<(isize, u32, bool)> = const { Cell::new((0, 0, false)) };
+        static LAST_IN_FRONT: RefCell<(u32, String)> = const { RefCell::new((0, String::new())) };
     }
 
     pub fn game_in_front() -> Option<isize> {
         let mut process = 0;
         let window = unsafe { GetForegroundWindow() };
         unsafe { GetWindowThreadProcessId(window, &mut process) };
-        let window = window as isize;
-        let (last, owner, game) = LAST_IN_FRONT.get();
-        if (last, owner) == (window, process) {
-            return game.then_some(window);
+        if process == 0 || process == std::process::id() {
+            return None;
         }
-        let game = process != 0 && program_of(process).is_some_and(|program| is_game(&program));
-        LAST_IN_FRONT.set((window, process, game));
-        game.then_some(window)
+        let window = window as isize;
+        LAST_IN_FRONT.with_borrow_mut(|(last, program)| {
+            if *last != process {
+                (*last, *program) = (process, program_of(process).unwrap_or_default());
+            }
+            is_game(program, crate::sight::fullscreen(window)).then_some(window)
+        })
     }
 
     fn running_programs() -> HashMap<u32, Program> {
@@ -264,7 +317,7 @@ mod native {
                 };
                 let own = own_family.get(&process).copied().unwrap_or_else(|| {
                     let running = running.get_or_insert_with(running_programs);
-                    belongs_to_drift(process, std::process::id(), running)
+                    belongs_to_us(process, std::process::id(), running)
                 });
                 seen.insert(process, own);
                 if !own && let (Ok(meter), Ok(volume)) = (session.cast(), session.cast()) {
@@ -345,7 +398,7 @@ mod native {
                     .iter()
                     .all(|sound| unsafe { sound.session.GetProcessId() }.is_ok_and(|process| process != std::process::id()))
             );
-            assert!(program_of(std::process::id()).is_some_and(|program| !is_game(&program)));
+            assert!(program_of(std::process::id()).is_some_and(|program| !is_game(&program, false)));
         }
 
         #[test]
@@ -379,10 +432,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_roblox_counts_as_the_game() {
-        assert!(is_game(r"C:\Users\me\AppData\Local\Froststrap\Versions\v1\RobloxPlayerBeta.exe"));
-        assert!(!is_game(r"C:\Roblox\ReelPilot.exe"));
-        assert!(!is_game(""));
+    fn fullscreen_games_count_and_browsers_and_videos_do_not() {
+        let roblox = r"C:\Users\me\AppData\Local\Froststrap\Versions\v1\RobloxPlayerBeta.exe";
+        assert!(is_game(roblox, false) && is_game(roblox, true));
+        assert!(is_game(r"D:\Games\Stardew Valley\Stardew Valley.exe", true));
+        assert!(!is_game(r"D:\Games\Stardew Valley\Stardew Valley.exe", false));
+        for other in ["chrome.exe", "Explorer.EXE", "vlc.exe", "nightboat-arm64.exe", "Drift.exe", ""] {
+            assert!(!is_game(other, true), "{other}");
+        }
     }
 
     fn every_tenth(listening: &mut Listening, start: Instant, tenths: std::ops::Range<u64>, peak: f32) -> bool {
@@ -409,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn sounds_from_drift_and_abyss_do_not_count_as_another_app() {
+    fn sounds_from_nightboat_and_abyss_do_not_count_as_another_app() {
         let program = |parent, name: &str| Program {
             parent,
             name: name.to_owned(),
@@ -424,7 +481,7 @@ mod tests {
             (31, program(30, "chrome.exe")),
             (40, program(40, "loop.exe")),
         ]);
-        let ours = |process| belongs_to_drift(process, 10, &running);
+        let ours = |process| belongs_to_us(process, 10, &running);
         assert!(ours(10) && ours(20) && ours(22));
         assert!(!ours(31) && !ours(40) && !ours(99));
     }

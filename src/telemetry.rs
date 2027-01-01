@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn the_measurement_file_starts_with_its_columns_and_never_grows_without_end() {
-        let folder = std::env::temp_dir().join(format!("drift-measures-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("nightboat-measures-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(FILE);
         let _ = std::fs::remove_file(&file);

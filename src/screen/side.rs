@@ -106,7 +106,7 @@ impl SideView {
         side.set_photo(account.map_or("", |account| &account.photo).into());
         side.set_channel(
             match (account.is_some(), app.accounts.len() > 1) {
-                (false, _) => "Mixes and playlists",
+                (false, _) => "For your playlists",
                 (true, true) => "Switch channel",
                 (true, false) => "Signed in",
             }

@@ -276,7 +276,7 @@ export component Sidebar inherits Sheet {
             if !root.rail: Words {
                 x: 48px;
                 width: 120px;
-                text: "Drift";
+                text: "Nightboat";
                 font-size: 22px;
                 font-weight: 600;
                 letter-spacing: -0.3px;
@@ -519,7 +519,7 @@ export component Sidebar inherits Sheet {
                     x: 54px;
                     y: 5px;
                     height: 20px;
-                    width: parent.width - 92px;
+                    width: parent.width - (out.visible ? 92px : 60px);
                     text: Side.signed-in ? Side.account : "Sign in";
                     font-size: 14px;
                     font-weight: 500;
@@ -528,7 +528,7 @@ export component Sidebar inherits Sheet {
                     x: 54px;
                     y: 24px;
                     height: 18px;
-                    width: parent.width - 92px;
+                    width: parent.width - (out.visible ? 92px : 60px);
                     text: Side.channel;
                     font-size: 12.5px;
                     color: Ink.faint;
@@ -544,7 +544,9 @@ export component Sidebar inherits Sheet {
                         }
                     }
                 }
-                if Side.signed-in: IconButton {
+                out := IconButton {
+                    property <bool> near: who.lit || self.lit;
+                    visible: Side.signed-in && self.near;
                     x: parent.width - 36px;
                     width: 34px;
                     height: 34px;

@@ -173,7 +173,7 @@ mod native {
             if menu.is_null() {
                 return None;
             }
-            AppendMenuW(menu, MF_STRING, SHOW_ID, wide("Show Drift").as_ptr());
+            AppendMenuW(menu, MF_STRING, SHOW_ID, wide("Show Nightboat").as_ptr());
             AppendMenuW(menu, MF_STRING, QUIT_ID, wide("Quit").as_ptr());
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
@@ -368,7 +368,7 @@ impl Tray {
 
         let menu = Menu::new();
         menu.append_items(&[
-            &MenuItem::with_id(SHOW_ID, "Show Drift", true, None),
+            &MenuItem::with_id(SHOW_ID, "Show Nightboat", true, None),
             &MenuItem::with_id(QUIT_ID, "Quit", true, None),
         ])
         .ok()?;

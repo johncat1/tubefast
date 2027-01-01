@@ -848,7 +848,7 @@ mod native {
             let mut bar = Bar::new(ctx, view, room.scale);
             bar.to_left = room.opens_to_left(spot);
             Some(Self {
-                window: Window::with(bar.size, w!("DriftMini"), w!("Drift mini-player"), behave, false)?,
+                window: Window::with(bar.size, w!("NightboatMini"), w!("Nightboat mini-player"), behave, false)?,
                 bar,
                 room,
                 x: Spring::resting(spot.x),

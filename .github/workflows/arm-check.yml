@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  drift:
+  nightboat:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
@@ -27,35 +27,35 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist/licenses | Out-Null
-          Copy-Item target/release/tubefast.exe dist/drift-arm64.exe
+          Copy-Item target/release/tubefast.exe dist/nightboat-arm64.exe
           Copy-Item README.md, LICENSE dist/
           Copy-Item assets/fonts/OFL-*.txt, assets/fonts/MIT-*.txt dist/licenses/
-          $hash = (Get-FileHash dist/drift-arm64.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  drift-arm64.exe" | Tee-Object dist/SHA256SUMS.txt
-          $about = (Get-Item dist/drift-arm64.exe).VersionInfo
+          $hash = (Get-FileHash dist/nightboat-arm64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  nightboat-arm64.exe" | Tee-Object dist/SHA256SUMS.txt
+          $about = (Get-Item dist/nightboat-arm64.exe).VersionInfo
           "NAMED $($about.FileDescription), $($about.ProductName)"
-          if ($about.FileDescription -ne "Drift") { exit 1 }
-          "SIZE {0:N1} MB" -f ((Get-Item dist/drift-arm64.exe).Length / 1MB)
+          if ($about.FileDescription -ne "Nightboat") { exit 1 }
+          "SIZE {0:N1} MB" -f ((Get-Item dist/nightboat-arm64.exe).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
-          name: drift-slint-windows-arm64
+          name: nightboat-slint-windows-arm64
           path: dist
       - run: cargo build --release --locked --features demo --target-dir target/demo
       - name: Measure
         shell: pwsh
         run: |
           ./.github/largest-screen.ps1
-          $env:DRIFT_SIZE = "2304x1536"
-          $env:DRIFT_SCALE = "1"
+          $env:NIGHTBOAT_SIZE = "2304x1536"
+          $env:NIGHTBOAT_SCALE = "1"
           $demo = "target/demo/release/tubefast.exe"
-          $env:DRIFT_STYLE = "1"
+          $env:NIGHTBOAT_STYLE = "1"
           foreach ($page in "home", "list", "lyrics", "settings") {
-            $env:DRIFT_PAGE = $page
+            $env:NIGHTBOAT_PAGE = $page
             ./.github/measure.ps1 -Exe $demo -Label $page -Picture
           }
-          $env:DRIFT_PAGE = "home"
+          $env:NIGHTBOAT_PAGE = "home"
           ./.github/measure.ps1 -Exe $demo -Label home -State covered
-          $env:DRIFT_SIZE = "1920x1040"
+          $env:NIGHTBOAT_SIZE = "1920x1040"
           ./.github/measure.ps1 -Exe $demo -Label small -State covered
           ./.github/measure.ps1 -Exe $demo -Label home -State minimized
           ./.github/measure.ps1 -Exe target/release/tubefast.exe -Label fresh -Picture
@@ -78,6 +78,6 @@ jobs:
       - shell: pwsh
         run: |
           ./.github/largest-screen.ps1
-          $env:DRIFT_SIZE = "1800x950"
-          $env:DRIFT_PAGE = "home"
+          $env:NIGHTBOAT_SIZE = "1800x950"
+          $env:NIGHTBOAT_PAGE = "home"
           ./.github/measure.ps1 -Exe target/debug/tubefast.exe -Label quick -State covered

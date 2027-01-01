@@ -425,7 +425,7 @@ pub mod native {
         }
 
         pub fn blank(size: [usize; 2]) -> Option<Self> {
-            Self::with(size, w!("DriftSong"), w!("Drift song"), behave, true)
+            Self::with(size, w!("NightboatSong"), w!("Nightboat song"), behave, true)
         }
 
         pub fn with(size: [usize; 2], class: PCWSTR, title: PCWSTR, behave: Behaviour, through: bool) -> Option<Self> {

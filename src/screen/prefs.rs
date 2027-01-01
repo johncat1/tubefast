@@ -29,7 +29,7 @@ const ACCENTS: [(AccentFrom, &str); 3] = [
     (AccentFrom::Own, "My own"),
 ];
 const HEADLINES: [(Headline, &str); 4] = [
-    (Headline::App, "Drift"),
+    (Headline::App, "Nightboat"),
     (Headline::Artist, "The artist"),
     (Headline::Song, "The song"),
     (Headline::Custom, "My own text"),
@@ -316,7 +316,7 @@ fn privacy(app: &App, list: &mut List) {
     let row = list.switch(
         "hide-window",
         icon::EYE_SLASH,
-        "Hide Drift from recordings",
+        "Hide Nightboat from recordings",
         app.saved.hide_from_capture,
     );
     row.detail = "Discord, OBS and screenshots see what is behind this window".into();
@@ -342,7 +342,7 @@ fn mini(app: &App, list: &mut List) {
     list.slider("opacity", icon::CIRCLE_HALF, "Opacity", part, shown_as).off = !shown;
     list.switch("mini-bars", icon::CHART_BAR, "Bars that move with the music", app.saved.mini_bars)
         .off = !shown;
-    list.foot("Drag it anywhere. Point at it for more buttons, or click the cover to open Drift.");
+    list.foot("Drag it anywhere. Point at it for more buttons, or click the cover to open Nightboat.");
 }
 
 fn audio(app: &App, list: &mut List) {
@@ -406,13 +406,13 @@ fn updates(app: &App, list: &mut List) {
     list.foot(if app.beta_choice() {
         "Going back installs the latest stable version now, after backing up your data."
     } else if app.saved.moonlight {
-        "These are test versions, so expect a bug now and then. Turn them off to go back to normal Drift."
+        "These are test versions, so expect a bug now and then. Turn them off to go back to normal Nightboat."
     } else if app.saved.auto_update && app.saved.plugins.hotspot_saver {
         "Data Saver is on, so new versions wait for your click before they download."
     } else if app.saved.auto_update {
-        "New versions download quietly and open the next time you start Drift."
+        "New versions download quietly and open the next time you start Nightboat."
     } else {
-        "Drift only looks for new versions when it starts, and downloads them when you ask."
+        "Nightboat only looks for new versions when it starts, and downloads them when you ask."
     });
 }
 
@@ -437,7 +437,7 @@ fn hotkey_list(app: &App, list: &mut List) {
     let portal = hotkeys::through_portal();
     let changed = !portal && app.saved.hotkey_combos != hotkeys::standard_combos();
     list.group_with("Global hotkeys", "hotkeys-home", if changed { "Reset" } else { "" });
-    list.switch("hotkeys", icon::KEYBOARD, "Control Drift from any app", app.saved.hotkeys);
+    list.switch("hotkeys", icon::KEYBOARD, "Control Nightboat from any app", app.saved.hotkeys);
     for command in hotkeys::listed() {
         let recording = app.recording == Some(command);
         let taken = app.hotkey_taken.contains(&command);
@@ -471,7 +471,7 @@ fn hotkey_list(app: &App, list: &mut List) {
     list.foot(if portal {
         "The keys are chosen in your desktop's system settings, under Shortcuts."
     } else {
-        "They keep working while Drift is minimized. Each one needs Ctrl, Alt or Shift."
+        "They keep working while Nightboat is minimized. Each one needs Ctrl, Alt or Shift."
     });
 }
 
@@ -696,7 +696,7 @@ fn floating(app: &App, list: &mut List) {
         };
         list.note("move-lyrics", "", words, action).inner = true;
         list.level("lyrics-size", "", "Size", now.lyrics_size);
-        list.switch("lyrics-everywhere", "", "Over every app, not only Roblox", now.lyrics_everywhere)
+        list.switch("lyrics-everywhere", "", "Over every app, not only games", now.lyrics_everywhere)
             .inner = true;
         list.switch("lyrics-low", "", "Near the bottom instead of the top", now.lyrics_low)
             .inner = true;
@@ -755,7 +755,7 @@ fn games(app: &App, list: &mut List) {
         "game-mode",
         icon::GAME_CONTROLLER,
         "Game mode",
-        "No animations while Roblox is in front",
+        "No animations while a game is in front",
         now.game_mode,
         None,
     );
