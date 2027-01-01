@@ -62,17 +62,20 @@ jobs:
           name: pictures
           path: shots
 
-  windows:
+  covered:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.95 --profile minimal
+          rustup default 1.95
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --features demo
       - shell: pwsh
         run: |
           ./.github/largest-screen.ps1
-          $under = Start-Process notepad -PassThru
-          Start-Sleep 4
-          ./.github/windows-list.ps1
-          "WIN ---- with a cover"
-          $cover = Start-Process pwsh -ArgumentList "-NoProfile", "-File", ".github/cover.ps1" -PassThru -NoNewWindow
-          Start-Sleep 10
-          ./.github/windows-list.ps1
+          $env:DRIFT_SIZE = "1800x950"
+          $env:DRIFT_PAGE = "home"
+          ./.github/measure.ps1 -Exe target/debug/tubefast.exe -Label quick -State covered
+          Start-Process target/debug/tubefast.exe; Start-Sleep 8; ./.github/windows-list.ps1

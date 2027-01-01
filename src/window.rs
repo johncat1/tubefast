@@ -20,6 +20,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 const STILL_AFTER: Duration = Duration::from_millis(900);
 const LAST_DRAWING: Duration = Duration::from_millis(400);
 const COVERS_BACK_WITHIN: Duration = Duration::from_millis(400);
+const UNTIL_IT_EXISTS: Duration = Duration::from_millis(15);
 const SETTLED_AFTER: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -293,23 +294,24 @@ fn screens() -> Vec<(dpi::PhysicalPosition<i32>, dpi::PhysicalSize<u32>)> {
 }
 
 #[cfg(windows)]
-fn handle_of(ui: &MainWindow) -> isize {
+fn handle_of(window: &winit::window::Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = ui.window().window_handle();
-    match handle.window_handle().map(|handle| handle.as_raw()) {
+    match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(window)) => window.hwnd.get(),
         _ => 0,
     }
 }
 
 #[cfg(not(windows))]
-fn handle_of(_: &MainWindow) -> isize {
+fn handle_of(_: &winit::window::Window) -> isize {
     0
 }
 
 fn met() {
     let Some(session) = session() else { return };
-    let window = handle_of(&session.screen.ui);
+    let Some(window) = session.screen.ui.window().with_winit_window(handle_of) else {
+        return Timer::single_shot(UNTIL_IT_EXISTS, met);
+    };
     session.app.borrow_mut().meet_window(window);
     session.screen.meet_window(window);
     session.follow_scale();
