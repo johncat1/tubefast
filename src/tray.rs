@@ -280,6 +280,13 @@ pub fn come_forward(_: isize) {
 }
 
 #[cfg(windows)]
+pub struct Tray {
+    window: isize,
+    thread: u32,
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(windows)]
 impl Tray {
     pub fn start(window: isize) -> Option<Self> {
         use windows_sys::Win32::System::Threading::GetCurrentThreadId;

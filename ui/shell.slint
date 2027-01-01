@@ -407,6 +407,7 @@ export component Sidebar inherits Rectangle {
             }
         }
         list := Scroller {
+            barless: root.rail;
             vertical-stretch: 1;
             min-height: 40px;
             content: Side.total;

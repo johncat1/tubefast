@@ -135,6 +135,7 @@ pub fn inks(style: &Theme, accent: &Accent, cover: Option<Color32>) -> [Color32;
     }
 }
 
+#[cfg(not(windows))]
 pub fn app_icon() -> image::RgbaImage {
     image::load_from_memory(include_bytes!("../assets/icon.png"))
         .map(image::DynamicImage::into_rgba8)

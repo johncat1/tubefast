@@ -193,7 +193,7 @@ cargo run --release
 
 On macOS, `cargo build --release && macos/bundle.sh` makes `target/Tubefast.app`, which is what gives Now Playing its name and icon.
 
-On Linux, install the ALSA headers first (`sudo apt install libasound2-dev` on Debian and Ubuntu, `sudo dnf install alsa-lib-devel` on Fedora). `linux/package.sh` turns a release build into the same tarball the releases ship, and into an AppImage too when `appimagetool` is installed.
+On Linux, install the ALSA and fontconfig headers first (`sudo apt install libasound2-dev libfontconfig-dev` on Debian and Ubuntu, `sudo dnf install alsa-lib-devel fontconfig-devel` on Fedora). `linux/package.sh` turns a release build into the same tarball the releases ship, and into an AppImage too when `appimagetool` is installed.
 
 ## How it works
 

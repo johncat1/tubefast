@@ -186,7 +186,7 @@ pub fn furnish(app: &mut App) {
     }
     let status = app.player.clone();
     let _ = std::thread::Builder::new().name("demo".into()).spawn(move || {
-        for tenth in 0.. {
+        for tenth in 0..u64::MAX {
             status.pretend((61_000 + tenth * 100) % 201_000, 201_000);
             std::thread::sleep(Duration::from_millis(100));
         }

@@ -498,6 +498,7 @@ export component Scroller inherits Rectangle {
     in-out property <length> offset <=> flick.content-y;
     in property <bool> panning: true;
     in property <bool> glide;
+    in property <bool> barless;
     callback turned();
     out property <length> shown: self.height;
     callback scrolled();
@@ -511,7 +512,7 @@ export component Scroller inherits Rectangle {
         flicked => { root.turned(); }
         @children
     }
-    if root.content > root.height + 1px: Rectangle {
+    if root.content > root.height + 1px && !root.barless: Rectangle {
         property <length> room: root.height - 12px;
         property <length> tall: max(36px, self.room * (root.height / root.content));
         property <bool> lit: over.has-hover || grip.pressed || grip.has-hover;
