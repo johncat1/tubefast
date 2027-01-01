@@ -30,7 +30,7 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/lettering.rs` | Text and shapes for the floating windows, which are painted in memory with `egui` and made only when one is shown |
 | `src/telemetry.rs` | Memory and processor use once a minute, written only to `performance.csv` on this computer |
 | `src/demo.rs` | The made-up library behind `--features demo` |
-| `vendor/softbuffer` | Puts the picture on the window. Changed so the memory behind it can be handed back (`hand_back`) and held still while a hidden window wakes (`hold`) |
+| `vendor/softbuffer` | Puts the picture on the window. Changed so the memory behind it can be handed back (`hand_back`) and held still while a hidden window wakes (`hold`), and so a picture can lie behind the drawing (`lay`, `stir`): `ui/` draws see-through, and the two are mixed only as they are shown |
 | `src/ytm.rs` | YouTube API client, parsing, streams, lyrics (lrclib.net) |
 | `clients.json` | YouTube client name/version/UA. Installed copies read it live from `master`, so a bad value breaks everyone. Run `--selftest` after changing it |
 | `src/player.rs`, `src/opus.rs` | Download, decode, audio output |
@@ -46,7 +46,9 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the Roblox watcher; `now-playing.json` and the `DriftRemote` window used by Abyss |
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Drift or the screen is off |
 | `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
-| `src/scene.rs`, `src/screen/scenery.rs` | The painted backgrounds: one small picture, decoded off the UI thread at half the window size, with one or two small sprites that move. Dropped while hidden. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `look.rs` sets the order shown |
+| `sky/` | The moving backgrounds, drawn at half size and widened as they are shown: ribbons, rain, water, music bars. Its own crate so it is built for speed |
+| `src/scene.rs`, `src/screen/scenery.rs` | Which background a style has, and its clock: 20 steps a second while music plays and the window can be seen, otherwise nothing. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `look.rs` sets the order shown |
+| `src/alphabets.rs` | The Windows fonts offered for letters the app's own font does not have |
 | `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |
 | `src/captions.rs`, `src/stage.rs`, `src/sign.rs` | Floating lyrics: cues, placement and the window loop; the glass card and its springs; the neon sign (English letters only, other alphabets use the glass card). `assets/neon/letters.pack` holds the 3D-rendered letters, made in `assets/neon/source` by `city.py`, then `sign.py` (Blender), then `pack.py` |
 | `src/mini.rs` | The Windows mini-player: its own window and thread, painted in memory only when something moves, asleep while paused. `Saved.overlay` turns it on. Windows only |

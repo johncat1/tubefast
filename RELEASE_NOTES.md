@@ -1,4 +1,7 @@
-- A completely new window: calmer, sharper and much lighter on memory, with no OpenGL
+- A completely new window: glass panels, a floating player and much lighter on memory, with no OpenGL
+- The background flows behind everything and moves with the beat: waves in Midnight, sliding raindrops, a rocking boat and a shimmering sunset
+- Home is roomier, with big covers in place of long lists, and the song that is playing has its own card above the queue
+- Titles in Japanese, Korean, Arabic and fancy lettering no longer show as gaps
 - Drift lets go of almost everything while it is minimized or behind a game, and comes back without a flash
 - Signed-out playback keeps the songs you play apart from your Google account. It is on by default under Settings
 - The mini-player no longer shows up in recordings and screen shares, and Settings can hide the main window too
