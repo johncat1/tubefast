@@ -1718,9 +1718,8 @@ impl App {
     }
 
     fn note_unseen(&mut self, unseen: bool) {
-        let watched = !unseen && !self.gaming() && (self.saved.plugins.visualizer || self.saved.plugins.motion);
+        let watched = !unseen && !self.gaming() && self.expanded && self.saved.plugins.visualizer;
         self.effects.watch(watched);
-        crate::sight::moving(!unseen && self.playing());
         if !unseen {
             self.unseen_since = None;
             self.resting = false;
@@ -3231,7 +3230,9 @@ pub enum Wish {
 impl App {
     pub fn tick(&mut self, glance: Glance, wishes: Vec<Wish>) -> Option<Duration> {
         self.sooner = None;
-        let unseen = glance.minimized || tray::hidden() || crate::sight::out_of_sight();
+        let put_away = glance.minimized || tray::hidden();
+        let unseen = put_away || crate::sight::out_of_sight();
+        crate::sight::moving(self.playing() && !put_away && !crate::sight::screen_off());
         self.check_when_due(!unseen && glance.focused);
         self.note_unseen(unseen);
         self.song_number = self.player.song_number();

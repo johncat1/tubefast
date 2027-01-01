@@ -54,7 +54,9 @@ if ($State -eq "covered") { Shoot "$Label-while-covered" }
 if ($State -ne "open") {
   if ($cover) { Stop-Process $cover -Force }
   [Native.Window]::ShowWindow($window, 9) | Out-Null
-  Start-Sleep -Milliseconds 700
+  Start-Sleep -Milliseconds 2500
   Shoot "$Label-back-from-$State"
+  Start-Sleep 24
+  "AFTER $(Get-Content "$env:APPDATA/tubefast/data/performance.csv" | Select-Object -Last 1)"
 }
 Stop-Process $app -Force

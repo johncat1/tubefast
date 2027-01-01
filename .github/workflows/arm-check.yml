@@ -78,4 +78,3 @@ jobs:
           $env:DRIFT_SIZE = "1800x950"
           $env:DRIFT_PAGE = "home"
           ./.github/measure.ps1 -Exe target/debug/tubefast.exe -Label quick -State covered
-          Start-Process target/debug/tubefast.exe; Start-Sleep 8; ./.github/windows-list.ps1
