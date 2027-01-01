@@ -377,11 +377,7 @@ impl Playback {
         }
         match action {
             Action::Toggle => self.toggle(),
-            Action::Pause(paused) => {
-                if paused == self.playing() {
-                    self.toggle();
-                }
-            }
+            Action::Pause(paused) if paused == self.playing() => self.toggle(),
             Action::Next => self.next(false),
             Action::Previous => self.previous(),
             Action::Seek(ms) => self.player.seek(ms),
