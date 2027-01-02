@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [slint-ui]
-    paths: [sky/**, .github/workflows/sky-time.yml]
+    paths: [sky/**, .github/blit/**, .github/workflows/sky-time.yml]
 
 permissions:
   contents: read
@@ -22,12 +22,6 @@ jobs:
       - shell: bash
         run: |
           rustup toolchain install 1.95 --profile minimal && rustup default 1.95
-          cd sky
-          cargo run --release --example time
-          cp src/lib.rs new.rs
-          git show HEAD~1:sky/src/lib.rs > src/lib.rs
-          echo BEFORE
-          cargo run --release --example time
-          cp new.rs src/lib.rs
-          echo AFTER
-          cargo run --release --example time
+          cd .github/blit && cargo run --release
+      - shell: pwsh
+        run: ./.github/largest-screen.ps1; cd .github/blit; cargo run --release
