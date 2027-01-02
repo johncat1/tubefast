@@ -1,0 +1,34 @@
+name: Background timing
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [slint-ui]
+    paths: [sky/**, .github/workflows/sky-time.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    strategy:
+      matrix:
+        machine: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - shell: bash
+        run: |
+          rustup toolchain install 1.95 --profile minimal && rustup default 1.95
+          cd sky
+          cargo run --release --example time
+          cp src/lib.rs new.rs
+          git show 859f2a1:sky/src/lib.rs > src/lib.rs
+          printf 'impl Sky { pub fn changes(&mut self) -> Option<Vec<[u32; 4]>> { None } }\n' >> src/lib.rs
+          echo BEFORE
+          cargo run --release --example time
+          cp new.rs src/lib.rs
+          echo AFTER
+          cargo run --release --example time
