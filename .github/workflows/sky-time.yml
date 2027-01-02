@@ -25,8 +25,7 @@ jobs:
           cd sky
           cargo run --release --example time
           cp src/lib.rs new.rs
-          git show 859f2a1:sky/src/lib.rs > src/lib.rs
-          printf 'impl Sky { pub fn changes(&mut self) -> Option<Vec<[u32; 4]>> { None } }\n' >> src/lib.rs
+          git show HEAD~1:sky/src/lib.rs > src/lib.rs
           echo BEFORE
           cargo run --release --example time
           cp new.rs src/lib.rs

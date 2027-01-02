@@ -14,6 +14,8 @@ const SLIDE_STEP: f32 = 8.0;
 const MOST_PARTS: usize = 40;
 const ROWS_BETWEEN: usize = 8;
 const WORTH_JOINING: usize = 400;
+const SMOOTH: usize = 4;
+const LANE: usize = 32;
 const GLOW_STEP: f32 = 256.0;
 const DITHER: [[u16; 8]; 8] = [
     [0, 32, 8, 40, 2, 34, 10, 42],
@@ -193,10 +195,11 @@ pub struct Sky {
     rows: [[Vec<u16>; 3]; 2],
     row_shine: Vec<f32>,
     veil_row: Vec<f32>,
-    veiled: Option<usize>,
     grain: Vec<[Vec<u16>; 2]>,
     mixed: [Vec<u16>; 3],
     span: [usize; 2],
+    knots: [[Vec<u16>; 3]; 2],
+    knotted: [Option<usize>; 2],
     paths: Vec<Path>,
     bright: Vec<Patch>,
     changes: Vec<Patch>,
@@ -342,13 +345,14 @@ impl Sky {
             rows: [empty(), empty()],
             row_shine: vec![0.0; half[0]],
             veil_row: vec![0.0; half[0]],
-            veiled: None,
             grain: DITHER
                 .iter()
                 .map(|row| [0, 1].map(|odd| (0..half[0]).map(|x| row[(x * 2 + odd) % 8] * 4).collect()))
                 .collect(),
             mixed: empty(),
             span: [0, half[0]],
+            knots: [empty(), empty()],
+            knotted: [None; 2],
             paths: vec![Path::default(); half[1]],
             bright: Vec::new(),
             changes: Vec::new(),
@@ -373,6 +377,7 @@ impl Sky {
             }
         }
         self.held = [None; 2];
+        self.knotted = [None; 2];
         self.everything = true;
     }
 
@@ -431,7 +436,7 @@ impl Sky {
     pub fn advance(&mut self, time: f32) {
         let quicker = time - self.time;
         self.time = time;
-        self.veiled = None;
+        self.knotted = [None; 2];
         let before = std::mem::take(&mut self.bright);
         self.held = [None; 2];
         let width = self.half[0];
@@ -823,7 +828,7 @@ impl Sky {
             ((columns.end as usize).div_ceil(2) + 1).min(self.half[0]),
         ];
         if self.span != span {
-            (self.span, self.held, self.veiled) = (span, [None; 2], None);
+            (self.span, self.held, self.knotted) = (span, [None; 2], [None; 2]);
         }
         for (y, line) in rows.zip(out.chunks_exact_mut(wide)) {
             let last = self.half[1] as i64 - 1;
@@ -860,29 +865,7 @@ impl Sky {
     fn ground(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
         let [from, to] = self.span;
         let Some(plate) = &self.plate else {
-            let down = y as f32 / self.half[1] as f32;
-            let breath = 0.85 + 0.15 * (self.time * TAU / 19.0).sin();
-            let top = (1.0 - down * 2.0).max(0.0).powi(2) * 0.5 * breath;
-            let foot = ((down - 0.5) * 1.7).max(0.0).powi(2) * 0.13;
-            let shining = self.motion == Motion::Ribbons && self.gather_shine(y);
-            let shine = &self.row_shine[from..to];
-            for side in 0..3 {
-                let (base, [glow, tide]) = (f32::from(self.base[side]), self.light.map(|ink| ink[side]));
-                let flat = (base + tide * foot) * FINE;
-                let lift = ((glow - base) * top - tide * foot * 0.6) * FINE;
-                let pixels = row[side][from..to].iter_mut().zip(&self.near[from..to]);
-                if !shining {
-                    for (pixel, near) in pixels {
-                        *pixel = whole_shade(flat + lift * near);
-                    }
-                    continue;
-                }
-                for (((pixel, near), shine), tone) in pixels.zip(shine).zip(&self.tones[side][from..to]) {
-                    let now = flat + lift * near;
-                    *pixel = whole_shade(now + at_least(tone - now * 0.35, 0.0) * shine);
-                }
-            }
-            return;
+            return self.smooth(y, row);
         };
         let path = match self.motion {
             Motion::Water { .. } => self.paths[y],
@@ -902,46 +885,81 @@ impl Sky {
     }
 
     #[inline(always)]
-    fn gather_shine(&mut self, y: usize) -> bool {
-        let at = y as f32;
-        let width = self.half[0];
+    fn smooth(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
         let [from, to] = self.span;
-        let lit = self.lit[y][0] < self.lit[y][1];
-        let veiled = self.veils.iter().any(|veil| at > veil.rows[0] && at < veil.rows[1]);
-        if !lit && !veiled {
-            return false;
-        }
-        let shine = &mut self.row_shine[from..to];
-        for (sum, shine) in shine.iter_mut().zip(&self.shine[y * width + from..y * width + to]) {
-            *sum = f32::from(*shine) * (1.0 / FULL);
-        }
-        if veiled {
-            if self.veiled.replace(y / 2) != Some(y / 2) {
-                self.veil_row[from..to].fill(0.0);
-                for veil in &self.veils {
-                    veil.light((y / 2) as f32 * 2.0 + 0.5, from, &mut self.veil_row[from..to]);
-                }
-            }
-            for (sum, veil) in shine.iter_mut().zip(&self.veil_row[from..to]) {
-                *sum += veil;
+        let (above, past) = (y / SMOOTH * SMOOTH, (y % SMOOTH) as u16);
+        for knot in [above, above + SMOOTH] {
+            if !self.knotted.contains(&Some(knot)) {
+                let other = above + above + SMOOTH - knot;
+                let at = usize::from(self.knotted[0] == Some(other));
+                self.knotted[at] = Some(knot);
+                let mut knots = std::mem::take(&mut self.knots[at]);
+                self.knot(knot, &mut knots);
+                self.knots[at] = knots;
             }
         }
-        true
+        let first = usize::from(self.knotted[0] != Some(above));
+        let (high, low) = (&self.knots[first], &self.knots[1 - first]);
+        for side in 0..3 {
+            let pairs = high[side][from..to].iter().zip(&low[side][from..to]);
+            for (pixel, (high, low)) in row[side][from..to].iter_mut().zip(pairs) {
+                *pixel = high.wrapping_mul(SMOOTH as u16 - past).wrapping_add(low.wrapping_mul(past)) / SMOOTH as u16;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn knot(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
+        let [from, to] = self.span;
+        let down = y as f32 / self.half[1] as f32;
+        let breath = 0.85 + 0.15 * (self.time * TAU / 19.0).sin();
+        let top = (1.0 - down * 2.0).max(0.0).powi(2) * 0.5 * breath;
+        let foot = ((down - 0.5) * 1.7).max(0.0).powi(2) * 0.13;
+        self.veil_row[from..to].fill(0.0);
+        for veil in &self.veils {
+            veil.light(y as f32, from, &mut self.veil_row[from..to]);
+        }
+        for side in 0..3 {
+            let (base, [glow, tide]) = (f32::from(self.base[side]), self.light.map(|ink| ink[side]));
+            let flat = (base + tide * foot) * FINE;
+            let lift = ((glow - base) * top - tide * foot * 0.6) * FINE;
+            let light = self.near[from..to]
+                .iter()
+                .zip(&self.veil_row[from..to])
+                .zip(&self.tones[side][from..to]);
+            for (pixel, ((near, veil), tone)) in row[side][from..to].iter_mut().zip(light) {
+                let now = flat + lift * near;
+                *pixel = whole_shade(now + at_least(tone - now * 0.35, 0.0) * veil);
+            }
+        }
     }
 
     #[inline(always)]
     fn brighten(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
-        if self.motion == Motion::Ribbons && self.plate.is_none() {
-            return;
-        }
         let at = y as f32;
         let width = self.half[0];
         let [mut from, mut to] = self.lit[y];
         let glow = self.glow.filter(|glow| (at - glow.y).abs() < glow.reach);
-        if glow.is_some() {
-            [from, to] = [0, width];
+        if glow.is_none() {
+            [from, to] = [from.max(self.span[0]), to.min(self.span[1])];
+            while from < to {
+                let next = (from + LANE).min(to);
+                let shine = &self.shine[y * width + from..y * width + next];
+                if shine.iter().fold(0, |any, shine| any | shine) != 0 {
+                    for side in 0..3 {
+                        let tones = &self.tones[side][from..next];
+                        for ((pixel, shine), tone) in row[side][from..next].iter_mut().zip(shine).zip(tones) {
+                            let now = f32::from(*pixel);
+                            *pixel = whole_shade(now + at_least(tone - now * 0.35, 0.0) * f32::from(*shine) * (1.0 / FULL));
+                        }
+                    }
+                }
+                from = next;
+            }
+            [from, to] = [0, 0];
+        } else {
+            [from, to] = self.span;
         }
-        [from, to] = [from.max(self.span[0]), to.min(self.span[1])];
         if from < to {
             let shine = &mut self.row_shine[from..to];
             for (sum, shine) in shine.iter_mut().zip(&self.shine[y * width + from..y * width + to]) {
@@ -1136,24 +1154,70 @@ fn widen([near, far]: [&[Vec<u16>; 3]; 2], grain: &[Vec<u16>; 2], mixed: &mut [V
     let quads = unsafe { std::slice::from_raw_parts_mut(halves.as_mut_ptr().cast::<[u16; 4]>(), long) };
     let [red, green, blue] = [0, 1, 2].map(|side| {
         let all = &mixed[side];
-        (&all[first - 1..last - 1], &all[first..last], &all[first + 1..last + 1])
+        Beside {
+            before: &all[first - 1..last - 1],
+            here: &all[first..last],
+            after: &all[first + 1..last + 1],
+        }
     });
     let (even, odd) = (&grain[0][first..last], &grain[1][first..last]);
-    for x in 0..long {
-        let mix = |(before, here, after): (&[u16], &[u16], &[u16])| {
-            let middle = here[x].wrapping_mul(3);
-            (
-                middle.wrapping_add(before[x]).wrapping_add(even[x]),
-                middle.wrapping_add(after[x]).wrapping_add(odd[x]),
-            )
-        };
-        let (red, green, blue) = (mix(red), mix(green), mix(blue));
-        quads[x] = [
-            green.0 & 0xFF00 | blue.0 >> 8,
-            0xFF00 | red.0 >> 8,
-            green.1 & 0xFF00 | blue.1 >> 8,
-            0xFF00 | red.1 >> 8,
-        ];
+    for (((((quad, red), green), blue), even), odd) in quads
+        .as_chunks_mut::<LANE>()
+        .0
+        .iter_mut()
+        .zip(red.chunks())
+        .zip(green.chunks())
+        .zip(blue.chunks())
+        .zip(even.as_chunks::<LANE>().0)
+        .zip(odd.as_chunks::<LANE>().0)
+    {
+        let (red, green, blue) = (red.sides(even, odd), green.sides(even, odd), blue.sides(even, odd));
+        for x in 0..LANE {
+            quad[x] = [
+                green.0[x] & 0xFF00 | blue.0[x] >> 8,
+                0xFF00 | red.0[x] >> 8,
+                green.1[x] & 0xFF00 | blue.1[x] >> 8,
+                0xFF00 | red.1[x] >> 8,
+            ];
+        }
+    }
+    let done = first + long / LANE * LANE;
+    for (at, pixel) in middle[(done - first) * 2..].iter_mut().enumerate() {
+        *pixel = single(done * 2 + at);
+    }
+}
+
+struct Beside<'a> {
+    before: &'a [u16],
+    here: &'a [u16],
+    after: &'a [u16],
+}
+
+struct Three<'a> {
+    before: &'a [u16; LANE],
+    here: &'a [u16; LANE],
+    after: &'a [u16; LANE],
+}
+
+impl Beside<'_> {
+    #[inline(always)]
+    fn chunks(&self) -> impl Iterator<Item = Three<'_>> {
+        let beside = self.before.as_chunks::<LANE>().0.iter().zip(self.after.as_chunks::<LANE>().0);
+        let all = self.here.as_chunks::<LANE>().0.iter().zip(beside);
+        all.map(|(here, (before, after))| Three { before, here, after })
+    }
+}
+
+impl Three<'_> {
+    #[inline(always)]
+    fn sides(&self, even: &[u16; LANE], odd: &[u16; LANE]) -> ([u16; LANE], [u16; LANE]) {
+        let mut sides = ([0; LANE], [0; LANE]);
+        for x in 0..LANE {
+            let middle = self.here[x].wrapping_mul(3);
+            sides.0[x] = middle.wrapping_add(self.before[x]).wrapping_add(even[x]);
+            sides.1[x] = middle.wrapping_add(self.after[x]).wrapping_add(odd[x]);
+        }
+        sides
     }
 }
 
