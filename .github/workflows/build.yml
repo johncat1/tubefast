@@ -13,26 +13,36 @@ on:
 env:
   TUBEFAST_BETA_NUMBER: ${{ inputs.beta_number }}
   TUBEFAST_MOONLIGHT_NUMBER: ${{ inputs.moonlight_number }}
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 jobs:
-  windows-arm64:
+  windows:
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-pc-windows-msvc
+            program: nightboat.exe
+          - target: x86_64-pc-windows-msvc
+            program: nightboat-x64.exe
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |
-          rustup toolchain install 1.95 --profile minimal --target aarch64-pc-windows-msvc
+          rustup toolchain install 1.95 --profile minimal --target ${{ matrix.target }}
           rustup default 1.95
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target aarch64-pc-windows-msvc
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         shell: pwsh
-        run: |
-          Copy-Item target/aarch64-pc-windows-msvc/release/tubefast.exe nightboat.exe
+        run: Copy-Item target/${{ matrix.target }}/release/tubefast.exe ${{ matrix.program }}
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: nightboat.exe
+          subject-path: ${{ matrix.program }}
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-arm64
-          path: nightboat.exe
+          name: ${{ matrix.target }}
+          path: ${{ matrix.program }}

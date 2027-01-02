@@ -30,8 +30,11 @@ jobs:
     with:
       moonlight_number: ${{ needs.number.outputs.number }}
 
-  tests-on-arm64:
-    runs-on: windows-11-arm
+  tests:
+    strategy:
+      matrix:
+        machine: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +46,7 @@ jobs:
       - run: cargo test --locked
 
   publish:
-    needs: [number, build, tests-on-arm64]
+    needs: [number, build, tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +69,7 @@ jobs:
           cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           cd dist
           echo "${cargo_version}-moonlight.${MOONLIGHT_NUMBER}" > version.txt
-          programs="nightboat.exe"
+          programs="nightboat.exe nightboat-x64.exe"
           if [ "$GH_REPO" = "johncat1/tubefast" ]; then
             cp nightboat.exe drift-arm64.exe
             programs="$programs drift-arm64.exe"

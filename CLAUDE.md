@@ -1,6 +1,6 @@
 # Nightboat
 
-Nightboat was called Drift until January 2027 and started from Tubefast. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `nightboat.exe`, built for Windows on ARM, is the only program published for now; other kinds come later. On the old `johncat1/tubefast` page the same file is also published as `drift-arm64.exe`, which older installs look for. The `DriftRemote` window class and the `DRIFTS01` mark in saved songs stay too: Abyss and existing song files depend on them.
+Nightboat was called Drift until January 2027 and started from Tubefast. `APP_ID`, the crate and the data folder stay `tubefast`, so existing libraries and sign-ins keep working. `nightboat.exe` is the program for Windows on ARM and `nightboat-x64.exe` the one for Intel and AMD; other kinds come later. `PROGRAM` in `src/update.rs` picks the right one. On the old `johncat1/tubefast` page the same file is also published as `drift-arm64.exe`, which older installs look for. The `DriftRemote` window class and the `DRIFTS01` mark in saved songs stay too: Abyss and existing song files depend on them.
 
 YouTube Music desktop client in Rust + Slint 1.19 (winit, software renderer, no OpenGL). No browser engine. Windows, macOS, Linux. Public repo `johncat1/nightboat`, which was `johncat1/tubefast` until January 2027; started from `yigitbozyaka/tubefast`, whose copyright line must stay in `LICENSE`. MIT, Rust 1.95, edition 2024.
 
@@ -87,10 +87,10 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 
 ## Moonlight builds
 
-Push to `moonlight-builds` to publish a test version. The workflow runs the tests on ARM64 first, then replaces the `moonlight` prerelease. Only people who turned on Moonlight builds get it, inside the app. Keep `version` in `Cargo.toml` at the last released version on that branch: `0.28.2-moonlight.N` sorts after 0.28.2 and before 0.29.0, so the real release replaces it.
+Push to `moonlight-builds` to publish a test version. The workflow runs the tests on ARM64 and x64 first, then replaces the `moonlight` prerelease. Only people who turned on Moonlight builds get it, inside the app. Keep `version` in `Cargo.toml` at the last released version on that branch: `0.28.2-moonlight.N` sorts after 0.28.2 and before 0.29.0, so the real release replaces it.
 
 ## Releasing
 
 1. Bump `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` updates, add new features to the README table, check `RELEASE_NOTES.md`.
 2. PR titled `Nightboat X.Y.Z`, merge.
-3. Push tag `vX.Y.Z` on `master`. `.github/workflows/release.yml` builds Windows ARM64, writes `SHA256SUMS.txt`, publishes the release. The in-app updater picks it up from `releases/latest`.
+3. Push tag `vX.Y.Z` on `master`. `.github/workflows/release.yml` builds Windows ARM64 and x64, writes `SHA256SUMS.txt`, publishes the release. The in-app updater picks it up from `releases/latest`.

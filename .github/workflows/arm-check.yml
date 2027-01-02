@@ -11,6 +11,10 @@ concurrency:
   group: arm-check-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
 jobs:
   nightboat:
     strategy:
