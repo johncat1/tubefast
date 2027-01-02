@@ -64,7 +64,9 @@ export global Shell {
     in-out property <bool> drawer;
     out property <bool> queue-shown: root.beside ? root.queue-open : root.drawer;
     public function toggle-queue() {
-        if (root.beside) {
+        if (root.expanded) {
+            Press.flag("lyrics-open", false);
+        } else if (root.beside) {
             Press.act("queue", "");
         } else {
             root.drawer = !root.drawer;
@@ -1249,7 +1251,7 @@ export component PlayerBar inherits Rectangle {
             alignment: center;
             IconButton {
                 icon: Icon.queue;
-                active: Shell.queue-shown;
+                active: Shell.expanded ? Shell.page != "lyrics" : Shell.queue-shown;
                 hint: "Queue";
                 above: true;
                 clicked => { Shell.toggle-queue(); }

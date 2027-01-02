@@ -2,3 +2,5 @@
 /vendor/opus-decoder/target/
 /vendor/opus-decoder/Cargo.lock
 /sky/target
+/vendor/softbuffer/target/
+/vendor/softbuffer/Cargo.lock
