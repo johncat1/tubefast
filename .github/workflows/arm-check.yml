@@ -79,18 +79,6 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
           $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match "Hostx64.x64" | Select-Object -First 1
           & $dumpbin.FullName /dependents target/release/tubefast.exe | Select-String "\.dll" | ForEach-Object { "NEEDS $($_.Line.Trim())" }
-      - name: Try newer processor instructions
-        if: matrix.kind == 'x64'
-        shell: pwsh
-        env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=x86-64-v3
-        run: |
-          cargo build --release --locked --features demo --target-dir target/newer
-          $env:NIGHTBOAT_SIZE = "2304x1536"; $env:NIGHTBOAT_SCALE = "1"; $env:NIGHTBOAT_STYLE = "1"
-          foreach ($page in "home", "lyrics") {
-            $env:NIGHTBOAT_PAGE = $page
-            ./.github/measure.ps1 -Exe target/newer/release/tubefast.exe -Label "newer-$page"
-          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

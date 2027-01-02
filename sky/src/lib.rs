@@ -166,6 +166,18 @@ pub struct Sky {
     mixed: [Vec<u16>; 3],
 }
 
+#[inline(always)]
+fn at_least(value: f32, least: f32) -> f32 {
+    if value > least { value } else { least }
+}
+
+#[inline(always)]
+fn whole_shade(value: f32) -> u16 {
+    let value = at_least(value, 0.0);
+    let value = if value < 255.0 * FINE { value } else { 255.0 * FINE };
+    unsafe { value.to_int_unchecked::<i32>() as u16 }
+}
+
 fn chance(at: usize, salt: f32) -> f32 {
     ((at as f32 * 12.9898 + salt * 78.233).sin() * 43_758.547).rem_euclid(1.0)
 }
@@ -538,6 +550,21 @@ impl Sky {
     }
 
     pub fn paint(&mut self, rows: Range<u32>, columns: Range<u32>, out: &mut [u32]) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { self.paint_in_wide_steps(rows, columns, out) };
+        }
+        self.paint_rows(rows, columns, out);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn paint_in_wide_steps(&mut self, rows: Range<u32>, columns: Range<u32>, out: &mut [u32]) {
+        self.paint_rows(rows, columns, out);
+    }
+
+    #[inline(always)]
+    fn paint_rows(&mut self, rows: Range<u32>, columns: Range<u32>, out: &mut [u32]) {
         let wide = columns.len();
         for (y, line) in rows.zip(out.chunks_exact_mut(wide)) {
             let last = self.half[1] as i64 - 1;
@@ -556,6 +583,7 @@ impl Sky {
         }
     }
 
+    #[inline(always)]
     fn half_row(&mut self, y: usize, kept: usize) -> usize {
         if let Some(at) = self.held.iter().position(|held| *held == Some(y)) {
             return at;
@@ -569,6 +597,7 @@ impl Sky {
         at
     }
 
+    #[inline(always)]
     fn ground(&self, y: usize, row: &mut [Vec<u16>; 3]) {
         let Some(plate) = &self.plate else {
             let down = y as f32 / self.half[1] as f32;
@@ -580,7 +609,7 @@ impl Sky {
                 let flat = (base + tide * foot) * FINE;
                 let lift = ((glow - base) * top - tide * foot * 0.6) * FINE;
                 for (pixel, near) in row[side].iter_mut().zip(&self.near) {
-                    *pixel = (flat + lift * near) as i32 as u16;
+                    *pixel = whole_shade(flat + lift * near);
                 }
             }
             return;
@@ -609,6 +638,7 @@ impl Sky {
         }
     }
 
+    #[inline(always)]
     fn brighten(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
         let at = y as f32;
         let width = self.half[0];
@@ -638,7 +668,7 @@ impl Sky {
                 let down = (at - glow.y) / glow.reach;
                 for (x, sum) in shine.iter_mut().enumerate() {
                     let across = (x as f32 - glow.x) / glow.reach;
-                    let near = (1.0 - across * across - down * down).max(0.0);
+                    let near = at_least(1.0 - across * across - down * down, 0.0);
                     *sum += near * near * glow.shine;
                 }
             }
@@ -646,7 +676,7 @@ impl Sky {
                 let tones = &self.tones[side][from..to];
                 for ((pixel, shine), tone) in row[side][from..to].iter_mut().zip(&*shine).zip(tones) {
                     let now = f32::from(*pixel);
-                    *pixel = (now + (tone - now * 0.35).max(0.0) * shine).min(255.0 * FINE) as i32 as u16;
+                    *pixel = whole_shade(now + at_least(tone - now * 0.35, 0.0) * shine);
                 }
             }
         }
@@ -665,14 +695,15 @@ impl Sky {
 }
 
 impl Veil {
+    #[inline(always)]
     fn light(&self, at: f32, sums: &mut [f32]) {
         if at < self.rows[0] - 1.0 || at > self.rows[1] + 1.0 {
             return;
         }
         let edges = self.high.iter().zip(&self.low);
         for (((sum, (high, low)), soft), power) in sums.iter_mut().zip(edges).zip(&self.soft).zip(&self.shine) {
-            let outside = (high - at).max(at - low).max(0.0) * soft;
-            let near = (1.0 - outside).max(0.0);
+            let outside = at_least(at_least(high - at, at - low), 0.0) * soft;
+            let near = at_least(1.0 - outside, 0.0);
             *sum += near * near * power;
         }
     }
@@ -780,6 +811,7 @@ impl Sprite {
     }
 }
 
+#[inline(always)]
 fn widen([near, far]: [&[Vec<u16>; 3]; 2], grain: &[Vec<u16>; 2], mixed: &mut [Vec<u16>; 3], start: usize, out: &mut [u32]) {
     let count = near[0].len();
     let from = (start / 2).saturating_sub(1);
@@ -876,6 +908,19 @@ mod tests {
             }
         }
         assert!(whole.iter().all(|pixel| pixel >> 24 == 255));
+    }
+
+    #[test]
+    fn newer_processors_paint_the_very_same_picture() {
+        for motion in [Motion::Ribbons, Motion::Rain, Motion::Water { line: 0.5, boat: false }] {
+            let mut sky = plain([640, 400], motion);
+            sky.advance(21.3);
+            let mut pictures = [vec![0; 640 * 400], vec![0; 640 * 400]];
+            sky.paint(0..400, 0..640, &mut pictures[0]);
+            sky.advance(21.3);
+            sky.paint_rows(0..400, 0..640, &mut pictures[1]);
+            assert!(pictures[0] == pictures[1]);
+        }
     }
 
     #[test]
