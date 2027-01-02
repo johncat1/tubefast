@@ -21,6 +21,7 @@ export global Side {
     in property <[SideRow]> rows;
     in property <length> total;
     in property <bool> collapsed;
+    in property <bool> forced;
     in property <length> width: 244px;
     in property <bool> compact;
     in property <bool> liked: true;
@@ -59,6 +60,16 @@ export global Shell {
     in property <bool> may-forward;
     in property <bool> expanded;
     in property <bool> queue-open;
+    in property <bool> beside: true;
+    in-out property <bool> drawer;
+    out property <bool> queue-shown: root.beside ? root.queue-open : root.drawer;
+    public function toggle-queue() {
+        if (root.beside) {
+            Press.act("queue", "");
+        } else {
+            root.drawer = !root.drawer;
+        }
+    }
     in property <length> queue-width: 336px;
     in-out property <string> query;
     callback search-typed(string);
@@ -129,8 +140,9 @@ component NavItem inherits Rectangle {
     in property <string> trail;
     in property <bool> active;
     in property <bool> rail;
+    in property <bool> short;
     callback clicked();
-    height: root.rail ? 46px : 40px;
+    height: root.rail ? (root.short ? 36px : 46px) : root.short ? 35px : 40px;
     border-radius: 11px;
     background: root.active ? Ink.lift : touch.lit ? Ink.wash : Ink.none;
     animate background { duration: Motion.quick; }
@@ -257,6 +269,7 @@ component SideView inherits Rectangle {
 
 export component Sidebar inherits Sheet {
     property <bool> rail: Side.collapsed;
+    property <bool> short: root.height < 590px;
     property <length> pad: 12px;
     VerticalLayout {
         padding-left: root.pad;
@@ -289,15 +302,17 @@ export component Sidebar inherits Sheet {
                 clicked => { Press.flag("collapse", true); }
             }
         }
-        Rectangle { height: 8px; }
-        if root.rail: NavItem {
+        Rectangle { height: root.short ? 0px : 8px; }
+        if root.rail && !Side.forced: NavItem {
             rail: true;
+            short: root.short;
             icon: Icon.caret-line-right;
             text: "Expand sidebar (Ctrl+B)";
             clicked => { Press.flag("collapse", false); }
         }
         NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.house;
             text: "Home";
             active: Shell.page == "home";
@@ -305,6 +320,7 @@ export component Sidebar inherits Sheet {
         }
         NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.books;
             text: "Library";
             trail: Side.library-count;
@@ -313,6 +329,7 @@ export component Sidebar inherits Sheet {
         }
         if Side.liked: NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.heart;
             text: "Liked songs";
             trail: Side.liked-count;
@@ -321,6 +338,7 @@ export component Sidebar inherits Sheet {
         }
         if Side.recent: NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.clock-counter-clockwise;
             text: "Recently played";
             trail: Side.recent-count;
@@ -329,6 +347,7 @@ export component Sidebar inherits Sheet {
         }
         NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.chart-bar;
             text: "Your stats";
             active: Shell.page == "stats";
@@ -336,12 +355,13 @@ export component Sidebar inherits Sheet {
         }
         NavItem {
             rail: root.rail;
+            short: root.short;
             icon: Icon.puzzle-piece;
             text: "Plugins";
             active: Shell.page == "plugins";
             clicked => { Press.act("go", "plugins"); }
         }
-        Rectangle { height: root.rail ? 6px : 14px; }
+        Rectangle { height: root.rail || root.short ? 4px : 14px; }
         if !root.rail: Rectangle {
             height: 32px;
             Words {
@@ -409,7 +429,7 @@ export component Sidebar inherits Sheet {
         list := Scroller {
             barless: root.rail;
             vertical-stretch: 1;
-            min-height: 40px;
+            min-height: 0px;
             content: Side.total;
             scrolled => { Side.seen(-self.offset, self.height); }
             changed height => { Side.seen(-self.offset, self.height); }
@@ -471,6 +491,7 @@ export component Sidebar inherits Sheet {
                 }
             }
         }
+        Rectangle { height: 1px; background: list.content > list.height + 1px ? Ink.hair : Ink.none; }
         if Side.update != "": Rectangle {
             height: 46px;
             border-radius: 12px;
@@ -569,6 +590,7 @@ export component Sidebar inherits Sheet {
         }
         if root.rail: NavItem {
             rail: true;
+            short: root.short;
             icon: Icon.gear-six;
             text: "Settings";
             active: Shell.page == "settings";
@@ -576,6 +598,7 @@ export component Sidebar inherits Sheet {
         }
         if root.rail: NavItem {
             rail: true;
+            short: root.short;
             icon: Icon.user-circle;
             text: Side.signed-in ? Side.account : "Sign in";
             clicked => {
@@ -650,10 +673,10 @@ export component TopBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            if Now.any && !Shell.queue-open: IconButton {
+            if Now.any && !Shell.queue-shown: IconButton {
                 icon: Icon.caret-line-left;
                 hint: "Show queue";
-                clicked => { Press.act("queue", ""); }
+                clicked => { Shell.toggle-queue(); }
             }
         }
     }
@@ -873,7 +896,7 @@ export component QueuePanel inherits Sheet {
                 icon: Icon.caret-line-right;
                 symbol: 18px;
                 hint: "Hide queue";
-                clicked => { Press.act("queue", ""); }
+                clicked => { Shell.toggle-queue(); }
             }
         }
         Rectangle { height: 8px; }
@@ -1014,7 +1037,14 @@ export component Waterline inherits Rectangle {
 }
 
 export component PlayerBar inherits Rectangle {
-    property <length> middle: root.width / 2;
+    property <bool> slim: root.width < 940px;
+    property <bool> slimmer: root.width < 800px;
+    property <bool> tiny: root.width < 700px;
+    property <length> half: root.tiny ? 84px : 132px;
+    property <length> middle: root.tiny ? root.width - 234px : root.width / 2;
+    property <length> room: root.middle - root.half - 102px;
+    property <bool> disliking: Now.any && root.width > 1180px;
+    property <bool> liking: Now.any && !root.tiny;
     property <length> mid: root.height / 2 + 4px;
     Rectangle {
         border-radius: Size.radius + 2px;
@@ -1050,12 +1080,12 @@ export component PlayerBar inherits Rectangle {
     HorizontalLayout {
         x: 90px;
         y: root.mid - 22px;
-        width: root.middle - 180px - self.x;
+        width: root.room;
         height: 44px;
         spacing: 2px;
         alignment: start;
         VerticalLayout {
-            max-width: parent.width - 120px;
+            max-width: parent.width - (!root.liking ? 0px : root.slimmer ? 54px : 94px) - (root.disliking ? 40px : 0px);
             alignment: center;
             spacing: 2px;
             Words {
@@ -1076,7 +1106,7 @@ export component PlayerBar inherits Rectangle {
             }
         }
         Rectangle { width: 10px; }
-        if Now.any: VerticalLayout {
+        if root.liking: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Icon.heart;
@@ -1087,7 +1117,7 @@ export component PlayerBar inherits Rectangle {
                 clicked => { Press.act("like", ""); }
             }
         }
-        if Now.any && root.width > 1180px: VerticalLayout {
+        if root.disliking: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Icon.thumbs-down;
@@ -1098,7 +1128,7 @@ export component PlayerBar inherits Rectangle {
                 clicked => { Press.act("dislike", ""); }
             }
         }
-        if Now.any: VerticalLayout {
+        if root.liking && !root.slimmer: VerticalLayout {
             alignment: center;
             more := IconButton {
                 icon: Icon.dots-three;
@@ -1109,7 +1139,7 @@ export component PlayerBar inherits Rectangle {
             }
         }
     }
-    IconButton {
+    if !root.tiny: IconButton {
         x: root.middle - 128px;
         y: root.mid - 19px;
         icon: Icon.shuffle;
@@ -1162,7 +1192,7 @@ export component PlayerBar inherits Rectangle {
         above: true;
         clicked => { Press.act("next", ""); }
     }
-    IconButton {
+    if !root.tiny: IconButton {
         x: root.middle + 90px;
         y: root.mid - 19px;
         icon: Now.repeat == 2 ? Icon.repeat-once : Icon.repeat;
@@ -1184,7 +1214,7 @@ export component PlayerBar inherits Rectangle {
             overflow: clip;
         }
         Rectangle { width: 8px; }
-        VerticalLayout {
+        if !root.slimmer: VerticalLayout {
             alignment: center;
             doze := IconButton {
                 icon: Now.sleeping ? Icon.moon-stars : Icon.moon;
@@ -1194,7 +1224,7 @@ export component PlayerBar inherits Rectangle {
                 clicked => { Queue.menu(-2, doze.absolute-position.x, doze.absolute-position.y); }
             }
         }
-        VerticalLayout {
+        if !root.slim: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Now.speed == 2 ? Icon.lightning : Icon.waves;
@@ -1219,10 +1249,10 @@ export component PlayerBar inherits Rectangle {
             alignment: center;
             IconButton {
                 icon: Icon.queue;
-                active: Shell.queue-open;
+                active: Shell.queue-shown;
                 hint: "Queue";
                 above: true;
-                clicked => { Press.act("queue", ""); }
+                clicked => { Shell.toggle-queue(); }
             }
         }
         VerticalLayout {
@@ -1234,10 +1264,10 @@ export component PlayerBar inherits Rectangle {
                 clicked => { Press.act("mute", ""); }
             }
         }
-        VerticalLayout {
+        if !root.tiny: VerticalLayout {
             alignment: center;
             loud := Rectangle {
-                width: 104px;
+                width: root.slim ? 76px : 104px;
                 height: 24px;
                 level := Slider {
                     width: 100%;

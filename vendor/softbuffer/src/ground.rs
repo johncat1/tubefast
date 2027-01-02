@@ -27,14 +27,40 @@ pub fn lay(ground: Option<Ground>) {
     GROUND.with_borrow_mut(|laid| *laid = ground);
 }
 
-/// Shows the picture behind the window again, as it is now. False when the window has to be drawn first.
-pub fn stir() -> bool {
+/// Parts of a window of the given size, each as left, top, right and foot.
+pub type Parts<'a> = ([u32; 2], &'a [[u32; 4]]);
+
+/// Shows the picture behind the window again, as it is now, or only the given parts of it when the window still
+/// has the size they were meant for. False when the window has to be drawn first.
+pub fn stir(parts: Option<Parts<'_>>) -> bool {
     #[cfg(target_os = "windows")]
-    return crate::backends::win32::stir();
+    return crate::backends::win32::stir(parts);
     #[cfg(all(feature = "x11", not(any(target_os = "android", target_vendor = "apple", target_os = "redox", target_family = "wasm", target_os = "windows"))))]
-    return crate::backends::x11::stir();
+    return crate::backends::x11::stir(parts);
     #[cfg(not(any(target_os = "windows", all(feature = "x11", not(any(target_os = "android", target_vendor = "apple", target_os = "redox", target_family = "wasm", target_os = "windows"))))))]
-    true
+    {
+        let _ = parts;
+        true
+    }
+}
+
+pub(crate) fn rects(parts: Option<Parts<'_>>, [width, height]: [u32; 2]) -> Vec<Rect> {
+    let whole = [[0, 0, width, height]];
+    let parts = match parts {
+        Some((size, parts)) if size == [width, height] => parts,
+        _ => &whole,
+    };
+    parts
+        .iter()
+        .filter_map(|[left, top, right, foot]| {
+            Some(Rect {
+                x: *left,
+                y: *top,
+                width: (*right).min(width).checked_sub(*left)?.try_into().ok()?,
+                height: (*foot).min(height).checked_sub(*top)?.try_into().ok()?,
+            })
+        })
+        .collect()
 }
 
 /// Has the next drawing start from nothing.
@@ -90,6 +116,21 @@ pub(crate) fn mix(drawn: &[u32], size: [u32; 2], rect: Rect, mut send: impl FnMu
 }
 
 fn over(drawn: &[u32], line: &mut [u32]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { over_in_wide_steps(drawn, line) };
+    }
+    over_each(drawn, line);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn over_in_wide_steps(drawn: &[u32], line: &mut [u32]) {
+    over_each(drawn, line);
+}
+
+#[inline(always)]
+fn over_each(drawn: &[u32], line: &mut [u32]) {
     for (drawn, line) in drawn.chunks(RUN).zip(line.chunks_mut(RUN)) {
         let (any, all) = drawn.iter().fold((0, u32::MAX), |(any, all), pixel| (any | pixel, all & pixel));
         if any == 0 {
@@ -121,6 +162,34 @@ mod tests {
         assert_eq!(line[1], 0xFF12_3456);
         assert_eq!(line[2], 0xFF7F_7F7F);
         assert!(line[3] >= 0xFFFE_FEFE);
+    }
+
+    #[test]
+    fn parts_stay_inside_the_window_and_only_count_for_its_size() {
+        let parts = [[10, 20, 30, 90], [70, 0, 80, 9], [5, 5, 5, 9]];
+        let found = rects(Some(([64, 48], &parts)), [64, 48]);
+        let [part] = found.as_slice() else { panic!("{found:?}") };
+        assert_eq!((part.x, part.y, part.width.get(), part.height.get()), (10, 20, 20, 28));
+        for found in [rects(Some(([60, 48], &parts)), [64, 48]), rects(None, [64, 48])] {
+            assert_eq!((found.len(), found[0].width.get(), found[0].height.get()), (1, 64, 48));
+        }
+    }
+
+    #[test]
+    fn newer_processors_mix_the_very_same_picture() {
+        let many = |salt: u32| (0..997u32).map(move |at| (at ^ salt).wrapping_mul(2_654_435_761));
+        let drawn: Vec<u32> = many(7)
+            .enumerate()
+            .map(|(at, pixel)| match at / 40 % 3 {
+                0 => 0,
+                1 => pixel | 0xFF00_0000,
+                _ => 0x8000_0000 | pixel & 0x007F_7F7F,
+            })
+            .collect();
+        let mut lines = [many(3).collect::<Vec<u32>>(), many(3).collect()];
+        over(&drawn, &mut lines[0]);
+        over_each(&drawn, &mut lines[1]);
+        assert!(lines[0] == lines[1]);
     }
 
     #[test]

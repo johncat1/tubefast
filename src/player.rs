@@ -2618,6 +2618,7 @@ impl Status {
         self.0.buffered.store(640, Relaxed);
         self.0.paused.store(false, Relaxed);
         self.0.loading.store(false, Relaxed);
+        self.0.buffering.store(false, Relaxed);
         self.0.failed.store(false, Relaxed);
     }
 
@@ -2640,6 +2641,9 @@ impl Status {
     }
 
     pub fn heard_ms(&self) -> u64 {
+        if cfg!(feature = "demo") {
+            return self.0.position_ms.load(Relaxed);
+        }
         self.0.heard_ms().max(0.0) as u64
     }
 

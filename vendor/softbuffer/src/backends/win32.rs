@@ -79,7 +79,7 @@ pub fn hold(held: bool) {
     HELD.store(held, Ordering::Relaxed);
 }
 
-pub fn stir() -> bool {
+pub fn stir(parts: Option<ground::Parts<'_>>) -> bool {
     if HELD.load(Ordering::Relaxed) {
         return true;
     }
@@ -88,11 +88,9 @@ pub fn stir() -> bool {
     };
     let [width, height] = shown.size;
     let drawn = unsafe { slice::from_raw_parts(shown.pixels.as_ptr(), width as usize * height as usize) };
-    let (Some(wide), Some(tall)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-        return false;
-    };
-    let all = Rect { x: 0, y: 0, width: wide, height: tall };
-    ground::mix(drawn, shown.size, all, |part, pixels| send(shown.dc, part, width, pixels.as_ptr()));
+    for rect in ground::rects(parts, shown.size) {
+        ground::mix(drawn, shown.size, rect, |part, pixels| send(shown.dc, part, part.width.get(), pixels.as_ptr()));
+    }
     true
 }
 

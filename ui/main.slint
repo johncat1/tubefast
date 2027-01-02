@@ -30,7 +30,7 @@ component Body inherits Rectangle {
         height: root.tall;
     }
     property <length> left: sidebar.x + sidebar.width;
-    property <bool> beside: Shell.queue-open && root.width - root.left > 560px + Shell.queue-width;
+    property <bool> beside: Shell.beside && Shell.queue-shown;
     property <length> room: root.width - root.left - (root.beside ? Shell.queue-width + Size.edge : 0px);
     TopBar {
         x: root.left;
@@ -47,11 +47,12 @@ component Body inherits Rectangle {
         if Shell.page == "settings" || Shell.page == "plugins": PrefsPage { }
         if Shell.page == "stats": StatsPage { }
     }
-    if Shell.queue-open: QueuePanel {
-        solid: !root.beside;
+    if Shell.queue-shown && !Shell.beside: TouchArea { clicked => { Shell.drawer = false; } scroll-event => { return accept; } }
+    if Shell.queue-shown: QueuePanel {
+        solid: !Shell.beside;
         x: root.width - self.width - Size.edge;
         y: Size.edge;
-        width: Shell.queue-width;
+        width: min(Shell.queue-width, root.width - root.left - 2 * Size.edge);
         height: root.tall;
     }
 }
@@ -59,8 +60,8 @@ component Body inherits Rectangle {
 export component MainWindow inherits Window {
     title: "Nightboat";
     icon: @image-url("../assets/icon.png");
-    min-width: 940px;
-    min-height: 600px;
+    min-width: 560px;
+    min-height: 540px;
     preferred-width: 1360px;
     preferred-height: 860px;
     background: Backdrop.laid ? transparent : Ink.base;
@@ -68,10 +69,11 @@ export component MainWindow inherits Window {
     default-font-size: 15px;
     in property <bool> awake: true;
     property <length> stage: root.width - clamp(root.width * 0.4, 380px, 620px) - 24px;
-    out property <length> dock-x: Shell.expanded ? 40px : Size.edge;
-    out property <length> dock-width: Shell.expanded ? root.stage - 60px : root.width - 2 * Size.edge;
-    out property <length> dock-height: Shell.expanded ? 170px : Size.dock;
-    out property <length> dock-y: root.height - root.dock-height - (Shell.expanded ? Size.bar : Size.edge);
+    property <bool> apart: Shell.expanded && root.width >= Size.stacked;
+    out property <length> dock-x: root.apart ? 40px : Size.edge;
+    out property <length> dock-width: root.apart ? root.stage - 60px : root.width - 2 * Size.edge;
+    out property <length> dock-height: root.apart ? 170px : Size.dock;
+    out property <length> dock-y: root.height - root.dock-height - (root.apart ? Size.bar : Size.edge);
     callback release-keys();
     release-keys => { rest.focus(); }
     public function copy-text(words: string) {

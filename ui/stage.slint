@@ -42,6 +42,7 @@ component LyricRow inherits VerticalLayout {
     in property <bool> lit;
     in property <bool> sung;
     in property <bool> live;
+    in property <bool> armed;
     in property <length> size: 25px;
     callback chosen();
     callback placed(length, length);
@@ -51,7 +52,7 @@ component LyricRow inherits VerticalLayout {
     opacity: root.lit || !root.live ? 1 : root.hovered ? 0.75 : root.sung ? 0.34 : 0.46;
     animate opacity { duration: Motion.settle; }
     property <bool> hovered;
-    property <bool> here: root.lit;
+    property <bool> here: root.lit && root.armed;
     changed here => { if (self.here) { root.placed(self.y, self.height); } }
     if root.line.text == "": Rectangle { height: 14px; }
     if root.line.text != "": Text {
@@ -128,9 +129,24 @@ component LyricsView inherits Rectangle {
     property <bool> follow: true;
     property <length> want: 0px;
     property <int> turn: Lyrics.turn;
+    property <bool> armed: false;
+    property <bool> gliding: false;
     changed turn => {
+        root.gliding = false;
+        root.armed = false;
         root.follow = true;
         list.offset = 0px;
+    }
+    Timer {
+        interval: 50ms;
+        running: !root.gliding;
+        triggered => {
+            if (root.armed) {
+                root.gliding = true;
+            } else {
+                root.armed = true;
+            }
+        }
     }
     function aim(at: length, tall: length) {
         root.want = max(0px, min(at + tall / 2 - root.height * 0.38, max(0px, list.content - list.height)));
@@ -167,10 +183,10 @@ component LyricsView inherits Rectangle {
     list := Scroller {
         visible: Lyrics.state == 1;
         content: words.preferred-height;
-        glide: root.follow;
+        glide: root.follow && root.gliding;
         turned => { if (Lyrics.synced && !Lyrics.tapping) { root.follow = false; } }
         words := VerticalLayout {
-            width: list.width - 18px;
+            width: list.width - 30px;
             alignment: start;
             padding-top: 4px;
             if Lyrics.tapping: VerticalLayout {
@@ -195,6 +211,7 @@ component LyricsView inherits Rectangle {
             for line[at] in Lyrics.lines: LyricRow {
                 line: line;
                 live: Lyrics.synced || Lyrics.tapping;
+                armed: root.armed;
                 lit: Lyrics.tapping ? at == Lyrics.tapped : at == Lyrics.current;
                 sung: at < (Lyrics.tapping ? Lyrics.tapped : Lyrics.current);
                 chosen => {
@@ -223,7 +240,8 @@ export component StageView inherits Rectangle {
     in property <length> foot;
     property <length> tall: root.height - root.foot;
     property <bool> lyrics: Shell.page == "lyrics";
-    property <length> card: clamp(root.width * 0.4, 380px, 620px);
+    property <bool> stacked: root.width < Size.stacked;
+    property <length> card: root.stacked ? root.width - 40px : clamp(root.width * 0.4, 380px, 620px);
     property <length> stage: root.width - root.card - 24px;
     property <length> side: round(clamp(min(root.stage - 120px, root.tall - 250px), 160px, 680px) / 2px) * 2px;
     Rectangle { background: @linear-gradient(150deg, Stage.glow.with-alpha(0.55) 0%, Ink.base.with-alpha(0.34) 70%); }
@@ -237,6 +255,7 @@ export component StageView inherits Rectangle {
         clicked => { Press.act("expand", ""); }
     }
     shade := Rectangle {
+        visible: !root.stacked;
         x: (root.stage - self.width) / 2 + 8px;
         y: max(64px, (root.tall - root.side - 110px) / 2);
         width: root.side;
@@ -248,6 +267,7 @@ export component StageView inherits Rectangle {
         background: Ink.sheet;
     }
     Cover {
+        visible: !root.stacked;
         x: shade.x;
         y: shade.y;
         width: root.side;
@@ -256,6 +276,7 @@ export component StageView inherits Rectangle {
         url: Now.cover;
     }
     VerticalLayout {
+        visible: !root.stacked;
         x: max(30px, shade.x - 60px);
         y: shade.y + root.side + 24px;
         width: root.stage - 2 * self.x + 16px;
@@ -285,9 +306,9 @@ export component StageView inherits Rectangle {
     }
     Rectangle {
         x: root.width - root.card - 20px;
-        y: 20px;
+        y: root.stacked ? 60px : 20px;
         width: root.card;
-        height: root.tall - 32px;
+        height: root.tall - self.y - 12px;
         border-radius: 18px;
         background: Ink.glass;
         border-width: 1px;

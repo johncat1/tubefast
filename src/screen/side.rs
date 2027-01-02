@@ -31,6 +31,7 @@ impl Span {
 }
 
 pub struct SideView {
+    pub narrow: bool,
     pub model: Rc<VecModel<SideRow>>,
     pub slots: Vec<SidebarSlot>,
     spans: Vec<Span>,
@@ -40,6 +41,7 @@ pub struct SideView {
 impl SideView {
     pub fn new() -> Self {
         Self {
+            narrow: false,
             model: Rc::new(VecModel::default()),
             slots: Vec::new(),
             spans: Vec::new(),
@@ -51,7 +53,7 @@ impl SideView {
         let side = ui.global::<Side>();
         let sidebar = &app.saved.sidebar;
         let catalog = app.catalog();
-        let rail = sidebar.collapsed;
+        let rail = sidebar.collapsed || self.narrow;
         self.slots = sidebar.visible_slots(&catalog, &app.sidebar_filter, app.sidebar_kind);
         let mut top = 0.0;
         self.spans = self
@@ -79,6 +81,7 @@ impl SideView {
         let invite = bare && !filtering && pinned;
         side.set_total(top + 10.0);
         side.set_collapsed(rail);
+        side.set_forced(self.narrow);
         side.set_width(sidebar.width);
         side.set_compact(sidebar.compact);
         side.set_liked(sidebar.show_liked);

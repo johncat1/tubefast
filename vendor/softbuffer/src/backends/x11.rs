@@ -160,18 +160,16 @@ impl Shown {
     }
 }
 
-pub fn stir() -> bool {
+pub fn stir(parts: Option<ground::Parts<'_>>) -> bool {
     let Some(shown) = SHOWN.get() else {
         return false;
     };
     let [width, height] = shown.size;
     // SAFETY: cleared when the buffer is replaced, and only the server reads it otherwise.
     let drawn = unsafe { std::slice::from_raw_parts(shown.pixels, width as usize * height as usize) };
-    let (Some(wide), Some(tall)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-        return false;
-    };
-    let all = Rect { x: 0, y: 0, width: wide, height: tall };
-    ground::mix(drawn, shown.size, all, |part, pixels| shown.send(part, pixels));
+    for rect in ground::rects(parts, shown.size) {
+        ground::mix(drawn, shown.size, rect, |part, pixels| shown.send(part, pixels));
+    }
     // SAFETY: as above.
     let _ = unsafe { &*shown.connection }.flush();
     true

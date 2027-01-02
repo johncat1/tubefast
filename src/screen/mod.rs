@@ -36,6 +36,10 @@ mod drawn {
 }
 pub use drawn::*;
 
+const NARROW: f32 = 880.0;
+const EDGE: f32 = 12.0;
+const RAIL: f32 = 72.0;
+const PAGE_LEAST: f32 = 500.0;
 const QUEUE_ROW: f32 = 54.0;
 const QUEUE_BEYOND: usize = 2;
 const COVERS_KEPT_FOR: Duration = Duration::from_millis(2600);
@@ -80,6 +84,24 @@ pub struct Screen {
     singing: RefCell<Singing>,
     scenery: Scenery,
     asleep: Held<bool>,
+    fit: Held<Fit>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Fit {
+    narrow: bool,
+    beside: bool,
+}
+
+impl Fit {
+    fn of(width: f32, side: f32, collapsed: bool, queue: f32) -> Self {
+        let narrow = width < NARROW;
+        let left = EDGE + if collapsed || narrow { RAIL } else { side };
+        Self {
+            narrow,
+            beside: width - left > PAGE_LEAST + queue,
+        }
+    }
 }
 
 struct Strip2 {
@@ -121,6 +143,7 @@ impl Screen {
             singing: RefCell::new(Singing::new(&ui)),
             scenery: Scenery::new(),
             asleep: Held::new(false),
+            fit: Held::default(),
             ui,
         };
         screen.wire();
@@ -270,9 +293,12 @@ impl Screen {
                 singing::light(app, &self.ui);
             }
         }
-        if self.seen_change.replace(app.changed) == app.changed {
+        let fit = self.fitting(app);
+        if self.seen_change.replace(app.changed) == app.changed && self.fit.get() == fit {
             return;
         }
+        self.fit.set(fit);
+        self.side.borrow_mut().narrow = fit.narrow;
         self.side.borrow_mut().refresh(app, &self.ui);
         self.show_shell(app);
         self.show_page(app);
@@ -282,6 +308,13 @@ impl Screen {
         if app.expanded {
             self.singing.borrow_mut().refresh(app, &self.ui);
         }
+    }
+
+    fn fitting(&self, app: &App) -> Fit {
+        let window = self.ui.window();
+        let width = window.size().to_logical(window.scale_factor()).width;
+        let sidebar = &app.saved.sidebar;
+        Fit::of(width, sidebar.width, sidebar.collapsed, app.saved.queue_width)
     }
 
     fn dress(&self, app: &App) {
@@ -390,6 +423,10 @@ impl Screen {
         shell.set_may_back(app.at > 0 || app.expanded);
         shell.set_may_forward(app.at + 1 < app.history.len());
         shell.set_queue_open(app.queue_shown());
+        if shell.get_beside() != self.fit.get().beside {
+            shell.set_beside(self.fit.get().beside);
+            shell.set_drawer(false);
+        }
         shell.set_queue_width(app.saved.queue_width);
         if shell.get_query() != app.query.as_str() {
             shell.set_query(app.query.as_str().into());
@@ -570,5 +607,37 @@ pub fn clock(ms: u64) -> String {
     match seconds / 3600 {
         0 => format!("{}:{:02}", seconds / 60, seconds % 60),
         hours => format!("{hours}:{:02}:{:02}", seconds / 60 % 60, seconds % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_window_folds_the_sidebar_and_lays_the_queue_over_the_page() {
+        let fit = |width| Fit::of(width, 244.0, false, 336.0);
+        assert_eq!(
+            fit(1360.0),
+            Fit {
+                narrow: false,
+                beside: true
+            }
+        );
+        assert_eq!(
+            fit(1000.0),
+            Fit {
+                narrow: false,
+                beside: false
+            }
+        );
+        assert_eq!(
+            fit(700.0),
+            Fit {
+                narrow: true,
+                beside: false
+            }
+        );
+        assert!(Fit::of(1000.0, 244.0, true, 336.0).beside);
     }
 }

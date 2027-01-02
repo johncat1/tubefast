@@ -47,7 +47,7 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `src/game.rs`, `src/remote.rs` | Smart volume (turns the music down for other apps) and the watcher for fullscreen games; `now-playing.json` and the `DriftRemote` window used by Abyss |
 | `src/moment.rs`, `src/sight.rs` | Song position kept apart from the library save; whether another window covers Nightboat or the screen is off |
 | `src/popup.rs`, `src/deal.rs` | Song pop-up: a card drawn once in memory and shown in its own click-through Windows window, kept out of screen captures; the shuffles |
-| `sky/` | The moving backgrounds, drawn at half size and widened as they are shown: ribbons, rain, water, music bars. Its own crate so it is built for speed |
+| `sky/` | The moving backgrounds, drawn at half size and widened as they are shown: ribbons, rain, water, music bars. Its own crate so it is built for speed. `Sky::changes` tells which parts moved since the last step, so only those are mixed and sent; its test compares that with painting everything. `cargo run --release --example time` in `sky/` times each scene |
 | `src/scene.rs`, `src/screen/scenery.rs` | Which background a style has, and its clock: 20 steps a second while music plays and the window can be seen, otherwise nothing. Style indexes in `Saved.style` are fixed; `STYLE_ORDER` in `look.rs` sets the order shown |
 | `src/alphabets.rs` | The Windows fonts offered for letters the app's own font does not have |
 | `src/beat.rs` | The position you hear: anchored in the audio callback, minus the sound still queued, kept per song so a seek or a new song never shows an old position |

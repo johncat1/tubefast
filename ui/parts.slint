@@ -510,6 +510,7 @@ export component Scroller inherits Rectangle {
         mouse-drag-pan-enabled: false;
         interactive: root.panning;
         changed content-y => { root.scrolled(); }
+        animate content-y { duration: root.glide && !Motion.still ? 420ms : 0ms; easing: cubic-bezier(0.3, 0.0, 0.2, 1.0); }
         flicked => { root.turned(); }
         @children
     }

@@ -67,6 +67,11 @@ jobs:
             ./.github/measure.ps1 -Exe $demo -Label $page -Picture
           }
           $env:NIGHTBOAT_PAGE = "home"
+          foreach ($style in 0, 2, 3) {
+            $env:NIGHTBOAT_STYLE = $style
+            ./.github/measure.ps1 -Exe $demo -Label "style$style" -Picture
+          }
+          $env:NIGHTBOAT_STYLE = "1"
           ./.github/measure.ps1 -Exe $demo -Label home -State covered
           $env:NIGHTBOAT_SIZE = "1920x1040"
           ./.github/measure.ps1 -Exe $demo -Label small -State covered

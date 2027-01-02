@@ -1,4 +1,3 @@
-use image::imageops::FilterType;
 use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 
@@ -11,6 +10,11 @@ const KNOT: usize = 8;
 const FINE: f32 = 16.0;
 const FULL: f32 = 256.0;
 const RAINDROPS: usize = 15;
+const SLIDE_STEP: f32 = 8.0;
+const MOST_PARTS: usize = 40;
+const ROWS_BETWEEN: usize = 8;
+const WORTH_JOINING: usize = 400;
+const GLOW_STEP: f32 = 256.0;
 const DITHER: [[u16; 8]; 8] = [
     [0, 32, 8, 40, 2, 34, 10, 42],
     [48, 16, 56, 24, 50, 18, 58, 26],
@@ -65,6 +69,34 @@ pub struct Scene {
 struct Plate {
     wide: usize,
     sides: [Vec<u8>; 3],
+}
+
+/// A part of the picture, in columns and rows of its own half-size grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Patch {
+    columns: [usize; 2],
+    rows: [usize; 2],
+}
+
+impl Patch {
+    fn with(self, other: Self) -> Self {
+        let joined = |one: [usize; 2], other: [usize; 2]| [one[0].min(other[0]), one[1].max(other[1])];
+        Self {
+            columns: joined(self.columns, other.columns),
+            rows: joined(self.rows, other.rows),
+        }
+    }
+
+    fn size(self) -> usize {
+        (self.columns[1] - self.columns[0]) * (self.rows[1] - self.rows[0])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Path {
+    row: usize,
+    slide: usize,
+    part: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +196,11 @@ pub struct Sky {
     veiled: Option<usize>,
     grain: Vec<[Vec<u16>; 2]>,
     mixed: [Vec<u16>; 3],
+    span: [usize; 2],
+    paths: Vec<Path>,
+    bright: Vec<Patch>,
+    changes: Vec<Patch>,
+    everything: bool,
 }
 
 #[inline(always)]
@@ -178,22 +215,66 @@ fn whole_shade(value: f32) -> u16 {
     unsafe { value.to_int_unchecked::<i32>() as u16 }
 }
 
+#[inline(always)]
+fn steepness(steep: f32, thick: f32) -> f32 {
+    thick * (1.0 + steep * steep * 0.25).sqrt()
+}
+
 fn chance(at: usize, salt: f32) -> f32 {
     ((at as f32 * 12.9898 + salt * 78.233).sin() * 43_758.547).rem_euclid(1.0)
 }
 
 pub fn filling(bytes: &[u8], [width, height]: [u32; 2]) -> Option<image::RgbImage> {
-    let picture = image::load_from_memory(bytes).ok()?;
+    let picture = image::load_from_memory(bytes).ok()?.into_rgb8();
     let (wide, tall) = (picture.width() as f32, picture.height() as f32);
     let scale = (width as f32 / wide).max(height as f32 / tall);
     let (across, down) = ((width as f32 / scale).min(wide), (height as f32 / scale).min(tall));
-    let cut = picture.crop_imm(
-        ((wide - across) / 2.0) as u32,
-        ((tall - down) / 2.0) as u32,
-        across.max(1.0) as u32,
-        down.max(1.0) as u32,
-    );
-    Some(cut.resize_exact(width.max(1), height.max(1), FilterType::Triangle).into_rgb8())
+    let corner = [((wide - across) / 2.0) as u32, ((tall - down) / 2.0) as u32];
+    let cut = [across.max(1.0) as u32, down.max(1.0) as u32];
+    Some(fitted(&picture, corner, cut, [width.max(1), height.max(1)]))
+}
+
+fn shares(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
+    let ratio = from as f32 / to as f32;
+    let reach = ratio.max(1.0);
+    (0..to)
+        .map(|at| {
+            let middle = (at as f32 + 0.5) * ratio;
+            let first = (middle - reach).floor().clamp(0.0, from as f32 - 1.0) as usize;
+            let last = ((middle + reach).ceil() as usize).clamp(first + 1, from as usize);
+            let weight = |place: usize| (1.0 - (place as f32 + 0.5 - middle).abs() / reach).max(0.0);
+            let weights: Vec<f32> = (first..last).map(weight).collect();
+            let all = weights.iter().sum::<f32>().max(f32::EPSILON);
+            (first, weights.iter().map(|weight| weight / all).collect())
+        })
+        .collect()
+}
+
+fn fitted(picture: &image::RgbImage, [left, top]: [u32; 2], [across, down]: [u32; 2], [width, height]: [u32; 2]) -> image::RgbImage {
+    let (columns, rows) = (shares(across, width), shares(down, height));
+    let stride = picture.width() as usize * 3;
+    let long = across as usize * 3;
+    let mut line = vec![0.0f32; long];
+    let mut out = image::RgbImage::new(width, height);
+    for ((first, weights), pixels) in rows.iter().zip(out.chunks_exact_mut(width as usize * 3)) {
+        line.fill(0.0);
+        for (row, weight) in (top as usize + first..).zip(weights) {
+            let from = row * stride + left as usize * 3;
+            for (sum, side) in line.iter_mut().zip(&picture.as_raw()[from..from + long]) {
+                *sum += f32::from(*side) * weight;
+            }
+        }
+        for ((first, weights), pixel) in columns.iter().zip(pixels.as_chunks_mut::<3>().0) {
+            let mut sums = [0.0f32; 3];
+            for (sides, weight) in line[first * 3..].as_chunks::<3>().0.iter().zip(weights) {
+                for side in 0..3 {
+                    sums[side] += sides[side] * weight;
+                }
+            }
+            *pixel = sums.map(|sum| (sum + 0.5).clamp(0.0, 255.0) as u8);
+        }
+    }
+    out
 }
 
 pub fn covering(window: [u32; 2]) -> f32 {
@@ -267,6 +348,11 @@ impl Sky {
                 .map(|row| [0, 1].map(|odd| (0..half[0]).map(|x| row[(x * 2 + odd) % 8] * 4).collect()))
                 .collect(),
             mixed: empty(),
+            span: [0, half[0]],
+            paths: vec![Path::default(); half[1]],
+            bright: Vec::new(),
+            changes: Vec::new(),
+            everything: true,
         };
         sky.advance(20.0);
         Some(sky)
@@ -287,6 +373,52 @@ impl Sky {
             }
         }
         self.held = [None; 2];
+        self.everything = true;
+    }
+
+    /// What looks different since this was last asked, as left, top, right and foot. None when it is nearly everything.
+    pub fn changes(&mut self) -> Option<Vec<[u32; 4]>> {
+        let parts = std::mem::take(&mut self.changes);
+        if std::mem::take(&mut self.everything) {
+            return None;
+        }
+        let whole = |[from, to]: [usize; 2], most: u32| [(from * 2).saturating_sub(1) as u32, (to as u32 * 2 + 1).min(most)];
+        let parts: Vec<[u32; 4]> = parts
+            .iter()
+            .map(|part| {
+                let (columns, rows) = (whole(part.columns, self.window[0]), whole(part.rows, self.window[1]));
+                [columns[0], rows[0], columns[1], rows[1]]
+            })
+            .filter(|[left, top, right, foot]| left < right && top < foot)
+            .collect();
+        let size = |[left, top, right, foot]: &[u32; 4]| u64::from(right - left) * u64::from(foot - top);
+        let all = u64::from(self.window[0]) * u64::from(self.window[1]);
+        (parts.len() <= MOST_PARTS && parts.iter().map(size).sum::<u64>() * 10 < all * 9).then_some(parts)
+    }
+
+    fn change(&mut self, x: [f32; 2], y: [f32; 2]) {
+        let span = |[from, to]: [f32; 2], most: usize| {
+            let from = from.floor().max(0.0) as usize;
+            [from.min(most), ((to.ceil().max(-1.0) + 1.0) as usize).min(most)]
+        };
+        let (columns, rows) = (span(x, self.half[0]), span(y, self.half[1]));
+        if columns[0] >= columns[1] || rows[0] >= rows[1] {
+            return;
+        }
+        let wanted = Patch { columns, rows };
+        let alike = self.changes.iter_mut().find(|part| {
+            let both = part.with(wanted);
+            both.size() <= part.size() + wanted.size() + WORTH_JOINING
+        });
+        match alike {
+            Some(part) => *part = part.with(wanted),
+            None => self.changes.push(wanted),
+        }
+    }
+
+    fn change_patch(&mut self, patch: Patch) {
+        let span = |[from, to]: [usize; 2]| [from as f32, to as f32 - 1.0];
+        self.change(span(patch.columns), span(patch.rows));
     }
 
     pub fn dance(&mut self, bars: &[f32], beat: f32, dock: Dock) {
@@ -297,8 +429,10 @@ impl Sky {
     }
 
     pub fn advance(&mut self, time: f32) {
+        let quicker = time - self.time;
         self.time = time;
         self.veiled = None;
+        let before = std::mem::take(&mut self.bright);
         self.held = [None; 2];
         let width = self.half[0];
         for (y, lit) in self.lit.iter_mut().enumerate() {
@@ -322,22 +456,94 @@ impl Sky {
             }
             Motion::Rain => self.rain(),
             Motion::Water { line, boat } => {
+                if !(0.0..1.0).contains(&quicker) {
+                    self.everything = true;
+                }
+                self.follow_paths(line);
                 if boat {
+                    if let Some(size) = self.sprite.as_ref().map(|sprite| sprite.size.map(|side| side as f32)) {
+                        let ([left, top], pad) = (self.boat, size[0] * 0.08 + 8.0);
+                        self.change([left - pad, left + size[0] + pad], [top - pad, top + size[1] + pad]);
+                    }
                     self.stars(line);
                     self.water_glints(line, 34, [0.62, 0.14]);
                 } else {
                     self.water_glints(line, 60, [0.62, 0.26]);
                     let [width, height] = self.half.map(|side| side as f32);
-                    self.glow = Some(Spark {
+                    let glow = Spark {
                         x: 0.62 * width,
                         y: line.min(height),
                         reach: 0.34 * width,
-                        shine: 0.13 + 0.07 * (time * TAU / 9.0).sin(),
-                    });
+                        shine: ((0.13 + 0.07 * (time * TAU / 9.0).sin()) * GLOW_STEP).round() / GLOW_STEP,
+                    };
+                    if self.glow.replace(glow).is_none_or(|before| before.shine != glow.shine) {
+                        self.change(
+                            [glow.x - glow.reach, glow.x + glow.reach],
+                            [glow.y - glow.reach, glow.y + glow.reach],
+                        );
+                    }
                 }
             }
         }
         self.bar_light();
+        if self.motion == Motion::Ribbons {
+            self.everything = true;
+        }
+        let bright = std::mem::take(&mut self.bright);
+        for patch in before.iter().chain(&bright) {
+            self.change_patch(*patch);
+        }
+        self.bright = bright;
+    }
+
+    fn follow_paths(&mut self, line: f32) {
+        let height = self.half[1];
+        let mut run: Option<[usize; 2]> = None;
+        for y in 0..height {
+            let path = self.path(y, line);
+            if std::mem::replace(&mut self.paths[y], path) == path {
+                continue;
+            }
+            run = match run {
+                Some([top, foot]) if y - foot <= ROWS_BETWEEN => Some([top, y + 1]),
+                before => {
+                    self.change_rows(before);
+                    Some([y, y + 1])
+                }
+            };
+        }
+        self.change_rows(run);
+    }
+
+    fn change_rows(&mut self, rows: Option<[usize; 2]>) {
+        if let Some(rows) = rows {
+            self.change_patch(Patch {
+                columns: [0, self.half[0]],
+                rows,
+            });
+        }
+    }
+
+    fn path(&self, y: usize, line: f32) -> Path {
+        let at = y as f32;
+        let height = self.half[1];
+        let (slide, row) = if at > line {
+            let depth = (at - line) / (height as f32 - line);
+            let reach = 0.35 + 3.6 * depth;
+            let fine = (at * (0.95 - 0.55 * depth) + self.time * 1.9).sin();
+            let broad = (at * (0.31 - 0.2 * depth) - self.time * 1.1).sin();
+            let lift = (at * 0.07 + self.time * 0.9).sin() * 1.6 * depth;
+            (reach * (0.6 * fine + 0.8 * broad), (at + lift).round() as usize)
+        } else {
+            let drift = ((self.time * TAU / 90.0).sin() * 18.0 * SLIDE_STEP).round() / SLIDE_STEP;
+            (drift * (1.0 - at / line), y)
+        };
+        let slide = (slide + MARGIN as f32).clamp(0.0, 2.0 * MARGIN as f32 - 1.0);
+        Path {
+            row: row.clamp(0, height - 1),
+            slide: slide as usize,
+            part: (slide.fract() * FINE) as u16,
+        }
     }
 
     fn add(&mut self, x: usize, y: usize, shine: f32) {
@@ -351,6 +557,9 @@ impl Sky {
     }
 
     fn spark(&mut self, spark: Spark) {
+        if spark.shine * FULL < 1.0 {
+            return;
+        }
         let [width, height] = self.half;
         let span = |middle: f32, most: usize| {
             let from = (middle - spark.reach).ceil().max(0.0) as usize;
@@ -359,6 +568,12 @@ impl Sky {
         let ((left, right), (top, foot)) = (span(spark.x, width), span(spark.y, height));
         if left >= right {
             return;
+        }
+        if self.motion != Motion::Ribbons && top < foot {
+            self.bright.push(Patch {
+                columns: [left, right],
+                rows: [top, foot],
+            });
         }
         for y in top..foot {
             self.touch(y, left, right);
@@ -386,6 +601,7 @@ impl Sky {
             .collect();
         let mut veil = Veil::default();
         let mut line = vec![0.0; width];
+        let (mut reaches, mut slopes) = (vec![0.0f32; width], vec![0.0f32; width]);
         for index in 0..course.lines {
             let lane = index as f32 / (course.lines - 1) as f32;
             let knots: Vec<f32> = (0..width.div_ceil(KNOT) + 4)
@@ -403,16 +619,30 @@ impl Sky {
                     *y = b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
                 }
             }
+            reaches[0] = steepness(line[1] - line[0], thick);
+            reaches[width - 1] = steepness(line[width - 1] - line[width - 2], thick);
+            for (reach, near) in reaches[1..].iter_mut().zip(line.windows(3)) {
+                *reach = steepness(near[2] - near[0], thick);
+            }
+            for (slope, reach) in slopes.iter_mut().zip(&reaches) {
+                *slope = 1.0 / reach;
+            }
             let (mut top, mut foot) = (f32::MAX, f32::MIN);
-            for x in 0..width {
-                let y = line[x];
-                let steep = line[(x + 1).min(width - 1)] - line[x.saturating_sub(1)];
-                let reach = thick * (1.0 + steep * steep * 0.25).sqrt();
-                (top, foot) = (top.min(y - reach), foot.max(y + reach));
-                let power = shine[x] * course.strength;
-                let (from, to) = ((y - reach).ceil().max(0.0) as usize, (y + reach).floor().min(tall - 1.0));
-                for row in from..(to + 1.0).max(0.0) as usize {
-                    self.add(x, row, power * (1.0 - (row as f32 - y).abs() / reach));
+            for (y, reach) in line.iter().zip(&reaches) {
+                top = if y - reach < top { y - reach } else { top };
+                foot = if y + reach > foot { y + reach } else { foot };
+            }
+            for (x, (((y, reach), slope), shine)) in line.iter().zip(&reaches).zip(&slopes).zip(&shine).enumerate() {
+                let power = shine * course.strength * FULL;
+                let from = (at_least(y - reach, -1.0) + 1.0) as usize;
+                let to = ((y + reach).clamp(-1.0, tall - 1.0) + 1.0) as usize;
+                if from >= to {
+                    continue;
+                }
+                let column = self.shine[from * width + x..].iter_mut().step_by(width);
+                for (row, place) in (from..to).zip(column) {
+                    let near = 1.0 - (row as f32 - y).abs() * slope;
+                    *place = place.saturating_add(whole_shade(power * near));
                 }
             }
             for row in top.max(0.0) as usize..(foot + 2.0).clamp(0.0, tall) as usize {
@@ -519,6 +749,19 @@ impl Sky {
                 }
             })
             .collect();
+        for at in 0..self.drops.len() {
+            let Drop { x, y, size, trail } = self.drops[at];
+            let (columns, rows) = ([x - size, x + size], [y - size * 1.35 - trail, y + size * 1.35]);
+            let span =
+                |[from, to]: [f32; 2], most: usize| [from.floor().max(0.0) as usize, ((to.ceil().max(-1.0) + 1.0) as usize).min(most)];
+            let patch = Patch {
+                columns: span(columns, self.half[0]),
+                rows: span(rows, self.half[1]),
+            };
+            if patch.columns[0] < patch.columns[1] && patch.rows[0] < patch.rows[1] {
+                self.bright.push(patch);
+            }
+        }
     }
 
     fn bar_light(&mut self) {
@@ -530,6 +773,15 @@ impl Sky {
         let bars = std::mem::take(&mut self.bars);
         let [width, height] = self.half;
         let pitch = (dock.right - dock.left) / bars.len() as f32;
+        let tallest = bars.iter().copied().fold(0.0, f32::max).min(1.0) * tall;
+        let rows = [
+            (dock.bottom - tallest - 2.0).max(0.0) as usize,
+            (dock.bottom as usize + 1).min(height),
+        ];
+        let columns = [dock.left.max(0.0) as usize, (dock.right.max(0.0) as usize + 1).min(width)];
+        if rows[0] < rows[1] && columns[0] < columns[1] {
+            self.bright.push(Patch { columns, rows });
+        }
         for y in dock.top.max(0.0) as usize..(dock.bottom as usize).min(height) {
             let up = (dock.bottom - y as f32) / tall;
             self.touch(y, dock.left.max(0.0) as usize, (dock.right.max(0.0) as usize + 1).min(width));
@@ -566,6 +818,13 @@ impl Sky {
     #[inline(always)]
     fn paint_rows(&mut self, rows: Range<u32>, columns: Range<u32>, out: &mut [u32]) {
         let wide = columns.len();
+        let span = [
+            (columns.start as usize / 2).saturating_sub(1),
+            ((columns.end as usize).div_ceil(2) + 1).min(self.half[0]),
+        ];
+        if self.span != span {
+            (self.span, self.held, self.veiled) = (span, [None; 2], None);
+        }
         for (y, line) in rows.zip(out.chunks_exact_mut(wide)) {
             let last = self.half[1] as i64 - 1;
             let middle = i64::from(y / 2);
@@ -598,75 +857,99 @@ impl Sky {
     }
 
     #[inline(always)]
-    fn ground(&self, y: usize, row: &mut [Vec<u16>; 3]) {
+    fn ground(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
+        let [from, to] = self.span;
         let Some(plate) = &self.plate else {
             let down = y as f32 / self.half[1] as f32;
             let breath = 0.85 + 0.15 * (self.time * TAU / 19.0).sin();
             let top = (1.0 - down * 2.0).max(0.0).powi(2) * 0.5 * breath;
             let foot = ((down - 0.5) * 1.7).max(0.0).powi(2) * 0.13;
+            let shining = self.motion == Motion::Ribbons && self.gather_shine(y);
+            let shine = &self.row_shine[from..to];
             for side in 0..3 {
                 let (base, [glow, tide]) = (f32::from(self.base[side]), self.light.map(|ink| ink[side]));
                 let flat = (base + tide * foot) * FINE;
                 let lift = ((glow - base) * top - tide * foot * 0.6) * FINE;
-                for (pixel, near) in row[side].iter_mut().zip(&self.near) {
-                    *pixel = whole_shade(flat + lift * near);
+                let pixels = row[side][from..to].iter_mut().zip(&self.near[from..to]);
+                if !shining {
+                    for (pixel, near) in pixels {
+                        *pixel = whole_shade(flat + lift * near);
+                    }
+                    continue;
+                }
+                for (((pixel, near), shine), tone) in pixels.zip(shine).zip(&self.tones[side][from..to]) {
+                    let now = flat + lift * near;
+                    *pixel = whole_shade(now + at_least(tone - now * 0.35, 0.0) * shine);
                 }
             }
             return;
         };
-        let (width, height) = (self.half[0], self.half[1]);
-        let (slide, line) = match self.motion {
-            Motion::Water { line, .. } if y as f32 > line => {
-                let depth = (y as f32 - line) / (height as f32 - line);
-                let reach = 0.35 + 3.6 * depth;
-                let fine = (y as f32 * (0.95 - 0.55 * depth) + self.time * 1.9).sin();
-                let broad = (y as f32 * (0.31 - 0.2 * depth) - self.time * 1.1).sin();
-                let lift = (y as f32 * 0.07 + self.time * 0.9).sin() * 1.6 * depth;
-                (reach * (0.6 * fine + 0.8 * broad), (y as f32 + lift).round() as usize)
-            }
-            Motion::Water { line, .. } => ((self.time * TAU / 90.0).sin() * 18.0 * (1.0 - y as f32 / line), y),
-            _ => (0.0, y),
+        let path = match self.motion {
+            Motion::Water { .. } => self.paths[y],
+            _ => Path {
+                row: y,
+                slide: MARGIN,
+                part: 0,
+            },
         };
-        let slide = (slide + MARGIN as f32).clamp(0.0, 2.0 * MARGIN as f32 - 1.0);
-        let (whole, part) = (slide as usize, (slide.fract() * FINE) as u16);
-        let start = line.clamp(0, height - 1) * plate.wide + whole;
+        let (part, start) = (path.part, path.row * plate.wide + path.slide + from);
         for side in 0..3 {
-            let line = &plate.sides[side][start..start + width + 1];
-            for ((pixel, near), next) in row[side].iter_mut().zip(line).zip(&line[1..]) {
+            let line = &plate.sides[side][start..start + (to - from) + 1];
+            for ((pixel, near), next) in row[side][from..to].iter_mut().zip(line).zip(&line[1..]) {
                 *pixel = u16::from(*near) * (FINE as u16 - part) + u16::from(*next) * part;
             }
         }
     }
 
     #[inline(always)]
+    fn gather_shine(&mut self, y: usize) -> bool {
+        let at = y as f32;
+        let width = self.half[0];
+        let [from, to] = self.span;
+        let lit = self.lit[y][0] < self.lit[y][1];
+        let veiled = self.veils.iter().any(|veil| at > veil.rows[0] && at < veil.rows[1]);
+        if !lit && !veiled {
+            return false;
+        }
+        let shine = &mut self.row_shine[from..to];
+        for (sum, shine) in shine.iter_mut().zip(&self.shine[y * width + from..y * width + to]) {
+            *sum = f32::from(*shine) * (1.0 / FULL);
+        }
+        if veiled {
+            if self.veiled.replace(y / 2) != Some(y / 2) {
+                self.veil_row[from..to].fill(0.0);
+                for veil in &self.veils {
+                    veil.light((y / 2) as f32 * 2.0 + 0.5, from, &mut self.veil_row[from..to]);
+                }
+            }
+            for (sum, veil) in shine.iter_mut().zip(&self.veil_row[from..to]) {
+                *sum += veil;
+            }
+        }
+        true
+    }
+
+    #[inline(always)]
     fn brighten(&mut self, y: usize, row: &mut [Vec<u16>; 3]) {
+        if self.motion == Motion::Ribbons && self.plate.is_none() {
+            return;
+        }
         let at = y as f32;
         let width = self.half[0];
         let [mut from, mut to] = self.lit[y];
-        let veiled = self.veils.iter().any(|veil| at > veil.rows[0] && at < veil.rows[1]);
         let glow = self.glow.filter(|glow| (at - glow.y).abs() < glow.reach);
-        if veiled || glow.is_some() {
+        if glow.is_some() {
             [from, to] = [0, width];
         }
+        [from, to] = [from.max(self.span[0]), to.min(self.span[1])];
         if from < to {
             let shine = &mut self.row_shine[from..to];
             for (sum, shine) in shine.iter_mut().zip(&self.shine[y * width + from..y * width + to]) {
                 *sum = f32::from(*shine) / FULL;
             }
-            if veiled {
-                if self.veiled.replace(y / 2) != Some(y / 2) {
-                    self.veil_row.fill(0.0);
-                    for veil in &self.veils {
-                        veil.light((y / 2) as f32 * 2.0 + 0.5, &mut self.veil_row);
-                    }
-                }
-                for (sum, veil) in shine.iter_mut().zip(&self.veil_row) {
-                    *sum += veil;
-                }
-            }
             if let Some(glow) = glow {
                 let down = (at - glow.y) / glow.reach;
-                for (x, sum) in shine.iter_mut().enumerate() {
+                for (x, sum) in (from..).zip(shine.iter_mut()) {
                     let across = (x as f32 - glow.x) / glow.reach;
                     let near = at_least(1.0 - across * across - down * down, 0.0);
                     *sum += near * near * glow.shine;
@@ -684,11 +967,11 @@ impl Sky {
             let size = sprite.size.map(|side| side as f32 / 336.0);
             let x = self.boat[0] + (self.time * TAU / 23.0).sin() * 3.0 * size[0];
             let rise = (self.time * TAU / 7.0).sin() * 4.0 * size[0];
-            sprite.lay(x, self.boat[1] + rise, (self.time * TAU / 9.0).sin() * 0.022, at, row);
+            sprite.lay(x, self.boat[1] + rise, (self.time * TAU / 9.0).sin() * 0.022, at, self.span, row);
         }
         if let (Some(plate), Motion::Rain) = (&self.plate, self.motion) {
             for drop in &self.drops {
-                drop.lay(plate, self.half, y, row);
+                drop.lay(plate, self.half, y, self.span, row);
             }
         }
     }
@@ -696,12 +979,12 @@ impl Sky {
 
 impl Veil {
     #[inline(always)]
-    fn light(&self, at: f32, sums: &mut [f32]) {
+    fn light(&self, at: f32, from: usize, sums: &mut [f32]) {
         if at < self.rows[0] - 1.0 || at > self.rows[1] + 1.0 {
             return;
         }
-        let edges = self.high.iter().zip(&self.low);
-        for (((sum, (high, low)), soft), power) in sums.iter_mut().zip(edges).zip(&self.soft).zip(&self.shine) {
+        let edges = self.high[from..].iter().zip(&self.low[from..]);
+        for (((sum, (high, low)), soft), power) in sums.iter_mut().zip(edges).zip(&self.soft[from..]).zip(&self.shine[from..]) {
             let outside = at_least(at_least(high - at, at - low), 0.0) * soft;
             let near = at_least(1.0 - outside, 0.0);
             *sum += near * near * power;
@@ -710,7 +993,7 @@ impl Veil {
 }
 
 impl Drop {
-    fn lay(&self, plate: &Plate, [width, height]: [usize; 2], y: usize, row: &mut [Vec<u16>; 3]) {
+    fn lay(&self, plate: &Plate, [_, height]: [usize; 2], y: usize, [first, last]: [usize; 2], row: &mut [Vec<u16>; 3]) {
         let down = y as f32 - self.y;
         let tall = self.size * 1.35;
         if down > tall || down < -tall - self.trail {
@@ -727,7 +1010,7 @@ impl Drop {
                 *pixel = (f32::from(*pixel) * (1.0 - cover) + seen[side].min(255.0 * FINE) * cover) as u16;
             }
         };
-        let span = |reach: f32| (self.x - reach).ceil().max(0.0) as usize..((self.x + reach).max(-1.0) as usize + 1).min(width);
+        let span = |reach: f32| ((self.x - reach).ceil().max(0.0) as usize).max(first)..((self.x + reach).max(-1.0) as usize + 1).min(last);
         if down < 0.0 {
             let gone = -down / (tall + self.trail);
             let reach = self.size * (0.62 - 0.3 * gone);
@@ -763,7 +1046,7 @@ impl Drop {
 }
 
 impl Sprite {
-    fn lay(&self, left: f32, top: f32, lean: f32, at: f32, row: &mut [Vec<u16>; 3]) {
+    fn lay(&self, left: f32, top: f32, lean: f32, at: f32, span: [usize; 2], row: &mut [Vec<u16>; 3]) {
         let [width, height] = self.size;
         let (wide, tall) = (width as f32, height as f32);
         let pad = wide * 0.06;
@@ -779,8 +1062,9 @@ impl Sprite {
                 self.ink[y as usize * width + x as usize]
             }
         };
-        let from = (left - pad).max(0.0) as usize;
-        let to = ((left + wide + pad).max(0.0) as usize).min(row[0].len());
+        let from = ((left - pad).max(0.0) as usize).max(span[0]);
+        let to = ((left + wide + pad).max(0.0) as usize).min(span[1]);
+        #[allow(clippy::needless_range_loop)]
         for x in from..to {
             let (dx, dy) = (x as f32 - pivot[0], at - pivot[1]);
             let sx = dx * cos + dy * sin + wide * 0.5;
@@ -847,27 +1131,33 @@ fn widen([near, far]: [&[Vec<u16>; 3]; 2], grain: &[Vec<u16>; 2], mixed: &mut [V
         *pixel = single(last * 2 + at);
     }
     let long = last - first;
+    let halves = middle.as_chunks_mut::<2>().0;
+    let halves = &mut halves.as_flattened_mut()[..long * 2];
+    let quads = unsafe { std::slice::from_raw_parts_mut(halves.as_mut_ptr().cast::<[u16; 4]>(), long) };
     let [red, green, blue] = [0, 1, 2].map(|side| {
         let all = &mixed[side];
         (&all[first - 1..last - 1], &all[first..last], &all[first + 1..last + 1])
     });
     let (even, odd) = (&grain[0][first..last], &grain[1][first..last]);
-    let pairs = &mut middle.as_chunks_mut::<2>().0[..long];
     for x in 0..long {
         let mix = |(before, here, after): (&[u16], &[u16], &[u16])| {
-            let middle = here[x] * 3;
+            let middle = here[x].wrapping_mul(3);
             (
-                u32::from((middle + before[x] + even[x]) >> 8),
-                u32::from((middle + after[x] + odd[x]) >> 8),
+                middle.wrapping_add(before[x]).wrapping_add(even[x]),
+                middle.wrapping_add(after[x]).wrapping_add(odd[x]),
             )
         };
         let (red, green, blue) = (mix(red), mix(green), mix(blue));
-        pairs[x] = [
-            0xFF00_0000 | (red.0 << 16) | (green.0 << 8) | blue.0,
-            0xFF00_0000 | (red.1 << 16) | (green.1 << 8) | blue.1,
+        quads[x] = [
+            green.0 & 0xFF00 | blue.0 >> 8,
+            0xFF00 | red.0 >> 8,
+            green.1 & 0xFF00 | blue.1 >> 8,
+            0xFF00 | red.1 >> 8,
         ];
     }
 }
+
+const _: () = assert!(cfg!(target_endian = "little"));
 
 #[cfg(test)]
 mod tests {
@@ -895,7 +1185,16 @@ mod tests {
     fn a_part_matches_the_whole_picture() {
         let window = [301, 203];
         let mut sky = plain(window, Motion::Ribbons);
-        sky.dance(&[0.4, 0.9, 0.2], 0.3, Dock { left: 10.0, right: 130.0, top: 80.0, bottom: 99.0 });
+        sky.dance(
+            &[0.4, 0.9, 0.2],
+            0.3,
+            Dock {
+                left: 10.0,
+                right: 130.0,
+                top: 80.0,
+                bottom: 99.0,
+            },
+        );
         sky.advance(33.0);
         let mut whole = vec![0; 301 * 203];
         sky.paint(0..203, 0..301, &mut whole);
@@ -908,6 +1207,92 @@ mod tests {
             }
         }
         assert!(whole.iter().all(|pixel| pixel >> 24 == 255));
+    }
+
+    #[test]
+    fn a_picture_is_fitted_as_well_as_the_usual_way_but_without_its_memory() {
+        let picture = image::RgbImage::from_fn(97, 61, |x, y| image::Rgb([(x * 2) as u8, (y * 4) as u8, ((x * y) % 251) as u8]));
+        for size in [[40, 30], [97, 61], [200, 150]] {
+            let usual = image::imageops::resize(&picture, size[0], size[1], image::imageops::FilterType::Triangle);
+            let ours = fitted(&picture, [0, 0], [97, 61], size);
+            assert!(ours.iter().zip(usual.iter()).all(|(one, other)| one.abs_diff(*other) <= 1));
+        }
+        let corner = fitted(&picture, [10, 20], [5, 5], [5, 5]);
+        assert_eq!(corner.get_pixel(0, 0), picture.get_pixel(10, 20));
+    }
+
+    #[test]
+    fn redoing_only_what_changed_gives_the_same_picture_as_redoing_everything() {
+        let picture: Vec<u8> = {
+            let noise = image::RgbImage::from_fn(480, 300, |x, y| image::Rgb([(x / 2) as u8, (y / 2) as u8, (x * y / 600) as u8]));
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&noise).unwrap();
+            bytes
+        };
+        let picture: &'static [u8] = Box::leak(picture.into_boxed_slice());
+        for (motion, window, frames, fewest) in [
+            (Motion::Rain, [451u32, 307u32], 150, 60),
+            (Motion::Water { line: 0.46, boat: true }, [901, 607], 40, 15),
+            (Motion::Water { line: 0.66, boat: false }, [901, 607], 40, 15),
+            (Motion::Ribbons, [451, 307], 20, 0),
+        ] {
+            let new = || {
+                let sprite = Sprite {
+                    size: [88, 69],
+                    ink: vec![[200.0, 120.0, 90.0, 210.0]; 88 * 69],
+                };
+                let scene = Scene {
+                    motion,
+                    window,
+                    base: [15, 12, 31],
+                    shade: 0.2,
+                    picture: (motion != Motion::Ribbons).then_some(picture),
+                    sprite: Some(sprite),
+                };
+                Sky::new(scene).unwrap()
+            };
+            let (mut kept, mut fresh) = (new(), new());
+            let size = window[0] as usize * window[1] as usize;
+            let (mut shown, mut wanted) = (vec![0; size], vec![0; size]);
+            let mut small = 0;
+            for frame in 0..frames {
+                let time = 20.0 + frame as f32 * 0.071;
+                let bars = [0.2 + (frame as f32 * 0.3).sin().abs() * 0.8, 0.5, 0.1];
+                let bars = if frame % 20 < 12 { &bars[..] } else { &[] };
+                let dock = Dock {
+                    left: 20.0,
+                    right: 200.0,
+                    top: 120.0,
+                    bottom: 146.0,
+                };
+                for sky in [&mut kept, &mut fresh] {
+                    sky.dance(bars, 0.3, dock);
+                    sky.advance(time);
+                }
+                fresh.paint(0..window[1], 0..window[0], &mut wanted);
+                match kept.changes() {
+                    None => kept.paint(0..window[1], 0..window[0], &mut shown),
+                    Some(parts) => {
+                        small += 1;
+                        for [left, top, right, foot] in parts {
+                            let wide = (right - left) as usize;
+                            let mut part = vec![0; wide * (foot - top) as usize];
+                            kept.paint(top..foot, left..right, &mut part);
+                            for (y, line) in (top as usize..).zip(part.chunks(wide)) {
+                                shown[y * window[0] as usize + left as usize..][..wide].copy_from_slice(line);
+                            }
+                        }
+                    }
+                }
+                let wrong = shown.iter().zip(&wanted).position(|(one, other)| one != other);
+                assert_eq!(
+                    wrong.map(|at| (at % window[0] as usize, at / window[0] as usize)),
+                    None,
+                    "{motion:?} at frame {frame}"
+                );
+            }
+            assert!(small >= fewest, "{motion:?} was redone whole too often: {small}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use error::InitError;
 pub use error::SoftBufferError;
-pub use ground::{lay, stir, want_whole, Ground};
+pub use ground::{lay, stir, want_whole, Ground, Parts};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 

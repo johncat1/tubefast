@@ -269,7 +269,8 @@ component Track inherits Rectangle {
 
 component HeroView inherits Rectangle {
     in property <Line> line;
-    property <length> side: root.line.height - 8px;
+    property <bool> slim: root.width < 640px;
+    property <length> side: root.slim ? min(root.line.height - 8px, root.width * 0.24) : root.line.height - 8px;
     Cover {
         x: 0;
         y: 0;
@@ -295,15 +296,15 @@ component HeroView inherits Rectangle {
         }
     }
     VerticalLayout {
-        x: root.side + 30px;
+        x: root.side + (root.slim ? 20px : 30px);
         y: 0;
         width: root.width - self.x;
-        height: root.side;
+        height: root.line.height - 8px;
         alignment: end;
         spacing: 6px;
         Text {
             text: root.line.hero.title;
-            font-size: self.text.character-count > 34 ? 30px : self.text.character-count > 20 ? 40px : 50px;
+            font-size: root.slim ? 28px : self.text.character-count > 34 ? 30px : self.text.character-count > 20 ? 40px : 50px;
             font-weight: 600;
             letter-spacing: -0.6px;
             wrap: word-wrap;
@@ -337,12 +338,24 @@ component HeroView inherits Rectangle {
                 text: "Play";
                 clicked => { Pages.button(root.line.at, "play"); }
             }
-            if root.line.hero.playable: Pill {
+            if root.line.hero.playable && root.slim: IconButton {
+                height: 40px;
+                icon: Icon.shuffle;
+                hint: "Shuffle";
+                clicked => { Pages.button(root.line.at, "shuffle"); }
+            }
+            if root.line.hero.keepable && root.slim: IconButton {
+                height: 40px;
+                icon: root.line.hero.offline-part >= 1 ? Icon.check : Icon.cloud-arrow-down;
+                hint: root.line.hero.offline;
+                clicked => { Pages.button(root.line.at, "offline"); }
+            }
+            if root.line.hero.playable && !root.slim: Pill {
                 icon: Icon.shuffle;
                 text: "Shuffle";
                 clicked => { Pages.button(root.line.at, "shuffle"); }
             }
-            if root.line.hero.keepable: Pill {
+            if root.line.hero.keepable && !root.slim: Pill {
                 icon: root.line.hero.offline-part >= 1 ? Icon.check : Icon.cloud-arrow-down;
                 text: root.line.hero.offline;
                 hint: root.line.hero.offline-hint;
@@ -363,7 +376,7 @@ component HeroView inherits Rectangle {
                 hint: root.line.hero.pinned ? "Remove from sidebar" : "Add to sidebar";
                 clicked => { Pages.button(root.line.at, "pin"); }
             }
-            if root.line.hero.shareable: IconButton {
+            if root.line.hero.shareable && !root.slim: IconButton {
                 icon: Icon.share-network;
                 hint: "Copy link";
                 clicked => { Pages.button(root.line.at, "share"); }
@@ -493,6 +506,7 @@ component FolderTile inherits Rectangle {
 }
 
 component ShelfHead inherits Rectangle {
+    property <bool> slim: root.width < 660px;
     VerticalLayout {
         alignment: start;
         spacing: 14px;
@@ -563,7 +577,15 @@ component ShelfHead inherits Rectangle {
                         clicked => { Books.order-menu(order.absolute-position.x, order.absolute-position.y + 36px); }
                     }
                 }
-                VerticalLayout {
+                if root.slim: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icon.folder-simple-plus;
+                        hint: "New folder";
+                        clicked => { Press.act("new-folder", ""); }
+                    }
+                }
+                if !root.slim: VerticalLayout {
                     alignment: center;
                     Pill {
                         height: 34px;
@@ -590,13 +612,14 @@ component ShelfHead inherits Rectangle {
                 alignment: center;
                 horizontal-stretch: 0;
                 Chip {
+                    tight: root.slim;
                     text: name;
                     active: Books.tab == at;
                     clicked => { Press.pick("tab", at); }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
-            Field {
+            if !root.slim: Field {
                 max-width: 260px;
                 min-width: 130px;
                 horizontal-stretch: 1;

@@ -156,7 +156,11 @@ impl Scenery {
     }
 
     fn show(&self, ui: &MainWindow) {
-        if !softbuffer::stir() {
+        self.show_parts(None, ui);
+    }
+
+    fn show_parts(&self, parts: Option<softbuffer::Parts>, ui: &MainWindow) {
+        if !softbuffer::stir(parts) {
             softbuffer::want_whole();
             ui.window().request_redraw();
         }
@@ -214,12 +218,13 @@ impl Scenery {
         }
         let dock = dock(ui);
         dance.lay_bars(dock, app.saved.plugins.visualizer);
-        if let Some(sky) = &mut *self.sky.borrow_mut() {
+        let parts = self.sky.borrow_mut().as_mut().and_then(|sky| {
             sky.dance(&dance.bars, dance.beat, dock);
             sky.advance(self.clock.get());
-        }
+            Some((sky.window(), sky.changes()?))
+        });
         drop(dance);
-        self.show(ui);
+        self.show_parts(parts.as_ref().map(|(size, parts)| (*size, parts.as_slice())), ui);
     }
 
     pub fn rest(&self, ui: &MainWindow) {

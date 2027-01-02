@@ -16,8 +16,8 @@ export global Ink {
     in property <float> dusk: 0.3;
     out property <color> glass: root.sheet.with-alpha(min(1, root.veil + 0.2));
     out property <color> rim: root.text.with-alpha(0.075);
-    out property <color> soft: root.text.with-alpha(0.7);
-    out property <color> faint: root.text.with-alpha(0.48);
+    out property <color> soft: root.text.with-alpha(0.74);
+    out property <color> faint: root.text.with-alpha(0.56);
     out property <color> hair: root.text.with-alpha(0.08);
     out property <color> wash: root.text.with-alpha(0.055);
     out property <color> lift: root.text.with-alpha(0.1);
@@ -42,6 +42,7 @@ export global Size {
     out property <length> dock: 88px;
     out property <length> bar: root.dock + 2 * root.edge;
     out property <length> top: 72px;
+    out property <length> stacked: 860px;
 }
 
 export global Covers {
