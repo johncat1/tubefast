@@ -1,6 +1,8 @@
 use crate::heard::Word;
 use crate::ytm::{self, Item, Lyrics, PAUSE};
 use serde_json::Value;
+use std::cmp::Reverse;
+use std::collections::HashSet;
 
 const SAME_LENGTH: f64 = 4.0;
 const FARTHEST_SPEED: std::ops::Range<f64> = 0.6..1.7;
@@ -495,6 +497,11 @@ impl Wanted {
         self.edited && !self.cut && FARTHEST_SPEED.contains(&speed) && (slower || faster)
     }
 
+    fn holds(&self, lyrics: &Lyrics, speed: f64) -> bool {
+        let sung = lyrics.lines.iter().rev().find(|(_, line)| line != PAUSE && !line.is_empty());
+        sung.is_none_or(|(start, _)| *start as f64 * speed <= self.seconds * 1000.0)
+    }
+
     pub fn checked(&self, known: &Lyrics, found: &[Value]) -> Lyrics {
         let originals: Vec<f64> = found
             .iter()
@@ -505,10 +512,12 @@ impl Wanted {
             })
             .collect();
         let own = self.seconds <= 0.0 || originals.iter().any(|length| (length - self.seconds).abs() <= SAME_LENGTH);
-        match originals.first() {
+        let agreeing = |length: f64| originals.iter().filter(|other| (*other - length).abs() <= SAME_LENGTH).count();
+        let usual = originals.iter().copied().rev().max_by_key(|length| agreeing(*length));
+        match usual {
             Some(length) if !own => {
                 let speed = self.seconds / length.max(1.0);
-                if self.could_be_at(speed) && self.parts.is_empty() && !self.remixed {
+                if self.could_be_at(speed) && self.parts.is_empty() && !self.remixed && self.holds(known, speed) {
                     at_speed(known.clone(), speed)
                 } else {
                     untimed(known.clone())
@@ -536,6 +545,17 @@ impl Wanted {
     }
 
     pub fn best_of(&self, found: &Value) -> Option<Lyrics> {
+        let mut seen = HashSet::new();
+        let originals: Vec<(f64, Lyrics)> = found
+            .as_array()?
+            .iter()
+            .filter(|found| self.edited && self.is(found) && found["id"].as_u64().is_none_or(|id| seen.insert(id)))
+            .filter_map(|found| Some((found["duration"].as_f64()?, from_lrclib(found).filter(|lyrics| lyrics.synced)?)))
+            .collect();
+        let agreeing = |length: f64, lyrics: &Lyrics| {
+            let agrees = |(other, timing): &&(f64, Lyrics)| (other - length).abs() <= SAME_LENGTH && same_timing(lyrics, timing);
+            originals.iter().filter(agrees).count()
+        };
         let ranked = found
             .as_array()?
             .iter()
@@ -553,16 +573,16 @@ impl Wanted {
                 let other_cut = self.altered && !altered(found["trackName"].as_str().unwrap_or_default());
                 let known = self.seconds > 0.0 && length > 0.0;
                 if lyrics.synced && known && apart <= SAME_LENGTH && !other_cut {
-                    Some((u8::from(!sure), distance, lyrics))
-                } else if lyrics.synced && known && same_mix && !same_edit && self.could_be_at(speed) {
-                    Some((2, distance, at_speed(lyrics, speed)))
+                    Some((u8::from(!sure), Reverse(0), distance, lyrics))
+                } else if lyrics.synced && known && same_mix && !same_edit && self.could_be_at(speed) && self.holds(&lyrics, speed) {
+                    Some((2, Reverse(agreeing(length, &lyrics)), distance, at_speed(lyrics, speed)))
                 } else {
-                    Some((3, distance, untimed(lyrics)))
+                    Some((3, Reverse(0), distance, untimed(lyrics)))
                 }
             });
         ranked
-            .min_by(|one, other| one.0.cmp(&other.0).then(one.1.total_cmp(&other.1)))
-            .map(|(_, _, lyrics)| lyrics)
+            .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)).then(one.2.total_cmp(&other.2)))
+            .map(|(_, _, _, lyrics)| lyrics)
     }
 }
 
@@ -968,6 +988,32 @@ mod tests {
         assert_eq!(timing("Night Ferry (sped up)"), Some(8_821));
         assert_eq!(timing("Night Ferry (best part, slowed)"), None);
         assert_eq!(timing("Night Ferry (Last Part Looped + Slowed)"), None);
+    }
+
+    #[test]
+    fn the_timing_most_recordings_agree_on_is_stretched() {
+        let usual = (1..7)
+            .map(|line| format!("[00:{line}0.00] line number {line}\n"))
+            .collect::<String>()
+            .replace("[00:60", "[01:00");
+        let odd = usual.replace("[00:", "[01:");
+        let found = json!([
+            record("Night Ferry", "The Low Rooms", 230.0, Some(&odd)),
+            record("Night Ferry", "The Low Rooms", 200.0, Some(&usual)),
+            record("Night Ferry", "The Low Rooms", 201.0, Some(&usual)),
+        ]);
+        let slowed = Wanted::of(&song("Night Ferry (slowed + reverb)", "The Low Rooms"), 250)
+            .best_of(&found)
+            .unwrap();
+        assert!(slowed.synced && slowed.lines[0].0 < 13_000);
+        let late = usual.replace("[00:", "[09:");
+        let past_the_end = json!([record("Night Ferry", "The Low Rooms", 200.0, Some(&late))]);
+        assert!(
+            !Wanted::of(&song("Night Ferry (slowed)", "The Low Rooms"), 250)
+                .best_of(&past_the_end)
+                .unwrap()
+                .synced
+        );
     }
 
     #[test]
