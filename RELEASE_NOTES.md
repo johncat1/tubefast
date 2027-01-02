@@ -1,7 +1,8 @@
 - The window can be made much smaller now, so it fits next to a game or browser. The sidebar folds to icons, the queue slides over the page and the player keeps only what fits
-- Moving backgrounds need far less of your processor, most of all in Rain room, and look exactly the same
+- Moving backgrounds need far less of your processor, most of all in Rain room, and look the same
 - Lyrics glide from line to line, and open on the line being sung instead of at the top
 - Small grey text is easier to read, and lists no longer run into the account row
+- The queue button opens Up next on the big player page, where it used to do nothing
 - Lyrics now follow slowed, sped up, looped, remixed and mashup versions: Nightboat checks when each line is really sung, and which song it is from
 - Lyrics that would only be a guess no longer float over your games
 - Drift is now called Nightboat. Your songs, playlists and sign-in stay as they are
