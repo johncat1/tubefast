@@ -1,3 +1,4 @@
+use crate::heard::Word;
 use crate::ytm::{self, Item, Lyrics, PAUSE};
 use serde_json::Value;
 
@@ -10,6 +11,45 @@ const AUTO_CAPTIONS_SOURCE: &str = "Source: YouTube automatic captions, so some 
 const VERY_SAME_LENGTH: f64 = 2.0;
 const TELLING_TITLE: usize = 8;
 const OTHER_EDIT_COSTS: f64 = 1.5;
+const MOST_SONGS: usize = 12;
+const MOST_ALIKE: usize = 4;
+const CHANGED: [&str; 34] = [
+    "slowed",
+    "sped",
+    "spedup",
+    "speed",
+    "nightcore",
+    "daycore",
+    "reverb",
+    "reverbed",
+    "remix",
+    "remixed",
+    "mix",
+    "mashup",
+    "mash",
+    "edit",
+    "edits",
+    "loop",
+    "looped",
+    "overlapped",
+    "432hz",
+    "433hz",
+    "440hz",
+    "8d",
+    "boosted",
+    "pitched",
+    "bootleg",
+    "flip",
+    "transition",
+    "transitions",
+    "extended",
+    "reversed",
+    "muffled",
+    "version",
+    "ver",
+    "part",
+];
+const CHANGED_PHRASES: [&str; 9] = [" x ", " × ", " vs ", " vs. ", " but it", " without ", "抖音", "dj版", "project)"];
 const EDITS: [&str; 8] = [
     "slowed",
     "sped up",
@@ -47,8 +87,84 @@ const TAG_COMPANY: [&str; 22] = [
     "extreme", "best", "x", "with", "-", "hour",
 ];
 const PIPES: [&str; 5] = [" | ", " // ", " • ", " ~ ", " ｜ "];
-const JOINTS: [&str; 7] = [" x ", " × ", " vs. ", " vs ", " / ", " + ", " & "];
+const JOINTS: [&str; 11] = [
+    " x ",
+    " × ",
+    " vs. ",
+    " vs ",
+    " but it's ",
+    " but it’s ",
+    " but it transitions to ",
+    "＋",
+    " / ",
+    " + ",
+    " & ",
+];
+const SURE_JOINTS: usize = 8;
 const DASHES: [&str; 3] = [" - ", " – ", " — "];
+
+pub fn plain(title: &str) -> String {
+    let small = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ";
+    let letter = |letter: char| {
+        let code = u32::from(letter);
+        let latin = |at: u32| char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[at as usize % 52]);
+        match code {
+            0x1D400..=0x1D6A3 => latin(code - 0x1D400),
+            0x1D7CE..=0x1D7FF => char::from(b'0' + ((code - 0x1D7CE) % 10) as u8),
+            0xFF01..=0xFF5E if letter != '＋' => char::from_u32(code - 0xFEE0).unwrap_or(letter),
+            0x24D0..=0x24E9 => char::from(b'a' + (code - 0x24D0) as u8),
+            0x24B6..=0x24CF => char::from(b'A' + (code - 0x24B6) as u8),
+            0xFE5D => '(',
+            0xFE5E => ')',
+            _ => small
+                .chars()
+                .position(|one| one == letter)
+                .filter(|_| !letter.is_ascii())
+                .map_or(letter, |at| char::from(b'a' + at as u8)),
+        }
+    };
+    let title: String = title.chars().map(letter).collect();
+    let words: Vec<&str> = title.split(' ').collect();
+    let mut joined: Vec<String> = Vec::with_capacity(words.len());
+    let mut at = 0;
+    while at < words.len() {
+        let single = |word: &&str| word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
+        let run = words[at..].iter().take_while(|word| single(word)).count();
+        if run >= 4 {
+            joined.push(words[at..at + run].concat());
+            at += run;
+        } else {
+            joined.push(words[at].to_owned());
+            at += 1;
+        }
+    }
+    joined.join(" ")
+}
+
+pub fn altered(title: &str) -> bool {
+    let lower = plain(title).to_lowercase();
+    CHANGED_PHRASES.iter().any(|phrase| lower.contains(phrase))
+        || lower
+            .split(|letter: char| !letter.is_alphanumeric())
+            .any(|word| CHANGED.contains(&word))
+}
+
+fn words_of(lyrics: &Lyrics) -> String {
+    lyrics.lines.iter().map(|(_, line)| fold(line)).collect()
+}
+
+pub fn same_timing(one: &Lyrics, other: &Lyrics) -> bool {
+    let starts = |lyrics: &Lyrics| -> Vec<(String, u64)> {
+        let sung = lyrics.lines.iter().filter(|(_, line)| line != PAUSE);
+        sung.map(|(start, line)| (fold(line), *start)).collect()
+    };
+    let (one, other) = (starts(one), starts(other));
+    let alike = one
+        .iter()
+        .filter(|(line, start)| other.iter().any(|(same, at)| same == line && at.abs_diff(*start) <= 900))
+        .count();
+    alike >= FEWEST_LINES && alike * 2 > one.len()
+}
 
 pub fn fold(text: &str) -> String {
     let plain = |letter: char| match letter {
@@ -141,7 +257,11 @@ fn parts_of(title: &str) -> Vec<String> {
         .find_map(|dash| core.split_once(dash))
         .map_or(core.as_str(), |(_, song)| song);
     let whole = if lower.contains("mashup") { core.as_str() } else { song };
-    let joints = if lower.contains("mashup") { &JOINTS[..] } else { &JOINTS[..5] };
+    let joints = if lower.contains("mashup") {
+        &JOINTS[..]
+    } else {
+        &JOINTS[..=SURE_JOINTS]
+    };
     let mut parts = vec![whole.to_owned()];
     for joint in joints {
         let split = |part: String| {
@@ -186,6 +306,7 @@ pub struct Wanted {
     seconds: f64,
     edited: bool,
     remixed: bool,
+    altered: bool,
     pub title: String,
     pub artist: String,
     pub parts: Vec<String>,
@@ -194,6 +315,10 @@ pub struct Wanted {
 
 impl Wanted {
     pub fn of(song: &Item, seconds: u64) -> Self {
+        let song = &Item {
+            title: plain(&song.title),
+            ..song.clone()
+        };
         let credit = match song.artists.first() {
             Some((name, _)) => name.as_str(),
             None => song.subtitle.split(" • ").next().unwrap_or_default(),
@@ -217,6 +342,7 @@ impl Wanted {
             seconds: seconds as f64,
             edited: edited(&song.title),
             remixed: song.title.to_lowercase().contains("remix"),
+            altered: altered(&song.title),
             title: title.to_owned(),
             artist: artist.to_owned(),
             parts: parts_of(&song.title),
@@ -260,6 +386,68 @@ impl Wanted {
             && self.titles.contains(&title)
     }
 
+    pub fn song_questions(&self) -> Vec<Vec<(&'static str, String)>> {
+        let asked = |words: &String| vec![("q", words.clone())];
+        if self.parts.is_empty() {
+            let mut questions = self.questions();
+            questions.remove(0);
+            return questions;
+        }
+        let bare = |part: &String| match part.to_lowercase().split_once(" by ") {
+            Some((song, _)) if part.is_char_boundary(song.len()) => format!("{} {}", &part[..song.len()], &part[song.len() + 4..]),
+            _ => part.clone(),
+        };
+        self.parts.iter().take(4).map(|part| asked(&bare(part))).collect()
+    }
+
+    pub fn songs(&self, found: &Value, known: &mut Vec<Lyrics>) {
+        let parts: Vec<String> = self.parts.iter().map(|part| fold(part)).collect();
+        let mut fitting: Vec<(bool, bool, Lyrics)> = Vec::new();
+        for found in found.as_array().into_iter().flatten() {
+            let title = fold(&core(found["trackName"].as_str().unwrap_or_default()));
+            let artist = fold(found["artistName"].as_str().unwrap_or_default());
+            let named = artist.chars().count() > 2 && self.whole.contains(&artist);
+            let fits = self.titles.contains(&title) || parts.iter().any(|part| *part == title || part.contains(&title) && named);
+            let original = !altered(found["trackName"].as_str().unwrap_or_default());
+            if title.chars().count() > 1
+                && fits
+                && let Some(mut lyrics) = from_lrclib(found)
+            {
+                let name = found["trackName"].as_str().unwrap_or_default();
+                lyrics.source = format!("{LRCLIB_SOURCE}, the words of “{name}”");
+                fitting.push((!(named || self.is(found)), !(lyrics.synced && original), lyrics));
+            }
+        }
+        fitting.sort_by_key(|(stranger, rough, _)| (*stranger, *rough));
+        let mut added = 0;
+        for (_, _, lyrics) in fitting {
+            let opening = |lyrics: &Lyrics| words_of(lyrics).chars().take(80).collect::<String>();
+            if added < MOST_ALIKE && known.len() < MOST_SONGS && known.iter().all(|other| opening(other) != opening(&lyrics)) {
+                known.push(lyrics);
+                added += 1;
+            }
+        }
+    }
+
+    pub fn only_speed_changed(&self) -> bool {
+        self.edited && !self.remixed && self.parts.is_empty()
+    }
+
+    pub fn stretched_to_length(&self, known: &Lyrics, found: &Value) -> Option<Lyrics> {
+        let length = found.as_array()?.iter().find_map(|found| {
+            let original = from_lrclib(found).filter(|lyrics| lyrics.synced)?;
+            let length = found["duration"].as_f64()?;
+            same_timing(known, &original).then_some(length)
+        })?;
+        let speed = self.seconds / length.max(1.0);
+        let stretched = self.only_speed_changed() && self.seconds > 0.0 && FARTHEST_SPEED.contains(&speed) && (speed - 1.0).abs() > 0.03;
+        Some(if stretched {
+            at_speed(known.clone(), speed)
+        } else {
+            untimed(known.clone())
+        })
+    }
+
     pub fn best_of_part(&self, part: &str, found: &Value) -> Option<Lyrics> {
         let part = fold(part);
         let fits = |found: &&Value| {
@@ -292,10 +480,17 @@ impl Wanted {
                 let remixed = |title: &str| title.to_lowercase().contains("remix");
                 let same_mix = remixed(found["trackName"].as_str().unwrap_or_default()) == self.remixed;
                 let distance = apart + if same_mix { 0.0 } else { OTHER_EDIT_COSTS };
+                let other_cut = self.altered && !altered(found["trackName"].as_str().unwrap_or_default());
                 let known = self.seconds > 0.0 && length > 0.0;
-                if lyrics.synced && known && apart <= SAME_LENGTH {
+                if lyrics.synced && known && apart <= SAME_LENGTH && !other_cut {
                     Some((u8::from(!sure), distance, lyrics))
-                } else if lyrics.synced && known && self.edited && !same_edit && FARTHEST_SPEED.contains(&speed) {
+                } else if lyrics.synced
+                    && known
+                    && self.only_speed_changed()
+                    && !same_edit
+                    && FARTHEST_SPEED.contains(&speed)
+                    && (speed - 1.0).abs() > 0.03
+                {
                     Some((2, distance, at_speed(lyrics, speed)))
                 } else {
                     Some((3, distance, untimed(lyrics)))
@@ -336,7 +531,7 @@ fn at_speed(lyrics: Lyrics, speed: f64) -> Lyrics {
     Lyrics::new(lines, true, format!("{LRCLIB_SOURCE}, timed to fit this version"))
 }
 
-fn untimed(lyrics: Lyrics) -> Lyrics {
+pub fn untimed(lyrics: Lyrics) -> Lyrics {
     let words = |line: String| if line == PAUSE { String::new() } else { line };
     let lines = lyrics.lines.into_iter().map(|(_, line)| (0, words(line))).collect();
     Lyrics::new(lines, false, lyrics.source)
@@ -423,6 +618,37 @@ pub fn captions_of(player: &Value) -> Option<Captions> {
 }
 
 impl Captions {
+    pub fn automatic(&self) -> bool {
+        self.automatic
+    }
+
+    pub fn words(found: &Value) -> Vec<Word> {
+        let mut words: Vec<Word> = Vec::new();
+        for (phrase, event) in found["events"].as_array().into_iter().flatten().enumerate() {
+            let Some(start) = event["tStartMs"].as_u64() else { continue };
+            for part in event["segs"].as_array().into_iter().flatten() {
+                let said = part["utf8"].as_str().unwrap_or_default().trim_matches(['♪', '♫', '>', ' ', '\n']);
+                if said.is_empty() || said.starts_with('[') && said.ends_with(']') {
+                    continue;
+                }
+                let start = start + part["tOffsetMs"].as_u64().unwrap_or(0);
+                let count = said.split_whitespace().count().max(1) as u64;
+                let room = if count > 1 {
+                    event["dDurationMs"].as_u64().unwrap_or(0) * 3 / 4 / count
+                } else {
+                    0
+                };
+                words.extend(said.split_whitespace().enumerate().map(|(at, word)| Word {
+                    start: start + at as u64 * room.min(450),
+                    text: word.to_owned(),
+                    phrase,
+                }));
+            }
+        }
+        words.sort_by_key(|word| word.start);
+        words
+    }
+
     pub fn read(&self, found: &Value) -> Option<Lyrics> {
         let mut lines: Vec<(u64, String)> = Vec::new();
         for event in found["events"].as_array()? {
@@ -565,6 +791,78 @@ mod tests {
             wanted.best_of_part("Night Ferry", &json!([record("Other", "The Low Rooms", 200.0, None)])),
             None
         );
+    }
+
+    #[test]
+    fn edits_remixes_and_mashups_are_known_by_their_titles() {
+        for title in [
+            "𝙉𝙞𝙜𝙝𝙩 𝙁𝙚𝙧𝙧𝙮 𝙭 𝘾𝙤𝙥𝙥𝙚𝙧 𝙍𝙖𝙞𝙣",
+            "Night Ferry ( s l o w e d )",
+            "Night Ferry (ꜱʟᴏᴡᴇᴅ)",
+            "Night Ferry ﹝slowed + reverb﹞",
+            "Night Ferry (432Hz)",
+            "Night Ferry (Last Part Looped)",
+            "Night Ferry Vs Copper Rain",
+            "The Low Rooms - Night Ferry But It's Copper Rain By Ada Quill",
+            "Night Ferry (80s Remix)",
+            "Night Ferry (best part)",
+            "夜の船 (抖音DJ版)",
+        ] {
+            assert!(altered(title), "{title}");
+        }
+        for title in [
+            "Night Ferry",
+            "Mixed Feelings",
+            "Partition",
+            "The Low Rooms - Night Ferry (Official Video)",
+            "夜の船",
+        ] {
+            assert!(!altered(title), "{title}");
+        }
+        assert_eq!(plain("𝙎𝙡𝙤𝙬𝙚𝙙 𝟪𝐃 s l o w e d"), "Slowed 8D slowed");
+        let parts = |title: &str| Wanted::of(&song(title, "edits"), 200).parts;
+        assert_eq!(
+            parts("Night Ferry x Copper Rain x Hide (slowed)"),
+            ["Night Ferry", "Copper Rain", "Hide"]
+        );
+        assert_eq!(parts("𝙉𝙞𝙜𝙝𝙩 𝙁𝙚𝙧𝙧𝙮 𝙭 𝘾𝙤𝙥𝙥𝙚𝙧 𝙍𝙖𝙞𝙣"), ["Night Ferry", "Copper Rain"]);
+        assert_eq!(
+            parts("The Low Rooms - Night Ferry But It's Copper Rain"),
+            ["Night Ferry", "Copper Rain"]
+        );
+    }
+
+    #[test]
+    fn timing_borrowed_from_the_original_is_noticed() {
+        let timed = "[00:10.00] one thing\n[00:20.00] two things\n[00:30.00] three things\n[00:40.00] four things\n[00:50.00] five things";
+        let known = from_text(timed, "Source: Musixmatch").unwrap();
+        let original = json!([record("Night Ferry", "The Low Rooms", 200.0, Some(timed))]);
+        let faster = Wanted::of(&song("Night Ferry (sped up)", "The Low Rooms"), 160);
+        let stretched = faster.stretched_to_length(&known, &original).unwrap();
+        assert!(stretched.synced && stretched.lines[1].0 == 16_000);
+        let remix = Wanted::of(&song("Night Ferry (Kestrel Remix)", "The Low Rooms"), 160);
+        assert!(!remix.stretched_to_length(&known, &original).unwrap().synced);
+        let own = from_text(&timed.replace("[00:", "[01:"), "Source: Musixmatch").unwrap();
+        assert_eq!(faster.stretched_to_length(&own, &original), None);
+        assert!(
+            !remix
+                .best_of(&json!([record("Night Ferry", "The Low Rooms", 160.0, Some(timed))]))
+                .unwrap()
+                .synced
+        );
+    }
+
+    #[test]
+    fn automatic_captions_give_every_word_its_own_time() {
+        let found = json!({ "events": [
+            { "tStartMs": 1000, "segs": [{ "utf8": "[Music]" }] },
+            { "tStartMs": 4000, "dDurationMs": 3000, "segs": [{ "utf8": "one" }, { "utf8": " two", "tOffsetMs": 400 }] },
+            { "tStartMs": 5000, "aAppend": 1, "segs": [{ "utf8": "\n" }] },
+            { "tStartMs": 8000, "dDurationMs": 2000, "segs": [{ "utf8": "three four" }] },
+        ] });
+        let words: Vec<(u64, String)> = Captions::words(&found).into_iter().map(|word| (word.start, word.text)).collect();
+        let expected = [(4_000, "one"), (4_400, "two"), (8_000, "three"), (8_450, "four")];
+        assert_eq!(words, expected.map(|(start, word)| (start, word.to_owned())));
     }
 
     #[test]

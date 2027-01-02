@@ -1,9 +1,11 @@
 use crate::finder::{self, Captions, Wanted};
+use crate::heard;
 use crate::plugins::Saving;
 use crate::{auth, romanize};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufReader, Read};
 use std::sync::Mutex;
@@ -747,7 +749,9 @@ impl Client {
 
     pub fn lyrics(&self, song: &Item, seconds: u64, current: &dyn Fn() -> bool) -> Result<Option<Lyrics>, String> {
         let known = self.youtube_lyrics(&song.video_id);
-        if matches!(&known, Ok(Some(lyrics)) if lyrics.synced) {
+        let runs_over = |lyrics: &Lyrics| seconds > 0 && lyrics.lines.last().is_some_and(|(start, _)| *start > (seconds + 1) * 1000);
+        let altered = finder::altered(&song.title) || matches!(&known, Ok(Some(lyrics)) if runs_over(lyrics));
+        if !altered && matches!(&known, Ok(Some(lyrics)) if lyrics.synced) {
             return known;
         }
         if !current() {
@@ -758,13 +762,25 @@ impl Client {
             played => played,
         };
         let wanted = Wanted::of(song, seconds);
-        let mut words = None;
-        let mut settle = |found: Option<Lyrics>| {
+        if altered {
+            return match self.altered_lyrics(
+                &song.video_id,
+                &wanted,
+                seconds,
+                known.as_ref().ok().and_then(Option::as_ref),
+                current,
+            ) {
+                Some(found) => Ok(Some(found)),
+                None => known,
+            };
+        }
+        let words = RefCell::new(None);
+        let settle = |found: Option<Lyrics>| {
             let found = found?;
             if found.synced {
                 return Some(found);
             }
-            words = words.take().or(Some(found));
+            words.borrow_mut().get_or_insert(found);
             None
         };
         if let Some(timed) = settle(self.exact_lyrics(song, seconds)) {
@@ -778,7 +794,12 @@ impl Client {
             }
         }
         if current()
-            && let Some(timed) = settle(self.caption_lyrics(&song.video_id))
+            && let Some((captions, found)) = self.read_captions(&song.video_id)
+            && let Some(timed) = {
+                let songs: Vec<Lyrics> = words.borrow().iter().chain(known.iter().flatten()).cloned().collect();
+                let fitted = || heard::fit(&Captions::words(&found), &songs, seconds * 1000);
+                captions.automatic().then(fitted).flatten().or_else(|| captions.read(&found))
+            }
         {
             return Ok(Some(timed));
         }
@@ -787,6 +808,7 @@ impl Client {
                 return Ok(Some(timed));
             }
         }
+        let mut words = words.into_inner();
         if current() && words.is_none() && !matches!(known, Ok(Some(_))) {
             words = wanted.parts.iter().take(MASHUP_PARTS).find_map(|part| {
                 let found = self.ask_lrclib(LRCLIB_SEARCH_API, &[("q", part.clone())])?;
@@ -831,7 +853,52 @@ impl Client {
         wanted.best_of(&self.ask_lrclib(LRCLIB_SEARCH_API, about)?)
     }
 
-    fn caption_lyrics(&self, video_id: &str) -> Option<Lyrics> {
+    fn altered_lyrics(
+        &self,
+        video_id: &str,
+        wanted: &Wanted,
+        seconds: u64,
+        known: Option<&Lyrics>,
+        current: &dyn Fn() -> bool,
+    ) -> Option<Lyrics> {
+        let captions = self.read_captions(video_id);
+        if let Some((written, found)) = captions.as_ref().filter(|(captions, _)| !captions.automatic())
+            && let Some(lyrics) = written.read(found)
+        {
+            return Some(lyrics);
+        }
+        let mut songs: Vec<Lyrics> = known.into_iter().cloned().collect();
+        let mut answers = Vec::new();
+        for question in wanted.song_questions() {
+            if !current() {
+                return None;
+            }
+            if let Some(found) = self.ask_lrclib(LRCLIB_SEARCH_API, &question) {
+                wanted.songs(&found, &mut songs);
+                answers.push(found);
+            }
+        }
+        if let Some((_, found)) = &captions
+            && let Some(fitted) = heard::fit(&Captions::words(found), &songs, seconds * 1000)
+        {
+            return Some(fitted);
+        }
+        if let Some(known) = known.filter(|known| known.synced) {
+            let checked = answers.iter().find_map(|found| wanted.stretched_to_length(known, found));
+            return checked.or_else(|| Some(known.clone()));
+        }
+        if let Some(timed) = answers
+            .iter()
+            .filter_map(|found| wanted.best_of(found))
+            .find(|lyrics| lyrics.synced)
+        {
+            return Some(timed);
+        }
+        let raw = captions.as_ref().and_then(|(captions, found)| captions.read(found));
+        raw.or_else(|| songs.into_iter().next().map(finder::untimed))
+    }
+
+    fn read_captions(&self, video_id: &str) -> Option<(Captions, Value)> {
         let known = || {
             let captions = self.captions.lock().unwrap();
             captions.iter().find(|(id, _)| id == video_id).map(|(_, found)| found.clone())
@@ -843,7 +910,8 @@ impl Client {
                 known()?
             }
         }?;
-        captions.read(&self.agent.get(&captions.url).call().ok()?.into_json().ok()?)
+        let found = self.agent.get(&captions.url).call().ok()?.into_json().ok()?;
+        Some((captions, found))
     }
 
     fn note_captions(&self, video_id: &str, response: &Value) {
@@ -2663,5 +2731,58 @@ mod tests {
         assert_eq!(joined("xycabdef", false, "abcdefgh"), "xycabdefgh");
         assert_eq!(joined("abcd", false, "abcefgh"), "abcdefgh");
         assert_eq!(joined("ab", true, "abcdefgh"), "ab");
+    }
+
+    #[test]
+    #[ignore = "asks YouTube and lrclib.net about real songs"]
+    fn real_songs_get_lyrics_that_match_what_is_sung() {
+        let yt = Client::new(String::new());
+        for question in std::env::var("LYRICS_OF")
+            .unwrap()
+            .split(';')
+            .map(str::trim)
+            .filter(|question| !question.is_empty())
+        {
+            let found = match yt.search(question) {
+                Ok(page) => page.songs(),
+                Err(error) => {
+                    println!("SONG {question}: {error}");
+                    continue;
+                }
+            };
+            let wanted = crate::finder::altered(question);
+            let Some(song) = found.into_iter().find(|song| crate::finder::altered(&song.title) == wanted) else {
+                println!("SONG {question}: nothing found");
+                continue;
+            };
+            let seconds = seconds_of(&song.duration).unwrap_or(0);
+            let begun = std::time::Instant::now();
+            let lyrics = yt.lyrics(&song, seconds, &|| true);
+            let took = begun.elapsed().as_secs_f32();
+            let captions = yt.read_captions(&song.video_id);
+            let heard = captions.as_ref().map(|(_, found)| Captions::words(found)).unwrap_or_default();
+            let kind = captions
+                .as_ref()
+                .map_or("none", |(captions, _)| if captions.automatic() { "automatic" } else { "written" });
+            println!(
+                "SONG {} by {} ({seconds} s), captions {kind}, {} words heard, {took:.1} s",
+                song.title,
+                song.subtitle,
+                heard.len()
+            );
+            match lyrics {
+                Ok(Some(lyrics)) => {
+                    let (first, last) = (lyrics.lines.first().unwrap().0 / 1000, lyrics.lines.last().unwrap().0 / 1000);
+                    let [right, moved] = [0, 20_000].map(|late| crate::heard::agreement(&heard, &lyrics, late) * 100.0);
+                    println!(
+                        "  GOT {} lines, timed {}, {first} to {last} s, {right:.0}% match what is heard ({moved:.0}% when moved by 20 s), {}",
+                        lyrics.lines.len(),
+                        lyrics.synced,
+                        lyrics.source
+                    );
+                }
+                other => println!("  GOT {:?}", other.map(|_| "nothing")),
+            }
+        }
     }
 }

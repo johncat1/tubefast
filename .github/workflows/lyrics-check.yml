@@ -1,0 +1,31 @@
+name: Lyrics check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [slint-ui]
+    paths: [src/heard.rs, src/finder.rs, src/ytm.rs, .github/workflows/lyrics-check.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  lyrics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig-dev
+      - run: rustup toolchain install 1.95 --profile minimal && rustup default 1.95
+      - uses: Swatinem/rust-cache@v2
+      - name: Ask about real songs
+        env:
+          LYRICS_OF: >-
+            blinding lights the weeknd; yellow coldplay;
+            blinding lights slowed reverb; heat waves sped up; after dark mr kitty slowed; sweater weather sped up;
+            i wanna be yours slowed reverb; let it happen best part slowed; starboy nightcore; bad habit sped up;
+            after dark x sweater weather; after dark x sweater weather slowed; one of the girls x good for you;
+            numb but its party rock anthem; die for you remix ariana grande; in your eyes remix 80s;
+            daddy issues remix; do i wanna know x sweater weather mashup; levitating x blinding lights mashup;
+            no one noticed the marias slowed; the less i know the better slowed reverb; telepatia slowed reverb;
+            resonance x duvet; into you x bye mashup; copines slowed reverb
+        run: cargo test --locked real_songs_get_lyrics -- --ignored --nocapture

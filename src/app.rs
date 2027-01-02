@@ -1086,10 +1086,11 @@ impl App {
                 wake::wake();
             };
             let kept = disk.as_ref().and_then(|disk| disk.read_lyrics(&song.video_id));
-            let settled = kept.as_ref().is_some_and(|kept| kept.settled());
+            let altered = crate::finder::altered(&song.title);
+            let settled = kept.as_ref().is_some_and(|kept| kept.settled(altered));
             let nudge_ms = kept.as_ref().map_or(0, |kept| kept.nudge_ms);
             let kept = kept.map(|kept| kept.lyrics());
-            if let Some(lyrics) = &kept {
+            if let Some(lyrics) = kept.as_ref().filter(|_| settled || !altered) {
                 send(Ok(lyrics.clone()), nudge_ms);
             }
             if settled {
@@ -1103,6 +1104,7 @@ impl App {
                 disk.write_lyrics(&song.video_id, lyrics.as_ref().or(kept.as_ref().and_then(|kept| kept.as_ref())));
             }
             match (&kept, &found) {
+                _ if altered => send(found.or_else(|error| kept.clone().ok_or(error)), nudge_ms),
                 (Some(Some(_)), Ok(None) | Err(_)) | (Some(None), Err(_)) => {}
                 (Some(shown), Ok(lyrics)) if shown == lyrics => {}
                 _ => send(found, nudge_ms),
@@ -1126,11 +1128,12 @@ impl App {
         let yt = self.yt.clone();
         std::thread::spawn(move || {
             crate::meter::this_thread_loads(Kind::Lyrics);
-            if disk.read_lyrics(&song.video_id).is_some_and(|kept| kept.settled()) {
+            let altered = crate::finder::altered(&song.title);
+            if disk.read_lyrics(&song.video_id).is_some_and(|kept| kept.settled(altered)) {
                 return;
             }
             if let Ok(found) = yt.lyrics(&song, seconds, &|| true)
-                && disk.read_lyrics(&song.video_id).is_none_or(|kept| !kept.settled())
+                && disk.read_lyrics(&song.video_id).is_none_or(|kept| !kept.settled(altered))
             {
                 disk.write_lyrics(&song.video_id, found.as_ref());
             }
@@ -1215,6 +1218,10 @@ impl App {
             .current
             .and_then(|at| self.saved.queue.get(at))
             .map(|item| item.video_id.as_str());
+        let guessed = |lyrics: &Lyrics| {
+            let current = self.saved.current.and_then(|at| self.saved.queue.get(at));
+            !lyrics.synced && current.is_some_and(|item| crate::finder::altered(&item.title))
+        };
         let Some(captions) = &mut self.captions else { return };
         let words = self
             .lyrics
@@ -1226,11 +1233,15 @@ impl App {
             number: self.song_number,
             length_ms: self.player.duration_ms(),
             lyrics: match words {
-                Some(Words::Ready(lyrics)) => Some(lyrics),
+                Some(Words::Ready(lyrics)) if !guessed(lyrics) => Some(lyrics),
                 _ => None,
             },
             nudge_ms: self.lyrics_nudge_ms,
-            missing: matches!(words, Some(Words::Missing)),
+            missing: match words {
+                Some(Words::Missing) => true,
+                Some(Words::Ready(lyrics)) => guessed(lyrics),
+                _ => false,
+            },
             tint,
         });
         captions.feed(song);

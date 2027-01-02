@@ -18,6 +18,7 @@ mod eq;
 mod finder;
 mod game;
 mod guard;
+mod heard;
 mod hotkeys;
 mod icons;
 mod keep;
