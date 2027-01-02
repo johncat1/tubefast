@@ -1154,70 +1154,24 @@ fn widen([near, far]: [&[Vec<u16>; 3]; 2], grain: &[Vec<u16>; 2], mixed: &mut [V
     let quads = unsafe { std::slice::from_raw_parts_mut(halves.as_mut_ptr().cast::<[u16; 4]>(), long) };
     let [red, green, blue] = [0, 1, 2].map(|side| {
         let all = &mixed[side];
-        Beside {
-            before: &all[first - 1..last - 1],
-            here: &all[first..last],
-            after: &all[first + 1..last + 1],
-        }
+        (&all[first - 1..last - 1], &all[first..last], &all[first + 1..last + 1])
     });
     let (even, odd) = (&grain[0][first..last], &grain[1][first..last]);
-    for (((((quad, red), green), blue), even), odd) in quads
-        .as_chunks_mut::<LANE>()
-        .0
-        .iter_mut()
-        .zip(red.chunks())
-        .zip(green.chunks())
-        .zip(blue.chunks())
-        .zip(even.as_chunks::<LANE>().0)
-        .zip(odd.as_chunks::<LANE>().0)
-    {
-        let (red, green, blue) = (red.sides(even, odd), green.sides(even, odd), blue.sides(even, odd));
-        for x in 0..LANE {
-            quad[x] = [
-                green.0[x] & 0xFF00 | blue.0[x] >> 8,
-                0xFF00 | red.0[x] >> 8,
-                green.1[x] & 0xFF00 | blue.1[x] >> 8,
-                0xFF00 | red.1[x] >> 8,
-            ];
-        }
-    }
-    let done = first + long / LANE * LANE;
-    for (at, pixel) in middle[(done - first) * 2..].iter_mut().enumerate() {
-        *pixel = single(done * 2 + at);
-    }
-}
-
-struct Beside<'a> {
-    before: &'a [u16],
-    here: &'a [u16],
-    after: &'a [u16],
-}
-
-struct Three<'a> {
-    before: &'a [u16; LANE],
-    here: &'a [u16; LANE],
-    after: &'a [u16; LANE],
-}
-
-impl Beside<'_> {
-    #[inline(always)]
-    fn chunks(&self) -> impl Iterator<Item = Three<'_>> {
-        let beside = self.before.as_chunks::<LANE>().0.iter().zip(self.after.as_chunks::<LANE>().0);
-        let all = self.here.as_chunks::<LANE>().0.iter().zip(beside);
-        all.map(|(here, (before, after))| Three { before, here, after })
-    }
-}
-
-impl Three<'_> {
-    #[inline(always)]
-    fn sides(&self, even: &[u16; LANE], odd: &[u16; LANE]) -> ([u16; LANE], [u16; LANE]) {
-        let mut sides = ([0; LANE], [0; LANE]);
-        for x in 0..LANE {
-            let middle = self.here[x].wrapping_mul(3);
-            sides.0[x] = middle.wrapping_add(self.before[x]).wrapping_add(even[x]);
-            sides.1[x] = middle.wrapping_add(self.after[x]).wrapping_add(odd[x]);
-        }
-        sides
+    for x in 0..long {
+        let mix = |(before, here, after): (&[u16], &[u16], &[u16])| {
+            let middle = here[x].wrapping_mul(3);
+            (
+                middle.wrapping_add(before[x]).wrapping_add(even[x]),
+                middle.wrapping_add(after[x]).wrapping_add(odd[x]),
+            )
+        };
+        let (red, green, blue) = (mix(red), mix(green), mix(blue));
+        quads[x] = [
+            green.0 & 0xFF00 | blue.0 >> 8,
+            0xFF00 | red.0 >> 8,
+            green.1 & 0xFF00 | blue.1 >> 8,
+            0xFF00 | red.1 >> 8,
+        ];
     }
 }
 
