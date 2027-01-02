@@ -1,4 +1,4 @@
-name: ARM64 check
+name: Windows check
 
 on:
   push:
@@ -13,7 +13,15 @@ concurrency:
 
 jobs:
   nightboat:
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - machine: windows-11-arm
+            kind: arm64
+          - machine: windows-latest
+            kind: x64
+    runs-on: ${{ matrix.machine }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
@@ -38,12 +46,13 @@ jobs:
           "SIZE {0:N1} MB" -f ((Get-Item dist/nightboat.exe).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
-          name: nightboat-slint-windows-arm64
+          name: nightboat-slint-windows-${{ matrix.kind }}
           path: dist
       - run: cargo build --release --locked --features demo --target-dir target/demo
       - name: Measure
         shell: pwsh
         run: |
+          "MACHINE $((Get-CimInstance Win32_Processor).Name), $([Environment]::ProcessorCount) cores"
           ./.github/largest-screen.ps1
           $env:NIGHTBOAT_SIZE = "2304x1536"
           $env:NIGHTBOAT_SCALE = "1"
@@ -59,10 +68,29 @@ jobs:
           ./.github/measure.ps1 -Exe $demo -Label small -State covered
           ./.github/measure.ps1 -Exe $demo -Label home -State minimized
           ./.github/measure.ps1 -Exe target/release/tubefast.exe -Label fresh -Picture
+      - name: Which Windows files it needs
+        if: matrix.kind == 'x64'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match "Hostx64.x64" | Select-Object -First 1
+          & $dumpbin.FullName /dependents target/release/tubefast.exe | Select-String "\.dll" | ForEach-Object { "NEEDS $($_.Line.Trim())" }
+      - name: Try newer processor instructions
+        if: matrix.kind == 'x64'
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=x86-64-v3
+        run: |
+          cargo build --release --locked --features demo --target-dir target/newer
+          $env:NIGHTBOAT_SIZE = "2304x1536"; $env:NIGHTBOAT_SCALE = "1"; $env:NIGHTBOAT_STYLE = "1"
+          foreach ($page in "home", "lyrics") {
+            $env:NIGHTBOAT_PAGE = $page
+            ./.github/measure.ps1 -Exe target/newer/release/tubefast.exe -Label "newer-$page"
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pictures
+          name: pictures-${{ matrix.kind }}
           path: shots
 
   covered:
