@@ -875,7 +875,7 @@ impl Client {
             }
             if let Some(found) = self.ask_lrclib(LRCLIB_SEARCH_API, &question) {
                 wanted.songs(&found, &mut songs);
-                answers.push(found);
+                answers.extend(found.as_array().cloned().unwrap_or_default());
             }
         }
         if let Some((_, found)) = &captions
@@ -884,14 +884,9 @@ impl Client {
             return Some(fitted);
         }
         if let Some(known) = known.filter(|known| known.synced) {
-            let checked = answers.iter().find_map(|found| wanted.stretched_to_length(known, found));
-            return checked.or_else(|| Some(known.clone()));
+            return Some(wanted.checked(known, &answers));
         }
-        if let Some(timed) = answers
-            .iter()
-            .filter_map(|found| wanted.best_of(found))
-            .find(|lyrics| lyrics.synced)
-        {
+        if let Some(timed) = wanted.best_of(&Value::Array(answers)).filter(|lyrics| lyrics.synced) {
             return Some(timed);
         }
         let raw = captions.as_ref().and_then(|(captions, found)| captions.read(found));

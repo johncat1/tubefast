@@ -50,6 +50,22 @@ const CHANGED: [&str; 34] = [
     "part",
 ];
 const CHANGED_PHRASES: [&str; 9] = [" x ", " × ", " vs ", " vs. ", " but it", " without ", "抖音", "dj版", "project)"];
+const CUTS: [&str; 14] = [
+    "part",
+    "parts",
+    "loop",
+    "looped",
+    "half",
+    "only",
+    "till",
+    "until",
+    "cut",
+    "short",
+    "hour",
+    "hours",
+    "extended",
+    "overlapped",
+];
 const EDITS: [&str; 8] = [
     "slowed",
     "sped up",
@@ -162,6 +178,31 @@ pub fn altered(title: &str) -> bool {
         || lower
             .split(|letter: char| !letter.is_alphanumeric())
             .any(|word| CHANGED.contains(&word))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Direction {
+    Slower,
+    Faster,
+}
+
+fn direction(title: &str) -> Option<Direction> {
+    let lower = title.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if says(&["slow", "daycore"]) {
+        Some(Direction::Slower)
+    } else if says(&["sped", "speed up", "nightcore"]) {
+        Some(Direction::Faster)
+    } else {
+        None
+    }
+}
+
+fn cut(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower
+        .split(|letter: char| !letter.is_alphanumeric())
+        .any(|word| CUTS.contains(&word))
 }
 
 fn words_of(lyrics: &Lyrics) -> String {
@@ -322,6 +363,8 @@ pub struct Wanted {
     edited: bool,
     remixed: bool,
     altered: bool,
+    cut: bool,
+    direction: Option<Direction>,
     pub title: String,
     pub artist: String,
     pub parts: Vec<String>,
@@ -358,6 +401,8 @@ impl Wanted {
             edited: edited(&song.title),
             remixed: song.title.to_lowercase().contains("remix"),
             altered: altered(&song.title),
+            cut: cut(&song.title),
+            direction: direction(&song.title),
             title: title.to_owned(),
             artist: artist.to_owned(),
             parts: parts_of(&song.title),
@@ -444,23 +489,33 @@ impl Wanted {
         }
     }
 
-    pub fn only_speed_changed(&self) -> bool {
-        self.edited && !self.remixed && self.parts.is_empty()
+    fn could_be_at(&self, speed: f64) -> bool {
+        let slower = self.direction != Some(Direction::Faster) && speed > 1.03;
+        let faster = self.direction != Some(Direction::Slower) && speed < 0.97;
+        self.edited && !self.cut && FARTHEST_SPEED.contains(&speed) && (slower || faster)
     }
 
-    pub fn stretched_to_length(&self, known: &Lyrics, found: &Value) -> Option<Lyrics> {
-        let length = found.as_array()?.iter().find_map(|found| {
-            let original = from_lrclib(found).filter(|lyrics| lyrics.synced)?;
-            let length = found["duration"].as_f64()?;
-            same_timing(known, &original).then_some(length)
-        })?;
-        let speed = self.seconds / length.max(1.0);
-        let stretched = self.only_speed_changed() && self.seconds > 0.0 && FARTHEST_SPEED.contains(&speed) && (speed - 1.0).abs() > 0.03;
-        Some(if stretched {
-            at_speed(known.clone(), speed)
-        } else {
-            untimed(known.clone())
-        })
+    pub fn checked(&self, known: &Lyrics, found: &[Value]) -> Lyrics {
+        let originals: Vec<f64> = found
+            .iter()
+            .filter_map(|found| {
+                let original = from_lrclib(found).filter(|lyrics| lyrics.synced)?;
+                let length = found["duration"].as_f64()?;
+                same_timing(known, &original).then_some(length)
+            })
+            .collect();
+        let own = self.seconds <= 0.0 || originals.iter().any(|length| (length - self.seconds).abs() <= SAME_LENGTH);
+        match originals.first() {
+            Some(length) if !own => {
+                let speed = self.seconds / length.max(1.0);
+                if self.could_be_at(speed) && self.parts.is_empty() && !self.remixed {
+                    at_speed(known.clone(), speed)
+                } else {
+                    untimed(known.clone())
+                }
+            }
+            _ => known.clone(),
+        }
     }
 
     pub fn best_of_part(&self, part: &str, found: &Value) -> Option<Lyrics> {
@@ -499,14 +554,7 @@ impl Wanted {
                 let known = self.seconds > 0.0 && length > 0.0;
                 if lyrics.synced && known && apart <= SAME_LENGTH && !other_cut {
                     Some((u8::from(!sure), distance, lyrics))
-                } else if lyrics.synced
-                    && known
-                    && self.edited
-                    && same_mix
-                    && !same_edit
-                    && FARTHEST_SPEED.contains(&speed)
-                    && (speed - 1.0).abs() > 0.03
-                {
+                } else if lyrics.synced && known && same_mix && !same_edit && self.could_be_at(speed) {
                     Some((2, distance, at_speed(lyrics, speed)))
                 } else {
                     Some((3, distance, untimed(lyrics)))
@@ -892,20 +940,34 @@ mod tests {
     fn timing_borrowed_from_the_original_is_noticed() {
         let timed = "[00:10.00] one thing\n[00:20.00] two things\n[00:30.00] three things\n[00:40.00] four things\n[00:50.00] five things";
         let known = from_text(timed, "Source: Musixmatch").unwrap();
-        let original = json!([record("Night Ferry", "The Low Rooms", 200.0, Some(timed))]);
+        let original = [record("Night Ferry", "The Low Rooms", 200.0, Some(timed))];
         let faster = Wanted::of(&song("Night Ferry (sped up)", "The Low Rooms"), 160);
-        let stretched = faster.stretched_to_length(&known, &original).unwrap();
+        let stretched = faster.checked(&known, &original);
         assert!(stretched.synced && stretched.lines[1].0 == 16_000);
         let remix = Wanted::of(&song("Night Ferry (Kestrel Remix)", "The Low Rooms"), 160);
-        assert!(!remix.stretched_to_length(&known, &original).unwrap().synced);
+        assert!(!remix.checked(&known, &original).synced);
+        let mislabelled = [original[0].clone(), record("Night Ferry", "The Low Rooms", 161.0, Some(timed))];
+        assert_eq!(remix.checked(&known, &mislabelled), known);
         let own = from_text(&timed.replace("[00:", "[01:"), "Source: Musixmatch").unwrap();
-        assert_eq!(faster.stretched_to_length(&own, &original), None);
-        assert!(
-            !remix
-                .best_of(&json!([record("Night Ferry", "The Low Rooms", 160.0, Some(timed))]))
-                .unwrap()
-                .synced
-        );
+        assert_eq!(faster.checked(&own, &original), own);
+        let same_length = json!([record("Night Ferry", "The Low Rooms", 160.0, Some(timed))]);
+        assert!(!remix.best_of(&same_length).unwrap().synced);
+    }
+
+    #[test]
+    fn only_a_whole_song_going_the_right_way_is_stretched() {
+        let found = json!([
+            record("Night Ferry", "The Low Rooms", 263.0, Some(TIMED)),
+            record("Night Ferry", "The Low Rooms", 200.0, Some(TIMED)),
+        ]);
+        let timing = |title: &str| {
+            let best = Wanted::of(&song(title, "The Low Rooms"), 232).best_of(&found).unwrap();
+            best.synced.then(|| best.lines[0].0)
+        };
+        assert_eq!(timing("Night Ferry (slowed + reverb)"), Some(11_600));
+        assert_eq!(timing("Night Ferry (sped up)"), Some(8_821));
+        assert_eq!(timing("Night Ferry (best part, slowed)"), None);
+        assert_eq!(timing("Night Ferry (Last Part Looped + Slowed)"), None);
     }
 
     #[test]
