@@ -1,3 +1,5 @@
+- Lyrics now follow slowed, sped up, looped, remixed and mashup versions: Nightboat checks when each line is really sung, and which song it is from
+- Lyrics that would only be a guess no longer float over your games
 - Drift is now called Nightboat. Your songs, playlists and sign-in stay as they are
 - Nightboat now comes for Intel and AMD computers too
 - Game mode and floating lyrics notice any fullscreen game, not just one

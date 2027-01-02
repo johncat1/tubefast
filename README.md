@@ -75,7 +75,7 @@ Each style has its own scene, which moves with the music and rests when you can'
 **Listening**
 - Search, artists, albums and playlists, plus your own Home and library if you sign in
 - Smart shuffle, a radio when the queue runs out, and a queue that is still there next time
-- Timed lyrics, with extra searching for remixes and small artists, and translation if you add a DeepL key
+- Timed lyrics that also follow slowed, sped up, remixed and mashup versions, and translation if you add a DeepL key
 
 **Sound**
 - DJ mode that mixes one song into the next on the beat, or a plain crossfade

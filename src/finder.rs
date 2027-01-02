@@ -86,7 +86,7 @@ const TAG_COMPANY: [&str; 22] = [
     "speed", "up", "super", "ultra", "version", "+", "&", "and", "bass", "audio", "video", "music", "extended", "edit", "tiktok", "full",
     "extreme", "best", "x", "with", "-", "hour",
 ];
-const PIPES: [&str; 5] = [" | ", " // ", " • ", " ~ ", " ｜ "];
+const PIPES: [&str; 4] = [" | ", " // ", " • ", " ｜ "];
 const JOINTS: [&str; 11] = [
     " x ",
     " × ",
@@ -101,7 +101,7 @@ const JOINTS: [&str; 11] = [
     " & ",
 ];
 const SURE_JOINTS: usize = 8;
-const DASHES: [&str; 3] = [" - ", " – ", " — "];
+const DASHES: [&str; 4] = [" - ", " – ", " — ", " ~ "];
 
 pub fn plain(title: &str) -> String {
     let small = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ";
@@ -138,7 +138,22 @@ pub fn plain(title: &str) -> String {
             at += 1;
         }
     }
-    joined.join(" ")
+    let title = joined.join(" ");
+    let letters: Vec<char> = title
+        .chars()
+        .filter(|letter| !matches!(letter, 'ﾉ' | '꒰' | '꒱' | '★' | '☆'))
+        .collect();
+    let mut spaced = String::with_capacity(title.len() + 2);
+    for (at, letter) in letters.iter().enumerate() {
+        let closes = at > 0 && matches!(letters[at - 1], ')' | ']' | ' ');
+        let opens = letters.get(at + 1) == Some(&' ');
+        if *letter == '-' && (closes || opens) {
+            spaced.push_str(" - ");
+        } else {
+            spaced.push(*letter);
+        }
+    }
+    spaced.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 pub fn altered(title: &str) -> bool {
@@ -389,9 +404,7 @@ impl Wanted {
     pub fn song_questions(&self) -> Vec<Vec<(&'static str, String)>> {
         let asked = |words: &String| vec![("q", words.clone())];
         if self.parts.is_empty() {
-            let mut questions = self.questions();
-            questions.remove(0);
-            return questions;
+            return self.questions();
         }
         let bare = |part: &String| match part.to_lowercase().split_once(" by ") {
             Some((song, _)) if part.is_char_boundary(song.len()) => format!("{} {}", &part[..song.len()], &part[song.len() + 4..]),
@@ -407,7 +420,9 @@ impl Wanted {
             let title = fold(&core(found["trackName"].as_str().unwrap_or_default()));
             let artist = fold(found["artistName"].as_str().unwrap_or_default());
             let named = artist.chars().count() > 2 && self.whole.contains(&artist);
-            let fits = self.titles.contains(&title) || parts.iter().any(|part| *part == title || part.contains(&title) && named);
+            let fits = self.titles.contains(&title)
+                || title.chars().count() > 3 && named && self.whole.contains(&title)
+                || parts.iter().any(|part| *part == title || part.contains(&title) && named);
             let original = !altered(found["trackName"].as_str().unwrap_or_default());
             if title.chars().count() > 1
                 && fits
@@ -486,7 +501,8 @@ impl Wanted {
                     Some((u8::from(!sure), distance, lyrics))
                 } else if lyrics.synced
                     && known
-                    && self.only_speed_changed()
+                    && self.edited
+                    && same_mix
                     && !same_edit
                     && FARTHEST_SPEED.contains(&speed)
                     && (speed - 1.0).abs() > 0.03
@@ -582,6 +598,28 @@ pub fn from_lrclib(found: &Value) -> Option<Lyrics> {
         .or_else(|| words("plainLyrics"))
 }
 
+const IMAGINED: [&str; 5] = ["heat", "foreign", "applause", "laughter", "music"];
+const FEWEST_DIFFERENT_WORDS: usize = 14;
+const MOST_REPEATED: usize = 4;
+
+fn is_noise(word: &str) -> bool {
+    word.starts_with('[') && word.ends_with(']') || fold(word).is_empty()
+}
+
+fn is_nonsense(lines: &[(u64, String)]) -> bool {
+    let words: Vec<String> = lines
+        .iter()
+        .filter(|(_, line)| line != PAUSE)
+        .flat_map(|(_, line)| crate::heard::tokens(line))
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for word in &words {
+        *counts.entry(word.as_str()).or_insert(0_usize) += 1;
+    }
+    let most = counts.values().max().copied().unwrap_or(0);
+    words.len() > FEWEST_DIFFERENT_WORDS && (counts.len() < FEWEST_DIFFERENT_WORDS || most * MOST_REPEATED > words.len())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Captions {
     pub url: String,
@@ -628,7 +666,7 @@ impl Captions {
             let Some(start) = event["tStartMs"].as_u64() else { continue };
             for part in event["segs"].as_array().into_iter().flatten() {
                 let said = part["utf8"].as_str().unwrap_or_default().trim_matches(['♪', '♫', '>', ' ', '\n']);
-                if said.is_empty() || said.starts_with('[') && said.ends_with(']') {
+                if said.is_empty() || is_noise(said) {
                     continue;
                 }
                 let start = start + part["tOffsetMs"].as_u64().unwrap_or(0);
@@ -652,15 +690,18 @@ impl Captions {
     pub fn read(&self, found: &Value) -> Option<Lyrics> {
         let mut lines: Vec<(u64, String)> = Vec::new();
         for event in found["events"].as_array()? {
-            let words: String = event["segs"]
+            let said: String = event["segs"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|part| part["utf8"].as_str())
                 .collect();
-            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let words: Vec<&str> = said.split_whitespace().filter(|word| !self.automatic || !is_noise(word)).collect();
+            let hummed = !said.trim().is_empty() && words.is_empty();
+            let imagined = self.automatic && !words.is_empty() && words.iter().all(|word| IMAGINED.contains(&fold(word).as_str()));
+            let words = if imagined { String::new() } else { words.join(" ") };
             let words = words.trim_matches(['♪', '♫', '#', ' ']);
-            let sound = words.starts_with(['[', '(']) && words.ends_with([']', ')']);
+            let sound = hummed || imagined || words.starts_with(['[', '(']) && words.ends_with([']', ')']);
             let Some(start) = event["tStartMs"].as_u64() else { continue };
             let blank = words.is_empty() || sound;
             if words.is_empty() && !sound || blank && lines.last().is_none_or(|(_, line)| line == PAUSE) {
@@ -669,6 +710,9 @@ impl Captions {
             lines.push((start, if blank { PAUSE.to_owned() } else { words.to_owned() }));
         }
         let sung = lines.iter().filter(|(_, line)| line != PAUSE).count();
+        if self.automatic && is_nonsense(&lines) {
+            return None;
+        }
         let source = if self.automatic { AUTO_CAPTIONS_SOURCE } else { CAPTIONS_SOURCE };
         (sung >= FEWEST_LINES).then(|| Lyrics::new(lines, true, source.to_owned()))
     }
@@ -820,6 +864,18 @@ mod tests {
             assert!(!altered(title), "{title}");
         }
         assert_eq!(plain("𝙎𝙡𝙤𝙬𝙚𝙙 𝟪𝐃 s l o w e d"), "Slowed 8D slowed");
+        for (title, core_title, artist) in [
+            ("the low rooms ~ night ferry ﾉ slowed + reverb ﾉ", "night ferry", "the low rooms"),
+            (
+                "Night Ferry (best part) (slowed+pitched down)-The Low Rooms",
+                "The Low Rooms",
+                "Night Ferry",
+            ),
+        ] {
+            let wanted = Wanted::of(&song(title, "edits"), 200);
+            assert_eq!((wanted.title.as_str(), wanted.artist.as_str()), (core_title, artist));
+            assert!(wanted.is(&record("Night Ferry", "The Low Rooms", 200.0, None)), "{title}");
+        }
         let parts = |title: &str| Wanted::of(&song(title, "edits"), 200).parts;
         assert_eq!(
             parts("Night Ferry x Copper Rain x Hide (slowed)"),
@@ -863,6 +919,30 @@ mod tests {
         let words: Vec<(u64, String)> = Captions::words(&found).into_iter().map(|word| (word.start, word.text)).collect();
         let expected = [(4_000, "one"), (4_400, "two"), (8_000, "three"), (8_450, "four")];
         assert_eq!(words, expected.map(|(start, word)| (start, word.to_owned())));
+    }
+
+    #[test]
+    fn captions_that_are_mostly_imagined_are_not_shown_as_lyrics() {
+        let line = |start: u64, words: &str| json!({ "tStartMs": start * 1000, "segs": [{ "utf8": words }] });
+        let captions = Captions {
+            url: String::new(),
+            automatic: true,
+        };
+        let heat: Vec<Value> = (0..30).map(|at| line(at * 4, "Heat. Heat. ♪ [music]")).collect();
+        assert_eq!(captions.read(&json!({ "events": heat })), None);
+        let stuck: Vec<Value> = (0..30).map(|at| line(at * 4, "no no no one")).collect();
+        assert_eq!(captions.read(&json!({ "events": stuck })), None);
+        let sung = [
+            "the harbour lights are low",
+            ">> every window keeps a fire [music]",
+            "Heat.",
+            "i left my coat outside",
+            "and walked till morning came",
+        ];
+        let events: Vec<Value> = sung.iter().enumerate().map(|(at, words)| line(at as u64 * 4, words)).collect();
+        let found = captions.read(&json!({ "events": events })).unwrap();
+        assert_eq!(found.lines[1].1, "every window keeps a fire");
+        assert!(found.lines.iter().all(|(_, line)| !line.contains("Heat")));
     }
 
     #[test]

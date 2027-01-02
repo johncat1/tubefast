@@ -33,6 +33,7 @@ Big files: `player.rs`, `app.rs` and `ytm.rs`. Grep for the function you need. D
 | `vendor/softbuffer` | Puts the picture on the window. Changed so the memory behind it can be handed back (`hand_back`) and held still while a hidden window wakes (`hold`), and so a picture can lie behind the drawing (`lay`, `stir`): `ui/` draws see-through, and the two are mixed only as they are shown |
 | `src/ytm.rs` | YouTube API client, parsing, streams, lyrics (lrclib.net) |
 | `clients.json` | YouTube client name/version/UA. Installed copies read it live from `master`, so a bad value breaks everyone. Run `--selftest` after changing it |
+| `src/finder.rs`, `src/heard.rs` | Which lyrics belong to a song, and the matching of real lyrics with YouTube's automatic captions: the captions tell when something is sung, the lyrics tell what. Used for edits, remixes and mashups (`finder::altered`). `cargo test real_songs_get_lyrics -- --ignored` with `LYRICS_OF="a; b"` tries real songs |
 | `src/player.rs`, `src/opus.rs` | Download, decode, audio output |
 | `src/meter.rs` | Data counter. Build every `ureq` agent with `meter::agent()` so its traffic is counted |
 | `src/cache.rs` | Covers and lyrics on disk (size-limited), the public Home, and `private/` with the library and personal Home, tied to one account and wiped on sign-out |

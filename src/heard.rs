@@ -1,6 +1,6 @@
 use crate::finder::fold;
 use crate::ytm::{Lyrics, PAUSE};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const SOURCE: &str = "timed to what is sung in this version";
 const MOST_HEARD: usize = 1600;
@@ -24,6 +24,8 @@ const ON_TIME: f64 = 700.0;
 const MOST_ON_TIME: f32 = 0.6;
 const SUNG_BEFORE: f64 = 3_000.0;
 const SUNG_AFTER: f64 = 5_000.0;
+const TELLING_WORDS: i32 = 180;
+const FEWEST_DIFFERENT: usize = 9;
 const WORD_MS: f64 = 320.0;
 const LETTER_MS: std::ops::RangeInclusive<f64> = 22.0..=260.0;
 const STRAY_WORDS: usize = 6;
@@ -216,6 +218,7 @@ struct Sung {
     from: usize,
     to: usize,
     share: f32,
+    telling: bool,
 }
 
 fn lines_sung(heard: &[Heard], written: &[Written], path: &[Option<(usize, bool)>], weights: &[Vec<i32>]) -> Vec<Sung> {
@@ -258,20 +261,23 @@ fn lines_sung(heard: &[Heard], written: &[Written], path: &[Option<(usize, bool)
                 from: run[0].0,
                 to: run[run.len() - 1].0,
                 share: (sung as f32 / whole.max(1) as f32).min(1.0),
+                telling: right.len() > 1 && sung >= TELLING_WORDS,
             })
         })
         .collect()
 }
 
-fn stretch_of(points: &[(f64, f64)]) -> Option<(f64, f64, Vec<(f64, f64)>)> {
-    let fitting = |speed: f64, shift: f64| -> Vec<(f64, f64)> {
+type Points = Vec<(f64, f64)>;
+
+fn stretch_of(points: &[(f64, f64)]) -> Option<(f64, f64, Points)> {
+    let fitting = |speed: f64, shift: f64| -> Points {
         points
             .iter()
             .copied()
             .filter(|(written, heard)| (written * speed + shift - heard).abs() <= ON_TIME)
             .collect()
     };
-    let mut best: Vec<(f64, f64)> = Vec::new();
+    let mut best = Points::new();
     for (at, (first, heard_first)) in points.iter().enumerate() {
         for (second, heard_second) in &points[at + 1..] {
             if (second - first).abs() < TELLING_SPAN {
@@ -341,6 +347,16 @@ pub fn fit(heard: &[Word], songs: &[Lyrics], length_ms: u64) -> Option<Lyrics> {
         .collect();
     let likeness = Likeness::between(&heard_words, &written_words);
     let path = follow(&heard, &written, &likeness, &heard_numbers);
+    let different: HashSet<usize> = path
+        .iter()
+        .zip(&heard_numbers)
+        .filter(|(step, _)| matches!(step, Some((_, true))))
+        .map(|(_, word)| *word)
+        .filter(|word| weight(heard_words[*word]) >= 65)
+        .collect();
+    if different.len() < FEWEST_DIFFERENT {
+        return None;
+    }
     let sung = lines_sung(&heard, &written, &path, &weights);
     let sure: Vec<&Sung> = sung.iter().filter(|sung| sung.share >= SURE_LINE).collect();
     stretched(&heard, &sure, songs, length_ms).or_else(|| pieced(&heard, &sung, &path, songs, &weights, length_ms))
@@ -351,7 +367,7 @@ fn stretched(heard: &[Heard], sure: &[&Sung], songs: &[Lyrics], length_ms: u64) 
         .filter(|song| songs[*song].synced)
         .map(|song| (song, sure.iter().filter(|sung| sung.song == song).count()))
         .max_by_key(|(song, count)| (*count, usize::MAX - song))?;
-    let points: Vec<(f64, f64)> = sure
+    let points: Points = sure
         .iter()
         .filter(|sung| sung.song == song)
         .map(|sung| (songs[song].lines[sung.line].0 as f64, sung.start))
@@ -406,7 +422,7 @@ fn pieced(
     let kept: Vec<&Sung> = sung
         .iter()
         .enumerate()
-        .filter(|(at, one)| one.share >= SURE_LINE || one.share >= 0.25 && beside(*at))
+        .filter(|(at, one)| one.share >= SURE_LINE && (one.telling || beside(*at)) || one.share >= 0.25 && beside(*at))
         .map(|(_, one)| one)
         .collect();
     if kept.len() < FEWEST_LINES {
@@ -659,7 +675,7 @@ mod tests {
             assert_eq!(fit(&listen(&sung, 0.2, seed), std::slice::from_ref(&rain), 0), None);
             assert_eq!(fit(&listen(&sung, 1.0, seed), std::slice::from_ref(&ferry), 0), None);
         }
-        assert_eq!(fit(&[], &[ferry.clone()], 0), None);
+        assert_eq!(fit(&[], std::slice::from_ref(&ferry), 0), None);
         assert_eq!(fit(&listen(&[(0.0, "one two")], 0.0, 1), &[], 0), None);
     }
 
@@ -681,6 +697,53 @@ mod tests {
         let begun = std::time::Instant::now();
         fit(&listen(&sung, 0.3, 1), &many, 0);
         assert!(begun.elapsed().as_secs() < 6);
+    }
+
+    #[test]
+    #[ignore = "reads lyrics kept on this computer"]
+    fn kept_lyrics_are_matched_with_each_other() {
+        let folder = std::env::var("KEPT_LYRICS").unwrap();
+        let (mut heard, mut songs) = (Vec::new(), Vec::new());
+        for file in std::fs::read_dir(folder).unwrap().flatten() {
+            let Ok(kept) = serde_json::from_slice::<serde_json::Value>(&std::fs::read(file.path()).unwrap()) else {
+                continue;
+            };
+            let lines: Vec<(u64, String)> = serde_json::from_value(kept["lines"].clone()).unwrap();
+            let source = kept["source"].as_str().unwrap().to_owned();
+            let name = file.file_name().to_string_lossy()[..6].to_owned();
+            if source.contains("captions") {
+                let mut words = Vec::new();
+                for (phrase, (start, line)) in lines.iter().enumerate().filter(|(_, (_, line))| line != PAUSE) {
+                    let next = lines.get(phrase + 1).map_or(start + 4_000, |(next, _)| *next);
+                    let count = line.split_whitespace().count().max(1) as u64;
+                    let step = (next - start).min(count * 400) / count;
+                    words.extend(line.split_whitespace().enumerate().map(|(at, word)| Word {
+                        start: start + at as u64 * step,
+                        text: word.to_owned(),
+                        phrase,
+                    }));
+                }
+                heard.push((name.clone(), words));
+            }
+            if lines.len() > 5 {
+                songs.push((name, Lyrics::new(lines, kept["synced"] == true, source)));
+            }
+        }
+        println!("{} heard, {} songs", heard.len(), songs.len());
+        for (name, words) in &heard {
+            for (song, lyrics) in songs.iter().filter(|(song, _)| song != name) {
+                if let Some(found) = fit(words, std::slice::from_ref(lyrics), 0) {
+                    let [right, moved] = [0, 20_000].map(|late| agreement(words, &found, late) * 100.0);
+                    let old = agreement(words, lyrics, 0) * 100.0;
+                    println!(
+                        "HEARD {name} ({} words) is {song}: {} of {} lines, {right:.0}% on time ({moved:.0}% by luck), was {old:.0}%",
+                        words.len(),
+                        found.lines.len(),
+                        lyrics.lines.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
