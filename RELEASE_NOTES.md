@@ -1,4 +1,5 @@
 - Drift is now called Nightboat. Your songs, playlists and sign-in stay as they are
+- Nightboat now comes for Intel and AMD computers too
 - Game mode and floating lyrics notice any fullscreen game, not just one
 - Four new floating lyrics that come in word by word: Slam, Glow, Pulse and Whisper. They replace Bubble, Clean and Caption
 - Nightboat no longer freezes on a white window when it opens on a hotspot

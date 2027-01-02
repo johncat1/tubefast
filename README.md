@@ -1,10 +1,11 @@
 <p align="center"><img src="docs/banner.webp" alt="Nightboat. A calm, light YouTube Music player for Windows" width="100%"></p>
 
 <p align="center">
-  <a href="https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe"><b>Download nightboat.exe</b></a>
+  <a href="https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat-x64.exe"><b>Download for Intel and AMD</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe"><b>Download for ARM</b></a>
   &nbsp;·&nbsp; <a href="#what-it-does">What it does</a>
   &nbsp;·&nbsp; <a href="#get-it">How to install</a>
-  &nbsp;·&nbsp; <a href="#want-it-on-something-else">Intel, AMD, Mac?</a>
+  &nbsp;·&nbsp; <a href="#want-it-on-something-else">Mac or Linux?</a>
   &nbsp;·&nbsp; <a href="#questions">Questions</a>
   &nbsp;·&nbsp; <a href="https://github.com/johncat1/nightboat/issues">Report a problem</a>
 </p>
@@ -26,15 +27,16 @@ With its window open, Nightboat uses about **8 times less memory than YouTube Mu
 
 | | Window open | Minimized |
 |---|---|---|
-| **Nightboat**, with music and the moving background | 22 MB | 3.5 MB |
-| **Nightboat**, nothing playing | 2 to 7 MB | 2 MB |
+| **Nightboat** on ARM, with music and the moving background | 22 MB | 3.5 MB |
+| **Nightboat** on Intel, with music and the moving background | 23 MB | 3 MB |
+| **Nightboat** on ARM, nothing playing | 2 to 7 MB | 2 MB |
 | **YouTube Music in Microsoft Edge 159**, nothing playing | 183 MB | 127 MB |
 | **Pear Desktop 3.12.1**, nothing playing | 321 MB | 208 MB |
 
-- Everything ran on the same kind of Windows 11 ARM64 test machine with four cores, on 2 January 2027. Each number for Edge and Pear Desktop is the average of two runs.
+- Everything except the Intel row ran on the same kind of Windows 11 ARM64 test machine with four cores, on 2 January 2027. The Intel row comes from a four-core Xeon test machine on the same day. Each number for Edge and Pear Desktop is the average of two runs.
 - Memory is the figure Task Manager shows, added up over all of an app's processes.
 - Edge had a fresh profile with one or two YouTube Music tabs and no extensions. Edge and Pear Desktop were signed out on the Home page in a 1920 × 1080 window. The Nightboat measurement with music used made-up songs and a larger, 2304 × 1536 window.
-- With music and the moving background, Nightboat used about 5% of the processor. Behind a fullscreen window or minimized, it used 0%.
+- With music and the moving background, Nightboat used about 5% of the whole processor on both machines. Behind a fullscreen window or minimized, it used 0%.
 - You can run the comparison yourself: it is [compare.yml](.github/workflows/compare.yml).
 
 Your computer will give different numbers. Pear Desktop also does things Nightboat doesn't, such as its own plugins.
@@ -96,7 +98,11 @@ Each style has its own scene, which moves with the music and rests when you can'
 
 ## Get it
 
-1. Download [**nightboat.exe**](https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe). It is for **Windows on ARM**, such as a Surface Laptop 7. Have something else? [Ask for it](#want-it-on-something-else).
+1. Download the one for your computer:
+   - [**nightboat-x64.exe**](https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat-x64.exe) for **Intel and AMD**, which is most Windows computers
+   - [**nightboat.exe**](https://github.com/johncat1/nightboat/releases/download/moonlight/nightboat.exe) for **Windows on ARM**, such as a Surface Laptop 7
+
+   Not sure? Look for **System type** under Settings > System > About. "x64-based" is Intel or AMD.
 2. Put it in a folder of its own and open it. There is nothing to install.
 3. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. It says that because Nightboat isn't code signed.
 
@@ -104,7 +110,7 @@ This is an early build, called a **Moonlight build**. To keep getting new ones i
 
 ## Want it on something else?
 
-Nightboat is only ready for Windows on ARM so far. If you want it for **Intel or AMD (x64), macOS, Linux** or anything else, [**ask for it here**](https://github.com/johncat1/nightboat/issues/new?template=another_version.yml). It's a short form, and the versions people ask for most come first.
+Nightboat runs on Windows with Intel, AMD and ARM so far. If you want it for **macOS, Linux** or anything else, [**ask for it here**](https://github.com/johncat1/nightboat/issues/new?template=another_version.yml). It's a short form, and the versions people ask for most come first.
 
 Something broken, or an idea? [Open an issue](https://github.com/johncat1/nightboat/issues/new/choose).
 
@@ -119,7 +125,7 @@ No. Nightboat isn't made, endorsed or sponsored by YouTube or Google. YouTube's 
 **Will it stop working one day?**
 It can break when YouTube changes something. Small fixes reach the app by themselves, and bigger ones come as an update.
 
-**Will it run on my Intel or AMD computer?**
+**Will it run on my Mac or Linux computer?**
 Not yet. [Ask for your version](#want-it-on-something-else), or [build it yourself](#build-it-yourself).
 
 **Where is my data?**
